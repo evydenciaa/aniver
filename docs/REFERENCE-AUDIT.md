@@ -33,3 +33,6 @@ Confirmar schema instalado e licenças antes de implementação. Não afirmar co
 | WallDisplayCounterService.php | Contador agregado e tolerância temporal; playback ID/seq por sessão |
 | WallEligibilityService.php / WallBroadcasterService.php | Gate e update/delete; projeção/tombstones em ambos |
 Revisão do projeto de eventos a2a7967c577973ba2f96274da4c94e7df02ff69c. Leitura estática não prova falha em produção; nenhum código copiado.
+
+## V7 — Cache/slideshow
+Evento Vivo: engine/cache.ts, storage.ts, preload.ts, readiness.ts, WallVideoSurface.tsx, MediaSurface.tsx, useWallEngine.ts, runtime-profile.ts, transition-scheduler.ts; live-tv-vision-flow: Slideshow.tsx e useGalleryImages.ts (dedupe in-flight e antecipação, sem teto observado; não copiar lote de 10 URLs nem seleção por índice); festive-gallery-show: PhotoGallery.tsx (lotes); vipsocial-gallery: services/gallery.ts (mock). Decisões e limites em WALL-CACHE-V7.md.

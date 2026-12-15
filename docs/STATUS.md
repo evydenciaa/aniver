@@ -19,3 +19,5 @@ V6 — Swagger histórico 0.7.2 e upstream auditados. Adaptador PHP puro, fixtur
 
 
 V7 — engine de prévia com buffer de próxima mídia, cache sintético, URL Blob efetivamente exibida, watchdog, cooldown, checkpoint de sessão e diagnóstico. Cache remoto ainda não integrado; browser/produção pendentes.
+
+V7 — testes puros de política 5/5 aprovados com blobs conferidos; revisão adicional de live-tv-vision-flow, festive-gallery-show e vipsocial-gallery. Cache Storage real, vídeo, navegador, build, 8h e backend permanecem pendentes.
