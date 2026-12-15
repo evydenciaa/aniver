@@ -43,3 +43,7 @@ Não carregue todas as skills de uma vez. AGENTS.md é a fonte de regras; detalh
 
 ## V3 — moderação e destaques
 Leia docs/DATABASE-MODEL.md, MODERATION-MOBILE.md e FEATURED-SCHEDULER.md. Skill mobile-moderation para painel, wall-player para scheduler. Destacar = topo galeria + extra no telão; ocultar = ambos, sem excluir. Restore respeita segurança. Não duplicar mídia. Feed recente imutável, seção destaque cursor separado. CAS editorial + operation_id, audit/outbox, hide vence publish concorrente; contar conclusões únicas, não heartbeat. N global default 5, RR sem interromper vídeo salvo hide. Propostas a homologar.
+
+
+## V4 — identidade do evento
+Leia docs/EVENT-THEME.md para templates, tema royal-duo e dados. Dados reais somente em config/local/event.json ignorado; nunca importar no bundle. Galeria mobile hero compacto, nomes/idades, destaques/recentes; telão sem data/local por default. Tema independente do pipeline e scheduler. Não publicar convite nem dados privados no Git.

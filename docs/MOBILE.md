@@ -11,3 +11,7 @@ Metas propostas: LCP <=2,5s, INP <=200ms, CLS <=0,1 (p75), 3.000 mídias sem cre
 
 ## V2 — visual nativo e libs
 ADR-002: TanStack Virtual + Yet Another React Lightbox Zoom/Video. Default V2 substitui duas colunas da V1 por três compactas tipo app Fotos, duas confortáveis opcional; miniatura 1:1, viewer sem crop. Ordem row-major e grupos por horário de publicação sem reordenar. Hero compacto de festa, conteúdo já no primeiro viewport, bottom tabs Ao vivo/Fotos/Vídeos, tema configurável. Pinch/double tap/swipe, vídeo inline controls, share nativo se suportado, fallback de download (não prometer salvar no rolo iOS). Não bloquear zoom de navegador. Viewer mediaId + snapshot estável, índice só no adapter; hide fecha/avança com aviso. Badge por filtro, buffer novidades fora do topo, scroll anchor e retorno do viewer. Lazy routes, srcset 320/640, poster. Gate F02-G antes de expandir, Safari/Android reais quando disponíveis.
+
+
+## V4
+EVENT-THEME.md e tema royal-duo definem hero compacto, azul-marinho/vinho/champagne, grade no primeiro viewport, nomes e idades do manifest autorizado. Destaques acima de Recentes conforme V3. Endereço fora da galeria por padrão. CSS inicial em apps/web/src/themes/royal-duo; integração e teste F07-T pendentes.

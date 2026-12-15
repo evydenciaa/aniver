@@ -1,0 +1,41 @@
+/* Optional starter classes. Integrate with validated components in F07/F08. */
+.party-hero {
+  background: var(--party-hero);
+  color: var(--party-ivory);
+  text-align: center;
+  border-block-end: 1px solid var(--party-border);
+  padding: 16px 12px;
+  position: relative;
+  overflow: hidden;
+}
+.party-hero__honorees {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  font-family: var(--party-heading-font);
+}
+.party-hero__honoree { min-width: 0; overflow-wrap: anywhere; }
+.party-hero__age { color: var(--party-champagne); font-variant-numeric: tabular-nums; }
+.party-hero__ornament {
+  width: min(112px, 36%);
+  height: 1px;
+  margin: 8px auto;
+  background: linear-gradient(90deg, transparent, var(--party-champagne), transparent);
+}
+.party-gallery-nav {
+  background: var(--party-surface);
+  color: var(--party-text);
+  padding-bottom: max(8px, env(safe-area-inset-bottom));
+  border-top: 1px solid var(--party-border);
+}
+.party-gallery-nav button { min-height: var(--party-touch); }
+.party-wall {
+  background: var(--party-hero);
+  color: var(--party-ivory);
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+.party-wall__media { max-width: 100%; max-height: 100%; object-fit: contain; }
+.party-feature-label { background: var(--party-champagne); color: var(--party-ink); }

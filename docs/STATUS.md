@@ -7,3 +7,6 @@
 
 
 2026-12-14 — V3: auditoria moderação remota, hide/featured/pin, adScheduler e contagem. Schema proposto, painel mobile, destaque recorrente, skill mobile-moderation. Próximo F01, depois F02-DB. Sem migrations, runtime, conexão ou deploy.
+
+
+2026-12-14 — V4: identidade visual de convite analisada; tema royal-duo, CSS inicial, config de exemplo e templates especificados. Dados reais entregues fora do Git público. Próximo F01 permanece; F02-T/F07-T/F08-T pendentes. Sem integração runtime, deploy ou teste em aparelhos.

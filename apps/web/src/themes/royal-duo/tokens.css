@@ -1,0 +1,30 @@
+/* V4: design tokens only. No runtime imports or external assets. */
+[data-theme="royal-duo"] {
+  --party-navy: #111C32;
+  --party-wine: #500E0F;
+  --party-gold: #B18345;
+  --party-champagne: #E7C68B;
+  --party-ivory: #F2E9DA;
+  --party-ink: #0D0E14;
+  --party-surface: #191D28;
+  --party-text: var(--party-ivory);
+  --party-muted: #C8C0B5;
+  --party-accent: var(--party-champagne);
+  --party-heading-font: Georgia, "Times New Roman", serif;
+  --party-ui-font: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --party-hero: linear-gradient(115deg, var(--party-navy), var(--party-ink) 52%, var(--party-wine));
+  --party-border: rgba(231, 198, 139, .35);
+  --party-radius: 16px;
+  --party-touch: 44px;
+  --party-motion: 180ms;
+}
+[data-theme="royal-duo"][data-appearance="light"] {
+  --party-surface: var(--party-ivory);
+  --party-text: var(--party-navy);
+  --party-muted: #62584B;
+  --party-accent: #77501F;
+  --party-border: rgba(119, 80, 31, .35);
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-theme="royal-duo"] { --party-motion: 0ms; }
+}

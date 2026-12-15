@@ -11,3 +11,7 @@ Revisões observadas em REFERENCE-AUDIT; fontes oficiais em ADR-002 e AGENT-WORK
 
 ## V3 — 2026-12-14
 Leitura estática e contratos V3 publicados. Schema/scheduler não executados. Verificação estrutural por leitura do GitHub; script Python a executar no checkout. Gates V3 pendentes.
+
+
+## V4
+Paleta adaptada de inspeção visual da referência; config de exemplo e CSS adicionados. Sem dados pessoais no commit. Verificar schema, contraste, render e integração nos gates; nenhum teste de interface executado nesta fase.

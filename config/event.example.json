@@ -1,0 +1,70 @@
+{
+  "schemaVersion": 1,
+  "event": {
+    "title": "Nossa celebração",
+    "honorees": [
+      {
+        "name": "Aniversariante A",
+        "age": null,
+        "accent": "navy"
+      },
+      {
+        "name": "Aniversariante B",
+        "age": null,
+        "accent": "wine"
+      }
+    ],
+    "startsAt": null,
+    "timezone": "America/Sao_Paulo",
+    "venue": {
+      "name": null,
+      "address": null
+    },
+    "endsAt": null,
+    "galleryAccess": "private"
+  },
+  "theme": {
+    "preset": "royal-duo",
+    "locale": "pt-BR",
+    "palette": {
+      "navy": "#111C32",
+      "wine": "#500E0F",
+      "gold": "#B18345",
+      "champagne": "#E7C68B",
+      "ivory": "#F2E9DA",
+      "ink": "#0D0E14"
+    }
+  },
+  "presentation": {
+    "gallery": {
+      "title": "Memórias da nossa festa",
+      "subtitle": "Dois aniversários, uma celebração especial.",
+      "showDate": true,
+      "showVenue": false,
+      "showAddress": false,
+      "columns": 3,
+      "featuredSection": true
+    },
+    "wall": {
+      "showDate": false,
+      "showVenue": false,
+      "showAddress": false,
+      "showQr": true,
+      "photoSeconds": 6,
+      "featureInterval": 5,
+      "featureUnit": "media",
+      "videoMuted": true
+    },
+    "operator": {
+      "showVenue": true
+    }
+  },
+  "copy": {
+    "waiting": "Os melhores momentos estão chegando.",
+    "empty": "As primeiras fotos da festa aparecerão aqui.",
+    "offline": "Sem conexão. Mostrando os momentos já carregados.",
+    "ended": "Obrigado por celebrar com a gente!",
+    "newMedia": "Novos momentos",
+    "featured": "Momentos especiais"
+  }
+}

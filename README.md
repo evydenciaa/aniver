@@ -17,3 +17,7 @@ Status: fundação documental; aplicação e integração ainda não implementad
 
 ## V3
 [Modelagem](docs/DATABASE-MODEL.md) · [Moderação mobile](docs/MODERATION-MOBILE.md) · [Scheduler de destaques](docs/FEATURED-SCHEDULER.md).
+
+
+## V4
+[Tema e templates Royal Duo](docs/EVENT-THEME.md) · [Configuração de exemplo](config/event.example.json). Dados reais somente em config/local/event.json (ignorado), não no Git.

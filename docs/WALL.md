@@ -10,3 +10,7 @@ Engine pura testável, estado current ID, queue, played/cycle, asset readiness, 
 
 ## V2 — painel
 WALL-ADMIN.md separa preview, previsão e estado reportado. CAS settings, commandId/ACK, heartbeat session/seq; snapshot stale explicitamente marcado. Simulador e player usam regras iguais/golden fixtures. ETA com duração real e backlog, nunca prometer exibição integral em festa curta. Hide exceção imediata. Testes CONCURRENCY-TESTS.
+
+
+## V4
+EVENT-THEME.md define idle, reprodução, destaque e encerramento em 16:9. Nomes/idades no layout; data, hora e endereço fora do telão por default. Contain sem crop, ornamentos laterais discretos, QR autorizado, fallback offline. F08-T. Scheduler V3 permanece independente.

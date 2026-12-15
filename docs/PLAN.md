@@ -31,3 +31,9 @@ Entregar fatias pequenas, commits convencionais, status e evidência. Não reesc
 - [ ] F07-F: seção destaque + recentes, filtros e viewer/scroll estável.
 - [ ] F08-F: scheduler N/RR, completion idempotente, checkpoint, falhas e players independentes.
 - [ ] F09-M: painel mobile, destacar/ocultar/restaurar, frequência, ACK, auth e iOS/Android.
+
+
+## Gates V4 pendentes
+- [ ] F02-T: validar schema e import idempotente config/local/event.json, manifest com projeção autorizada e branding_revision.
+- [ ] F07-T: galeria royal-duo, mobile 320–430, contraste, viewport e estados.
+- [ ] F08-T: layouts 16:9 idle/reprodução/encerramento, QR, vídeo e offline; sem alterar scheduler.
