@@ -9,6 +9,8 @@ export default defineConfig({
   plugins:[{name:'aniver-local-event',apply:'serve',configureServer(server){
     server.middlewares.use('/__local_event',async(req,res)=>{
       res.setHeader('Cache-Control','no-store');
+      if(!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress)||!/^localhost(?::\d+)?$|^127\.0\.0\.1(?::\d+)?$|^\[::1\](?::\d+)?$/.test(req.headers.host??'')){res.statusCode=404;return res.end();}
+      if(req.headers['sec-fetch-site']&&req.headers['sec-fetch-site']!=='same-origin'){res.statusCode=403;return res.end();}
       if(req.method!=='GET'){res.statusCode=405;return res.end();}
       try{
         const c=JSON.parse(await readFile(local,'utf8'));

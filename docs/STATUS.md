@@ -12,3 +12,5 @@
 2026-12-14 — V4: identidade visual de convite analisada; tema royal-duo, CSS inicial, config de exemplo e templates especificados. Dados reais entregues fora do Git público. Próximo F01 permanece; F02-T/F07-T/F08-T pendentes. Sem integração runtime, deploy ou teste em aparelhos.
 
 2026-12-14 — V5: prévia React/Vite com componentes, CSS, ícones, virtualização, viewer, moderação e wall; fixtures sintéticas e testes Node do scheduler. Instalação/build/browser e gates de produção pendentes. F01 continua obrigatório.
+
+V5 — testes puros do scheduler 5/5, blobs verificados; dependências, build e browser ainda pendentes (registry sem DNS no ambiente de auditoria). Prévia local não autenticada, não implantar. Dados reais nunca no Git.

@@ -20,6 +20,6 @@
     "yet-another-react-lightbox": "3.25.0"
   },
   "devDependencies": {
-    "vite": "6.4.1"
+    "vite": "6.4.6"
   }
 }

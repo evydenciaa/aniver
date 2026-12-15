@@ -18,3 +18,5 @@ Paleta adaptada de inspeção visual da referência; config de exemplo e CSS adi
 
 ## V5
 Manifesto, código de prévia e testes Node adicionados. Verificar npm install/test/build e dispositivos no checkout; não houve instalação de dependências ou homologação de browser nesta publicação.
+
+V5 — testes unitários: Node v22.16.0 `node --test tests/*.test.mjs`, 5/5 aprovados em cópia local dos três blobs, hashes Git conferidos com commit 471b4da. Casos: intervalo 5, ocultação, skip, item único e RR 3 destaques. Sem acesso DNS ao registry.npmjs.org no ambiente de auditoria, portanto npm install/build e browser não executados; lockfile pendente. Vite atualizado a 6.4.6 conforme aviso GHSA-p4f5-76q4-ffq7, audit completo pendente.

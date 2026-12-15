@@ -47,3 +47,6 @@ Leia docs/DATABASE-MODEL.md, MODERATION-MOBILE.md e FEATURED-SCHEDULER.md. Skill
 
 ## V4 — identidade do evento
 Leia docs/EVENT-THEME.md para templates, tema royal-duo e dados. Dados reais somente em config/local/event.json ignorado; nunca importar no bundle. Galeria mobile hero compacto, nomes/idades, destaques/recentes; telão sem data/local por default. Tema independente do pipeline e scheduler. Não publicar convite nem dados privados no Git.
+
+## V5 — prévia de interface
+Leia docs/UI-PREVIEW.md. apps/web agora tem prévia React real com store sintético descartável, não backend. Preserve componentes, tema e adapters; substitua store por API autorizada conforme gates, não exponha preview. Valide npm install/audit/test/build, lockfile e dispositivos antes de alegar pronto. Não versionar dados reais nem expor servidor dev.
