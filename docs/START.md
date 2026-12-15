@@ -15,3 +15,6 @@ Leia [workflow](AGENT-WORKFLOW.md), [auditoria](REFERENCE-AUDIT.md), [ADR mobile
 
 ## V3
 Para moderação/schema/destaque leia DATABASE-MODEL.md, MODERATION-MOBILE.md e FEATURED-SCHEDULER.md; skills mobile-moderation e wall-player seletivas. Gates V3 em PLAN.
+
+
+V8: antes de iniciar, leia docs/VPS-DEPLOY-V8.md e deploy/vps/README.md. F01-VPS junto com F01-E; receber SSH de modo protegido, auditar sem escrita. Rotas reais /, /admin e /tela.

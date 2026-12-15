@@ -50,3 +50,9 @@ Entregar fatias pequenas, commits convencionais, status e evidência. Não reesc
 
 
 V7 gate pendente: F08-C — npm test/build, browser com Cache API, vídeo real, revogação, quota, pause e refresh; F08-CP — cache remoto autorizado, IndexedDB por sessão, Range, offline lease, 8h soak e TV real.
+
+
+## V8 gates pendentes
+- [ ] F01-VPS: inventário atual SSH somente leitura, capacidade, DNS/TLS, Caddy ativo, edge, Meta, Evolution e coexistência de webhook.
+- [ ] F02-R: rotas canônicas, build e reload direto, API/assets 404, auth real e preview segregado.
+- [ ] F10-VPS: stack completa isolada, limites, backup/restore, health, Caddy reload gracioso, TLS, canário e baseline dos vizinhos; deploy só após autorização.

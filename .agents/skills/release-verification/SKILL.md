@@ -9,3 +9,6 @@ description: "Executa gates de homologação, benchmark, segurança, evidências
 3. Registre comandos, testes e bloqueios em docs/VERIFY.md e docs/STATUS.md; marque gate apenas com prova.
 
 Entrega: alteração mínima, testes sintéticos, evidência; sem segredos ou ações reais.
+
+
+V8: leia docs/VPS-DEPLOY-V8.md, preflight SSH read-only, baseline, stack isolada, backup/release digest, Caddy validate/reload e rollback limitado. Não publicar demo nem modificar stacks vizinhas.

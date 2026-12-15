@@ -12,3 +12,6 @@ Vite 6.4.6 fixado após revisão do aviso GHSA-p4f5-76q4-ffq7; rodar npm audit e
 
 
 V7: telão com preload, Cache Storage de amostras sintéticas, fade e watchdog; dados importados ficam na aba e não persistem. Diagnóstico local e botão de limpeza. Ver WALL-CACHE-V7.md.
+
+
+V8: rotas canônicas /, /admin, /tela (aliases antigos migrados); navegação History API e Vite base '/'. Ainda é demo local, não expor na VPS. /admin da prévia NÃO tem auth; produção requer gate F02-R.

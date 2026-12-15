@@ -4,7 +4,7 @@ import {fileURLToPath} from 'node:url';
 const local = fileURLToPath(new URL('../../config/local/event.json', import.meta.url));
 // Local-only preview: never copy the private config into dist.
 export default defineConfig({
-  base:'./',
+  base:'/',
   server:{host:'127.0.0.1',fs:{deny:['**/.env*','**/config/local/**','**/.git/**','**/*.{pem,key,crt}']}},
   plugins:[{name:'aniver-local-event',apply:'serve',configureServer(server){
     server.middlewares.use('/__local_event',async(req,res)=>{

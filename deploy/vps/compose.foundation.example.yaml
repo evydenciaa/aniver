@@ -1,0 +1,36 @@
+# REVIEW ONLY: isolated stateful foundation, not a deployable application.
+# Copy to the reviewed stack dir only after F02 + VPS capacity gate.
+# Pin approved image digests and configure backup before starting.
+name: aniver-prod
+services:
+  postgres:
+    image: ${ANIVER_POSTGRES_IMAGE:?approved Postgres image digest required}
+    restart: unless-stopped
+    env_file:
+      - ${ANIVER_POSTGRES_ENV_FILE:?private postgres env file required}
+    volumes:
+      - ${ANIVER_RUNTIME_DIR:?private runtime directory required}/postgres:/var/lib/postgresql/data
+    networks: [internal]
+    mem_limit: 512m
+    cpus: 0.5
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+  redis:
+    image: ${ANIVER_REDIS_IMAGE:?approved Redis image digest required}
+    restart: unless-stopped
+    command: ["redis-server", "/etc/redis/aniver.conf"]
+    volumes:
+      - ${ANIVER_RUNTIME_DIR:?private runtime directory required}/redis:/data
+      - ${ANIVER_REDIS_CONFIG:?private reviewed Redis config required}:/etc/redis/aniver.conf:ro
+    networks: [internal]
+    mem_limit: 384m
+    cpus: 0.25
+networks:
+  internal:
+    internal: true
+# NO published ports, edge attachment or automatic deploy.
+# Approved gateway (alias aniver-gateway) will attach to edge + internal.
+# API/worker/reverb use internal only except explicit restricted provider egress.

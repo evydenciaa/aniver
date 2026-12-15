@@ -58,3 +58,7 @@ Leia docs/EVOGO-CONTRACT-V6.md e EVOGO-BURSTS.md. Texto só operador privado; re
 
 ## V7 — cache do telão
 Leia docs/WALL-CACHE-V7.md e skill wall-player. Prévia usa buffer de 2 nós, cache sintético, watchdog e cooldown. Não ativar cache remoto sem autorização/versionamento/lease e purge; não prometer offline após reload. Homologar F08-C/F08-CP.
+
+
+## V8 — VPS e URLs
+Leia docs/VPS-DEPLOY-V8.md. Canonical / galeria, /admin autenticado, /tela público somente leitura. Caddy/edge existentes, stack isolada; não publicar PreviewProvider. F01-VPS read-only e F10-VPS com autorização explícita antes de deploy. Sem credenciais/IP privado no Git, sem alteração das demais stacks.

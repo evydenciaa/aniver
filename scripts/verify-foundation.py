@@ -9,7 +9,10 @@ required = ["AGENTS.md", "README.md", ".env.example", ".gitignore",
             "docs/START.md", "docs/PLAN.md", "docs/STATUS.md", "docs/VERIFY.md",
             "docs/WALL-ADMIN.md", "docs/CONCURRENCY-TESTS.md",
             "docs/AGENT-WORKFLOW.md", "docs/decisions/ADR-002-mobile-gallery.md",
-            "docs/DATABASE-MODEL.md", "docs/MODERATION-MOBILE.md", "docs/FEATURED-SCHEDULER.md"]
+            "docs/DATABASE-MODEL.md", "docs/MODERATION-MOBILE.md", "docs/FEATURED-SCHEDULER.md",
+            "docs/VPS-DEPLOY-V8.md", "deploy/vps/Caddyfile.aniver.example",
+            "deploy/vps/compose.foundation.example.yaml", "deploy/vps/preflight-readonly.sh",
+            "apps/web/src/shared/routes.js"]
 errors = [f"Missing: {p}" for p in required if not (root / p).is_file()]
 agents = root / "AGENTS.md"
 if agents.is_file() and agents.stat().st_size > 8192:

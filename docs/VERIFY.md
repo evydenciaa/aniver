@@ -28,3 +28,7 @@ Leitura de OpenAPI histórico, rotas, middleware, serviços de mensagem, webhook
 V7 — auditoria estática das fontes de cache/preload/player do Evento Vivo. Testes puros adicionados; executar no checkout. Sem browser, carga ou teste real de offline nesta publicação.
 
 V7 — Node v22.16.0: `node --test tests/wall-cache.test.mjs` em cópia local dos três blobs; Git hashes conferidos com main 4d28fb7: cache-policy cc6d16725082c42fd170d26c3af714e23f1410de, playback-policy 1820b2bd5d532835c40634d0f9857f2dc808ea22, testes fab6d0405645b49da53ccfede8c228261889bfac. Resultado 5/5 PASS (eviction, version/hide, autorização de cache remoto, pausa, stall/cooldown). Não testa DOM, Cache API real, vídeo/codec, rede, integração ou soak. Nenhum build/browser/deploy nesta etapa. F08-C/F08-CP continuam pendentes.
+
+
+## V8 — 2026-12-15
+Fontes e revisão em VPS-DEPLOY-V8.md. DNS público não pôde ser consultado neste ambiente. Rotas e testes adicionados; sem SSH, Docker, TLS, deploy ou alteração de webhooks. Testes de navegador e infraestrutura pendentes.

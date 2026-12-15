@@ -1,0 +1,12 @@
+# REVIEW TEMPLATE ONLY. Merge only this site block into the active Caddy config
+# after verifying DNS, existing listener, backup and healthy ANIVER gateway.
+# Do not start another Caddy or replace the full shared Caddyfile.
+foto.etijucas.com.br {
+    encode zstd gzip
+    header {
+        X-Content-Type-Options nosniff
+        Referrer-Policy no-referrer
+        X-Robots-Tag "noindex, nofollow"
+    }
+    reverse_proxy aniver-gateway:8080
+}

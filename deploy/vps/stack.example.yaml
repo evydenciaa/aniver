@@ -1,0 +1,22 @@
+# Example registration only. Confirm actual installed stackctl schema first.
+schema: 1
+name: aniver
+criticality: standard
+compose:
+  file: compose.yaml
+  project: aniver-prod
+exposure:
+  type: reverse_proxy
+  hostname: foto.etijucas.com.br
+health:
+  internal: http://aniver-gateway:8080/api/health/ready
+resources:
+  ram_budget_mb: 2048
+  cpu_budget_cores: 1.5
+data:
+  - /srv/runtime/aniver/postgres
+  - /srv/runtime/aniver/redis
+  - /srv/runtime/aniver/media
+  - /srv/runtime/aniver/spool
+backup:
+  required: true

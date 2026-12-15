@@ -1,0 +1,2 @@
+# Preparação VPS ANIVER
+Leia ../../docs/VPS-DEPLOY-V8.md. Todos os manifests .example são templates sujeitos a revisão, não deployment ativo. O backend ainda está em implementação; não publicar a prévia Vite. Script preflight-readonly.sh pode ser executado por SSH autorizado sem sudo automático. Valide o stackctl e Caddy ativos, monte a stack ANIVER isoladamente e só então integre o domínio. Não versionar arquivos privados.

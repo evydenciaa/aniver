@@ -24,3 +24,7 @@ Status: fundação documental; aplicação e integração ainda não implementad
 
 ## V5 — prévia visual executável
 Em `apps/web`: `npm install`, `npm test`, `npm run dev`. [Guia de prévia](docs/UI-PREVIEW.md). Dados sintéticos por padrão, config real local ignorada; não deploy.
+
+
+## V8 — VPS e rotas
+Galeria /, painel /admin, telão /tela. Domínio planejado foto.etijucas.com.br. [Runbook VPS](docs/VPS-DEPLOY-V8.md); prévia local apenas, produção pendente.
