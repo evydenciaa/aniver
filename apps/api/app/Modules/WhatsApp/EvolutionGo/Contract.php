@@ -14,7 +14,7 @@ final class Contract
 {
     private static function field(array $a, string $key): mixed
     {
-        $lower = lcfirst($key);
+        $lower = $key === 'ID' ? 'id' : lcfirst($key);
         if ($lower !== $key && array_key_exists($key, $a) && array_key_exists($lower, $a) && $a[$key] !== $a[$lower]) {
             throw new InvalidArgumentException('conflicting field');
         }
@@ -40,7 +40,7 @@ final class Contract
             throw new InvalidArgumentException('missing allowlist');
         }
         if (($p['instanceId'] ?? null) !== $instance) return $ignore('instance');
-        if (strtolower((string)($p['event'] ?? '')) !== 'message') return $ignore('event');
+        if (!is_string($p['event'] ?? null) || strtolower($p['event']) !== 'message') return $ignore('event');
         $d = $p['data'] ?? null;
         if (!is_array($d)) return $ignore('shape');
         $i = self::field($d, 'Info');
@@ -50,7 +50,7 @@ final class Contract
         if ($chat !== $group || self::field($i, 'IsGroup') !== true) return $ignore('group');
         $fromMe = self::field($i, 'IsFromMe');
         if ($fromMe !== false) return $ignore('own_or_unknown');
-        $id = self::field($i, 'ID') ?? $i['id'] ?? null;
+        $id = self::field($i, 'ID');
         $sender = self::jid(self::field($i, 'Sender'));
         if (!is_string($id) || $id === '' || strlen($id)>160 || $sender === '' || str_ends_with($sender,'@g.us')) return $ignore('key');
         foreach (['IsViewOnce','IsViewOnceV2','IsViewOnceV2Extension','IsEphemeral','IsEdit'] as $flag) {

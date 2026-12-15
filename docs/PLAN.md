@@ -40,3 +40,10 @@ Entregar fatias pequenas, commits convencionais, status e evidência. Não reesc
 
 ## V5 — gate de prévia (pendente)
 - [ ] V5-P: instalar dependências, gerar/revisar lockfile, npm test/build, validar mobile/TV conforme docs/UI-PREVIEW.md. Não concluir F02/F07/F08 só com a prévia.
+
+## V6 gates pendentes
+- [ ] F01-E: confirmar digest/Swagger da instância, envelope real sanitizado, JID/LID, subscribe e storage mode; preservar integrações.
+- [ ] F03-E: auth, spool/inbox durável, parser puro + fixtures reais sanitizadas, dedupe/ACK e falha do provedor.
+- [ ] F04-B: 100 fotos/20 vídeos com reentrega, isolamento/limites, medir Evolution Go e ANIVER.
+- [ ] F06-Q: reação e respostas citadas texto/imagem com intents persistentes, unknown/retry e RBAC; homologar grupo de teste com autorização.
+- [ ] F09-W: painel real de filas/interação, remover simulação de produção.

@@ -17,3 +17,6 @@ TLS, secret/header validado conforme contrato ou proxy autenticado, limite corpo
 
 ## Evidências F01
 Tabela com endpoint/método/auth/campos/versão/fonte/teste e lacunas; fixtures sintéticas de foto/vídeo grupo autorizado, outro grupo, duplicata, reação, fromMe, media ausente, timeout. Estado atual: contrato exato do deploy NÃO validado, sem credenciais, sem conexão ativa.
+
+## V6 — contrato auditado
+Leia [EVOGO-CONTRACT-V6](EVOGO-CONTRACT-V6.md) e [EVOGO-BURSTS](EVOGO-BURSTS.md). Eles refinam o contrato anterior: texto permitido apenas para operador privado, resposta citada manual mediante autorização, reação automática somente pós-publicação. PHP Contract puro em apps/api/app/Modules/WhatsApp/EvolutionGo. Não confundir com transporte executável; auth, persistência e workers ainda pendentes. Snapshot OpenAPI e upstream confrontados; deploy real ainda a verificar.

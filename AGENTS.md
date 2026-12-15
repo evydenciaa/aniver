@@ -50,3 +50,6 @@ Leia docs/EVENT-THEME.md para templates, tema royal-duo e dados. Dados reais som
 
 ## V5 — prévia de interface
 Leia docs/UI-PREVIEW.md. apps/web agora tem prévia React real com store sintético descartável, não backend. Preserve componentes, tema e adapters; substitua store por API autorizada conforme gates, não exponha preview. Valide npm install/audit/test/build, lockfile e dispositivos antes de alegar pronto. Não versionar dados reais nem expor servidor dev.
+
+## V6 — Evolution Go
+Leia docs/EVOGO-CONTRACT-V6.md e EVOGO-BURSTS.md. Texto só operador privado; resposta citada manual autorizada; única reação automática após publicação. Isso complementa a proibição anterior de texto automático. Contract.php puro, nenhum HTTP real. Rajada e resposta no preview são simulações explícitas. Auth, spool, DB e outbound intent antes de produção. Nunca logar instanceToken, mediaKey, base64 ou URLs assinadas.

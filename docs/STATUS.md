@@ -14,3 +14,5 @@
 2026-12-14 — V5: prévia React/Vite com componentes, CSS, ícones, virtualização, viewer, moderação e wall; fixtures sintéticas e testes Node do scheduler. Instalação/build/browser e gates de produção pendentes. F01 continua obrigatório.
 
 V5 — testes puros do scheduler 5/5, blobs verificados; dependências, build e browser ainda pendentes (registry sem DNS no ambiente de auditoria). Prévia local não autenticada, não implantar. Dados reais nunca no Git.
+
+V6 — Swagger histórico 0.7.2 e upstream auditados. Adaptador PHP puro, fixtures/testes, contratos de burst/reply e controles demonstrativos na moderação. F01-E pendente (runtime real), auth/persistência/filas, envio real e browser ainda não homologados. Nenhum webhook/instância alterados.
