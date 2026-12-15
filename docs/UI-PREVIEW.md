@@ -9,3 +9,6 @@ npm install/test/build, revisar lockfile/licenças, testes de browser e disposit
 
 ## Verificação e segurança
 Vite 6.4.6 fixado após revisão do aviso GHSA-p4f5-76q4-ffq7; rodar npm audit e revisar lockfile antes de usar. Manter dev em loopback. Para teste em celular, servir apenas o build sintético (`npm run build`, `npm run preview -- --host 0.0.0.0`) em rede privada confiável e com firewall, sem arquivo real/credenciais; não usar como produção. O middleware de dados reais só atende loopback/Host local e não existe no build. O arquivo real não está no Git. Importação local não é compartilhada entre abas. Não há SW/PWA instalável nesta etapa.
+
+
+V7: telão com preload, Cache Storage de amostras sintéticas, fade e watchdog; dados importados ficam na aba e não persistem. Diagnóstico local e botão de limpeza. Ver WALL-CACHE-V7.md.

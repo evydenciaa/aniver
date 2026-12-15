@@ -9,3 +9,6 @@ description: "Implementa engine de telão, novidades/reprises, layouts, vídeo e
 3. Registre comandos, testes e bloqueios em docs/VERIFY.md e docs/STATUS.md; marque gate apenas com prova.
 
 Entrega: alteração mínima, testes sintéticos, evidência; sem segredos ou ações reais.
+
+
+V7: leia docs/WALL-CACHE-V7.md antes de mexer em cache/playback. Não usar probe como fonte real. Teste revogação, dois slots, pause, stalls, cooldown e quota; não ativar cache remoto sem manifesto autorizado.

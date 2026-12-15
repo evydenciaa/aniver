@@ -53,3 +53,8 @@ Leia docs/UI-PREVIEW.md. apps/web agora tem prévia React real com store sintét
 
 ## V6 — Evolution Go
 Leia docs/EVOGO-CONTRACT-V6.md e EVOGO-BURSTS.md. Texto só operador privado; resposta citada manual autorizada; única reação automática após publicação. Isso complementa a proibição anterior de texto automático. Contract.php puro, nenhum HTTP real. Rajada e resposta no preview são simulações explícitas. Auth, spool, DB e outbound intent antes de produção. Nunca logar instanceToken, mediaKey, base64 ou URLs assinadas.
+
+
+
+## V7 — cache do telão
+Leia docs/WALL-CACHE-V7.md e skill wall-player. Prévia usa buffer de 2 nós, cache sintético, watchdog e cooldown. Não ativar cache remoto sem autorização/versionamento/lease e purge; não prometer offline após reload. Homologar F08-C/F08-CP.

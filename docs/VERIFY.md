@@ -23,3 +23,6 @@ V5 — testes unitários: Node v22.16.0 `node --test tests/*.test.mjs`, 5/5 apro
 
 ## V6
 Leitura de OpenAPI histórico, rotas, middleware, serviços de mensagem, webhook producer e Whatsmeow. Adapter e fixtures PHP, modelo de rajada JS e teste adicionados. Testes devem ser executados no checkout; não afirmar resultados sem execução. Sem conexão, chamada real, deploy ou teste de carga. Gate F01-E pendente.
+
+
+V7 — auditoria estática das fontes de cache/preload/player do Evento Vivo. Testes puros adicionados; executar no checkout. Sem browser, carga ou teste real de offline nesta publicação.

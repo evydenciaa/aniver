@@ -14,3 +14,6 @@ WALL-ADMIN.md separa preview, previsão e estado reportado. CAS settings, comman
 
 ## V4
 EVENT-THEME.md define idle, reprodução, destaque e encerramento em 16:9. Nomes/idades no layout; data, hora e endereço fora do telão por default. Contain sem crop, ornamentos laterais discretos, QR autorizado, fallback offline. F08-T. Scheduler V3 permanece independente.
+
+
+V7: [WALL-CACHE-V7](WALL-CACHE-V7.md) define cache e slideshow executável de prévia. Separar readiness de exibição real, preload e fade com nós reaproveitados, watchdog e cooldown; manter gates de backend.

@@ -47,3 +47,6 @@ Entregar fatias pequenas, commits convencionais, status e evidência. Não reesc
 - [ ] F04-B: 100 fotos/20 vídeos com reentrega, isolamento/limites, medir Evolution Go e ANIVER.
 - [ ] F06-Q: reação e respostas citadas texto/imagem com intents persistentes, unknown/retry e RBAC; homologar grupo de teste com autorização.
 - [ ] F09-W: painel real de filas/interação, remover simulação de produção.
+
+
+V7 gate pendente: F08-C — npm test/build, browser com Cache API, vídeo real, revogação, quota, pause e refresh; F08-CP — cache remoto autorizado, IndexedDB por sessão, Range, offline lease, 8h soak e TV real.
