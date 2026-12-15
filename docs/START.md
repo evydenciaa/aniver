@@ -18,3 +18,5 @@ Para moderação/schema/destaque leia DATABASE-MODEL.md, MODERATION-MOBILE.md e 
 
 
 V8: antes de iniciar, leia docs/VPS-DEPLOY-V8.md e deploy/vps/README.md. F01-VPS junto com F01-E; receber SSH de modo protegido, auditar sem escrita. Rotas reais /, /admin e /tela.
+
+Handoff pronto: [HANDOFF-ANTIGRAVITY.md](HANDOFF-ANTIGRAVITY.md).

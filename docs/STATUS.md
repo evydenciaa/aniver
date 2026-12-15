@@ -24,3 +24,5 @@ V7 — testes puros de política 5/5 aprovados com blobs conferidos; revisão ad
 
 
 2026-12-15 — V8: auditoria estática SmartDialer/Caddy/stackctl e capacidade histórica; rotas canônicas no frontend de prévia, templates VPS e preflight SSH. DNS e VPS atual não comprovados; backend/produção ainda pendentes. Próximo F01-VPS/F01-E.
+
+V8 — testes puros das rotas 4/4 aprovados; handoff Antigravity em HANDOFF-ANTIGRAVITY.md. DNS, auth, build/browser, stack completa e SSH ainda pendentes.
