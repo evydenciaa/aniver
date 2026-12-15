@@ -7,7 +7,7 @@ const clock=()=>performance.now();
 function readCheckpoint(){try{const s=JSON.parse(sessionStorage.getItem(KEY));if(s&&Array.isArray(s.played)&&s.played.every(x=>typeof x==='string')&&Number.isInteger(s.normalSince)&&s.normalSince>=0&&s.normalSince<=30)return {...initialState(),...s,played:s.played.filter(x=>x.startsWith('demo-')).slice(-5000)};}catch{}return initialState();}
 export class Slideshow {
  constructor(host,onStatus){
-  this.host=host;this.onStatus=onStatus;this.cache=new WallAssetCache();this.state=readCheckpoint();this.items=[];this.interval=5;this.failures=new Map();this.mode='waiting';this.paused=false;this.active=null;this.pending=null;this.retiring=null;this.last=clock();this.due=true;this.dead=false;this.lastReport=0;this.skips=0;
+  this.host=host;this.onStatus=onStatus;this.cache=new WallAssetCache();this.state=readCheckpoint();this.items=[];this.interval=5;this.failures=new Map();this.mode='waiting';this.paused=false;this.active=null;this.pending=null;this.retiring=null;this.last=clock();this.due=true;this.dead=false;this.lastReport=0;this.skips=0;this.wasRunning=false;
   this.timer=setInterval(()=>this.tick(),200);
  }
  update(items,interval){this.items=items;this.interval=interval;void this.cache.reconcile(items);const valid=s=>s&&items.some(m=>!m.hidden&&assetKey(m)===assetKey(s.item));if(this.active&&!valid(this.active)){this.dispose(this.active);this.active=null;this.due=true;}if(this.pending&&!valid(this.pending)){this.dispose(this.pending);this.pending=null;}if(this.retiring&&!valid(this.retiring)){this.dispose(this.retiring);this.retiring=null;}for(const id of this.failures.keys())if(!items.some(m=>m.id===id&&!m.hidden))this.failures.delete(id);this.tick();}
@@ -17,7 +17,7 @@ export class Slideshow {
  save(){try{sessionStorage.setItem(KEY,JSON.stringify({...this.state,played:this.state.played.filter(x=>x.startsWith('demo-')).slice(-5000)}));}catch{}}
  play(s){if(s.disposed)return;try{const p=s.node.play();p?.catch(()=>{if(!s.disposed&&!this.paused&&this.mode==='live')s.error=true;});}catch{s.error=true;}}
  dispose(s){if(!s||s.disposed)return;s.disposed=true;s.node.pause?.();s.node.removeAttribute('src');if(s.node.tagName==='VIDEO')s.node.load();s.node.remove();s.lease?.release();}
- fail(s){if(!s||s.disposed)return;this.failures.set(s.item.id,clock()+TIMING.cooldownMs);this.skips++;if(s===this.active){this.state=skip(this.state,s.selection);this.save();this.active=null;this.due=true;}if(s===this.pending){this.pending=null;this.state=skip(this.state,s.selection);this.save();}this.dispose(s);}
+ fail(s){if(!s||s.disposed)return;this.failures.set(s.item.id,clock()+TIMING.cooldownMs);this.skips++;if(s===this.active){this.state=skip(this.state,s.selection);this.save();this.active=null;this.due=true;}if(s===this.pending){this.pending=null;if(this.due){this.state=skip(this.state,s.selection);this.save();}}this.dispose(s);}
  prepare(selection){
   const item=this.items.find(x=>x.id===selection.id&&!x.hidden);if(!item)return;
   const node=document.createElement(item.type==='video'?'video':'img'),s={item,selection,node,ready:false,firstFrame:false,starting:false,ended:false,error:false,disposed:false,lease:null,created:clock(),remaining:TIMING.photoMs,lastProgress:clock(),lastTime:0};
@@ -29,8 +29,9 @@ export class Slideshow {
   if(this.pending!==s||s.disposed)return;
   if(this.retiring){this.dispose(this.retiring);this.retiring=null;}
   const old=this.active;this.pending=null;this.active=s;this.due=false;s.lastProgress=now;s.lastTime=s.node.currentTime??0;
-  s.node.classList.add('is-visible');if(s.selection.kind==='featured')s.node.classList.add('is-featured');
-  if(old){old.node.pause?.();old.node.classList.remove('is-visible');this.retiring=old;this.retireAt=now+TIMING.fadeMs;}
+  // Flush the pending layer's initial opacity before promoting.
+  void s.node.offsetWidth;s.node.classList.add('is-visible');if(s.selection.kind==='featured')s.node.classList.add('is-featured');
+  if(old){old.node.pause?.();old.node.classList.remove('is-visible');old.node.classList.add('is-retiring');this.retiring=old;this.retireAt=now+TIMING.fadeMs;}
   this.last=now;
  }
  finish(s){if(this.active!==s||this.due)return;this.state=complete(this.state,s.selection,this.items,this.interval);this.save();s.node.pause?.();this.due=true;}
@@ -39,6 +40,7 @@ export class Slideshow {
   if(this.retiring&&now>=this.retireAt){this.dispose(this.retiring);this.retiring=null;}
   if(this.mode!=='live'){this.report(now);return;}
   const running=!this.paused&&document.visibilityState!=='hidden';
+  if(running&&!this.wasRunning){if(this.active)this.active.lastProgress=now;if(this.pending){this.pending.created=now;if(this.pending.starting)this.pending.startedAt=now;}}this.wasRunning=running;
   if(!running){if(this.active?.node.tagName==='VIDEO')this.active.node.pause();if(this.pending?.starting)this.pending.node.pause?.();this.report(now);return;}
   if(this.active&&!this.due){const s=this.active;
    if(s.error)this.fail(s);else if(s.item.type==='image'){s.remaining=tickPhoto(s.remaining,delta,true);if(s.remaining===0)this.finish(s);}
@@ -51,7 +53,7 @@ export class Slideshow {
   if(this.pending&&(!target||this.pending.selection.id!==target.id||this.pending.selection.kind!==target.kind)){this.dispose(this.pending);this.pending=null;}
   if(this.pending){const s=this.pending;
    if(s.error||(!s.ready&&now-s.created>=TIMING.startupMs)||(s.starting&&!s.firstFrame&&now-s.startedAt>=TIMING.startupMs)){this.fail(s);}
-   else if(this.due&&s.ready){if(s.item.type==='image')this.promote(s,now);else{if(!s.starting){s.starting=true;s.startedAt=now;this.play(s);}else if(s.node.paused&&!s.ended)this.play(s);if(s.firstFrame&&s.node.readyState>=2)this.promote(s,now);}}
+   else if(this.due&&s.ready){if(s.item.type==='image')this.promote(s,now);else{if(!s.starting){s.starting=true;s.startedAt=now;this.play(s);}else if(s.node.paused&&!s.ended)this.play(s);if((s.firstFrame||s.node.currentTime>.03)&&s.node.readyState>=2)this.promote(s,now);}}
   }
   if(!this.pending&&!this.retiring){const pool=eligibleItems(this.items,this.failures,now);const projected=this.active&&!this.due?complete(this.state,this.active.selection,this.items,this.interval):this.state;const next=choose(pool,projected,this.interval);if(next)this.prepare(next);}
   this.report(now);
