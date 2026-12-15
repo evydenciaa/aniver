@@ -15,3 +15,11 @@ Todos os tickets abaixo estão pendentes. Gate = evidência objetiva registrada 
 - [ ] F11 Evento: runbook, plano de rollback, contingência offline, encerramento, retenção e export.
 
 Entregar fatias pequenas, commits convencionais, status e evidência. Não reescrever stack inteira se já houver implementação.
+
+
+## Gates V2 (pendentes)
+- [ ] F02-G: PoC grid virtual/lightbox em mobile, licença, lockfile e bundle (ADR-002).
+- [ ] F03–F05-C: concorrência com PostgreSQL/Redis, failpoints, commit e recuperação.
+- [ ] F07-M: filtro/delta/scroll/viewer, iOS/Android e orçamento recursos.
+- [ ] F08–F09-P: preview vs reported, CAS, comandos ACK, heartbeat monotônico, operador mobile.
+- [ ] F10-R: carga p95/p99, 300 conexões, 3.000 mídias, 8h, backup/restore.

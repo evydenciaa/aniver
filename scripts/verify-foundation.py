@@ -1,0 +1,39 @@
+#!/usr/bin/env python3
+"""Structural check only; no dependencies or network."""
+from pathlib import Path
+import re
+import sys
+
+root = Path(__file__).resolve().parents[1]
+required = ["AGENTS.md", "README.md", ".env.example", ".gitignore",
+            "docs/START.md", "docs/PLAN.md", "docs/STATUS.md", "docs/VERIFY.md",
+            "docs/WALL-ADMIN.md", "docs/CONCURRENCY-TESTS.md",
+            "docs/AGENT-WORKFLOW.md", "docs/decisions/ADR-002-mobile-gallery.md"]
+errors = [f"Missing: {p}" for p in required if not (root / p).is_file()]
+agents = root / "AGENTS.md"
+if agents.is_file() and agents.stat().st_size > 8192:
+    errors.append("AGENTS exceeds 8 KiB")
+skills = sorted((root / ".agents/skills").glob("*/SKILL.md"))
+expected = {"evolution-go", "media-pipeline", "live-sync", "mobile-gallery",
+            "wall-player", "wall-admin", "release-verification"}
+if {p.parent.name for p in skills} != expected:
+    errors.append("Unexpected skill set")
+for p in skills:
+    c = p.read_text(encoding="utf-8")
+    m = re.match(r"\A---\nname: ([a-z0-9-]+)\ndescription: (.+)\n---\n", c)
+    if not m or m.group(1) != p.parent.name:
+        errors.append(f"Invalid frontmatter: {p}")
+    elif len(m.group(2).strip('"')) > 200:
+        errors.append(f"Description too long: {p}")
+    if p.stat().st_size > 4096:
+        errors.append(f"Skill too large: {p}")
+    for link in re.findall(r"\]\(([^)]+)\)", c):
+        if not link.startswith(("https://", "http://", "#")) and not (p.parent / link.split("#", 1)[0]).is_file():
+            errors.append(f"Missing reference: {p}: {link}")
+for forbidden in [".agent/skills", ".codex/skills"]:
+    if (root / forbidden).exists():
+        errors.append(f"Duplicate skills: {forbidden}")
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+print(f"OK: {len(required)} required files, {len(skills)} skills; structural only")

@@ -1,7 +1,11 @@
 ---
 name: release-verification
-description: Homologar segurança, testes de carga, operação, ambiente e handoff do projeto.
+description: "Executa gates de homologação, benchmark, segurança, evidências e handoff. Não realiza deploy real."
 ---
 # release-verification
 
-Leia docs/PLAN.md, VERIFY.md e CONNECTIONS.md. Confirme escopo, dados sintéticos, baseline, checks, p95/recursos, backup/restore e rollback. Atualize STATUS/VERIFY com comandos/exit codes e bloqueios. Nenhum deploy, pairing ou envio real sem autorização explícita.
+1. Leia [contrato principal](../../../docs/AGENT-WORKFLOW.md) e AGENTS.md; selecione ticket.
+2. Leia PLAN/VERIFY; execute scripts/verify-foundation.py, lint/types/test/build se existirem; matriz CONCURRENCY-TESTS; medir p95/recursos; atualizar status/gates apenas com prova.
+3. Registre comandos, testes e bloqueios em docs/VERIFY.md e docs/STATUS.md; marque gate apenas com prova.
+
+Entrega: alteração mínima, testes sintéticos, evidência; sem segredos ou ações reais.

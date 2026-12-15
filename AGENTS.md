@@ -31,3 +31,11 @@ Stack de referência proposta: Laravel + PostgreSQL + Redis/Horizon + Reverb; Re
 - release-verification: segurança, testes, operação, handoff
 
 Não carregue todas as skills de uma vez. AGENTS.md é a fonte de regras; detalhes ficam em docs. Não duplique documentação entre agentes.
+
+
+## V2 — contratos obrigatórios
+- Leia docs/AGENT-WORKFLOW.md e docs/REFERENCE-AUDIT.md antes de repetir auditoria. Skills carregadas seletivamente.
+- Galeria: ADR-002, TanStack Virtual + Yet Another React Lightbox Zoom/Video + TanStack Query, gate F02-G antes de expandir. Não reinventar gestos.
+- Painel: docs/WALL-ADMIN.md; separar draft/desired/reported, CAS, command_id+ACK e heartbeat session/seq. Nunca falso online.
+- Concorrência: docs/CONCURRENCY-TESTS.md, barriers/failpoints. Skill wall-admin para controle/preview/diagnóstico; wall-player para engine.
+- Execute python3 scripts/verify-foundation.py (Windows py -3) ao mudar fundação. Regras críticas na raiz; sem duplicação de skills.

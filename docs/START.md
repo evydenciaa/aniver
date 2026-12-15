@@ -7,3 +7,7 @@ Leia STATUS, PLAN, ARCHITECTURE; execute F01 e pare no gate antes de qualquer ac
 Documentação oficial: https://antigravity.google/docs/skills/ ; https://antigravity.google/docs/rules/ ; https://developers.openai.com/codex/skills ; https://developers.openai.com/codex/guides/agents-md . Consulte versões atuais se necessário.
 
 Primeiro prompt: leia AGENTS.md e docs/START.md, execute F01 do PLAN com as skills evolution-go e release-verification. Inspecione checkouts de referência autorizados em modo leitura, confirme versões/rotas/payloads, produza fixtures sintéticas e decisão de stack, sem chamadas de escrita nem deploy. Atualize STATUS e VERIFY.
+
+
+## V2
+Leia [workflow](AGENT-WORKFLOW.md), [auditoria](REFERENCE-AUDIT.md), [ADR mobile](decisions/ADR-002-mobile-gallery.md) e [painel](WALL-ADMIN.md) conforme ticket. F01 obrigatório, depois F02-G PoC. Verifique fundação com python3 scripts/verify-foundation.py.

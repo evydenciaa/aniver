@@ -1,7 +1,11 @@
 ---
 name: wall-player
-description: Implementar telão contínuo, scheduler justo de novidades/reprises, vídeo e recuperação offline.
+description: "Implementa engine de telão, novidades/reprises, layouts, vídeo e cache. Use no player, não no painel."
 ---
 # wall-player
 
-Leia docs/WALL.md. Teste engine pura com acervo crescente, mídia única, backlog, ocultação, erro de vídeo e reconexão. Preserve current ID, prefetch limitado, autoplay muted, cache LRU, watchdog, loop sem cap permanente. Não prometer tempo de exibição sem medir. Faça soak test e registre falhas.
+1. Leia [contrato principal](../../../docs/WALL.md) e AGENTS.md; selecione ticket.
+2. Engine pura, fresh FIFO/replay round-robin, prefetch limitado, watchdog/cache; golden tests, mídia única, backlog, hide, reconnect e soak 8h. Renderer compartilhado e confirmação real.
+3. Registre comandos, testes e bloqueios em docs/VERIFY.md e docs/STATUS.md; marque gate apenas com prova.
+
+Entrega: alteração mínima, testes sintéticos, evidência; sem segredos ou ações reais.

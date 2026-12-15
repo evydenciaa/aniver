@@ -13,3 +13,7 @@ Referências autorizadas locais: projeto de eventos (engine do wall, pipeline, A
 
 ## Decisões a confirmar F01
 Versões runtime e gerenciadores, capacidade CPU/RAM/disco/rede, topologia local/VPS, armazenamento, política de vídeo e moderação, TTL/retention e autorização. Não fazer provisionamento automático.
+
+
+## V2
+Galeria pública, admin e wall com route chunks independentes; design tokens compartilhados, não importar admin na entrada pública. Contratos em WALL-ADMIN.md; ADR-002 seleciona libs candidatas; scheduler/renderer compartilhados ou golden fixtures. Versões públicas somente para alteração visível, não thumbnail intermediária.

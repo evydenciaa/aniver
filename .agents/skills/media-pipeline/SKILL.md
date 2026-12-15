@@ -1,7 +1,11 @@
 ---
 name: media-pipeline
-description: Implementar e auditar ingestão, concorrência, filas de fotos/vídeos, FFmpeg, storage e retries.
+description: "Implementa filas de fotos/vídeos, storage, idempotência, leases e FFmpeg. Use em ingestão, não no viewer."
 ---
 # media-pipeline
 
-Leia docs/PIPELINE.md. Comece com constraints e testes de corrida em PostgreSQL, locks/leases e idempotência. Crie filas separadas, limites, streaming e variantes verificadas. Teste crash após registro e recuperação, saturação de vídeos e arquivos inválidos. Registre latências e recursos, não exponha originais.
+1. Leia [contrato principal](../../../docs/PIPELINE.md) e AGENTS.md; selecione ticket.
+2. Defina constraints/intents; teste barriers PostgreSQL; filas separadas, streaming, fencing, variantes, reconciler; medir p95 sob saturação de vídeo. Leia docs/CONCURRENCY-TESTS.md.
+3. Registre comandos, testes e bloqueios em docs/VERIFY.md e docs/STATUS.md; marque gate apenas com prova.
+
+Entrega: alteração mínima, testes sintéticos, evidência; sem segredos ou ações reais.

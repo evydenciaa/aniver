@@ -1,7 +1,11 @@
 ---
 name: live-sync
-description: Projetar publicação, outbox, WebSocket, cursor, ordenação e recuperação de lacunas.
+description: "Implementa feed cursorizado, outbox, delta, versões e WebSocket. Use em sincronização, não em tema."
 ---
 # live-sync
 
-Leia docs/LIVE-SYNC.md. Teste commit concorrente e rollback antes de implementar. Separe sequência de primeira publicação e sequência de mudanças; outbox transacional, snapshot consistente, tombstones, merge idempotente, fallback polling. Teste eventos repetidos/atrasados e reconexão. Não depender só do WebSocket.
+1. Leia [contrato principal](../../../docs/LIVE-SYNC.md) e AGENTS.md; selecione ticket.
+2. Teste commits/rollback, watermark, log contíguo, outbox e tombstones; HTTP epoch/abort e merge idempotente. Testar filtro/reconnect/histórico atrasado. Leia docs/CONCURRENCY-TESTS.md.
+3. Registre comandos, testes e bloqueios em docs/VERIFY.md e docs/STATUS.md; marque gate apenas com prova.
+
+Entrega: alteração mínima, testes sintéticos, evidência; sem segredos ou ações reais.

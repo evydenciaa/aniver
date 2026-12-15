@@ -14,3 +14,7 @@ Download streaming com tamanho/tempo limitados para temporário exclusivo; fsync
 
 ## Operação
 Tabela de execução por etapa: attempts, started_at, finished_at, lease, error_code, timings. Métricas fila/idade do job, throughput, memória/disco, tempo de chegada até published. Evitar logs de URL assinada ou corpo bruto. Retenção e export autorizados; limpeza de temporários e órfãos com dry-run.
+
+
+## V2 — concorrência
+Inbox e intent inicial no mesmo commit; ACK após persistência. Fencing no CAS de finalização de cada etapa, arquivos versionados por generation e ponteiro confirmado; worker antigo não sobrescreve novo. Reconciliar etapas faltantes, limitar threads FFmpeg, medir p95 foto sob saturação vídeo; preservar capacidade inbound/publish. Não publicar parcial. Ver CONCURRENCY-TESTS.md.
