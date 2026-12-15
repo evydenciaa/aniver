@@ -1,7 +1,7 @@
 import React,{lazy,Suspense,useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import {Images,Film,Radio,Star,ArrowUp,Grid3x3,LayoutGrid,ChevronRight,WifiOff} from 'lucide-react';
-import {usePreview} from '../../shared/preview-store.jsx';
-import {visible,selectFeatured} from '../../shared/demo-data.js';
+import {usePreview} from '../../preview/preview-store.jsx';
+import {visible,selectFeatured} from '../../preview/demo-data.js';
 import {PartyBrand,Ornaments} from '../../design-system/PartyBrand.jsx';
 import {MediaGrid,Tile} from './components/MediaGrid.jsx';
 const Viewer=lazy(()=>import('./viewer/GalleryViewer.jsx'));

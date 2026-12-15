@@ -1,6 +1,6 @@
 import React,{useState} from 'react';
 import {MessageCircle,Image,Film,Check,Heart,AlertCircle,Layers,ChevronDown} from 'lucide-react';
-import {usePreview} from '../../../shared/preview-store.jsx';
+import {usePreview} from '../../../preview/preview-store.jsx';
 import {initialBurst,stepBurst} from './burst-model.js';
 
 export default function WhatsAppPreview(){

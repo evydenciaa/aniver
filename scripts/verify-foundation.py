@@ -12,7 +12,7 @@ required = ["AGENTS.md", "README.md", ".env.example", ".gitignore",
             "docs/DATABASE-MODEL.md", "docs/MODERATION-MOBILE.md", "docs/FEATURED-SCHEDULER.md",
             "docs/VPS-DEPLOY-V8.md", "deploy/vps/Caddyfile.aniver.example",
             "deploy/vps/compose.foundation.example.yaml", "deploy/vps/preflight-readonly.sh",
-            "apps/web/src/shared/routes.js", "docs/CODE-MAP.md", "docs/ops/VPS-AUDIT.md", "docs/history/STATUS-V1-V8.md", "deploy/vps/evidence.example.md"]
+            "apps/web/src/shared/routes.js", "docs/CODE-MAP.md", "docs/ops/VPS-AUDIT.md", "docs/history/STATUS-V1-V8.md", "deploy/vps/evidence.example.md", "apps/web/src/preview/entry.jsx", "apps/web/src/preview/preview-store.jsx"]
 errors = [f"Missing: {p}" for p in required if not (root / p).is_file()]
 agents = root / "AGENTS.md"
 if agents.is_file() and agents.stat().st_size > 4096:
@@ -40,6 +40,17 @@ if {p.stem for p in rules} != {"vps-safety", "backend-contracts", "mobile-wall"}
 for p in rules:
     if not re.match(r"\A---\ntrigger: model_decision\ndescription: .+\n---\n", p.read_text(encoding="utf-8")) or p.stat().st_size > 2048:
         errors.append(f"Invalid rule: {p}")
+for legacy in ["apps/web/src/shared/demo-data.js", "apps/web/src/shared/preview-store.jsx"]:
+    if (root / legacy).exists():
+        errors.append(f"Demo file not isolated: {legacy}")
+# Static relative imports only; not a JS parser or build.
+for p in (root / "apps/web").rglob("*"):
+    if p.suffix not in {".js", ".jsx", ".mjs"} or any(part in {"node_modules", "dist"} for part in p.parts):
+        continue
+    for ref in re.findall(r"(?:from\s*|import\s*\(?\s*)['\"](\.\.?/[^'\"]+)['\"]", p.read_text(encoding="utf-8")):
+        target = p.parent / ref
+        if not target.is_file() and not any(Path(str(target) + ext).is_file() for ext in [".js", ".jsx", ".mjs"]):
+            errors.append(f"Unresolved relative import: {p}: {ref}")
 for forbidden in [".agent/skills", ".codex/skills"]:
     if (root / forbidden).exists():
         errors.append(f"Duplicate skills: {forbidden}")

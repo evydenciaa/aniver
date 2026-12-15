@@ -15,3 +15,5 @@ V7: telão com preload, Cache Storage de amostras sintéticas, fade e watchdog; 
 
 
 V8: rotas canônicas /, /admin, /tela (aliases antigos migrados); navegação History API e Vite base '/'. Ainda é demo local, não expor na VPS. /admin da prévia NÃO tem auth; produção requer gate F02-R.
+
+V9: main.jsx aponta a src/preview/entry.jsx; demo-data/preview-store movidos para src/preview. Sem mudança funcional pretendida; F02-P substitui dependência demo antes de produção.

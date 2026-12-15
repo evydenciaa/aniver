@@ -1,6 +1,6 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {Maximize,Pause,Play,SkipForward,Star,Monitor,HardDrive} from 'lucide-react';
-import {usePreview} from '../../shared/preview-store.jsx';
+import {usePreview} from '../../preview/preview-store.jsx';
 import {PartyBrand,Ornaments} from '../../design-system/PartyBrand.jsx';
 import {Slideshow} from './engine/slideshow.js';
 export default function Wall(){

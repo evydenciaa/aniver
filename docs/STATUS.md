@@ -5,3 +5,5 @@ Evidência histórica: 5 scheduler, 5 políticas cache, 4 rotas em VERIFY. PHP/b
 VPS: auditoria documental SmartDialer/Caddy/stackctl; sem SSH nesta conversa; DNS/TLS e capacidade atual não comprovados.
 Bloqueios: acesso protegido, grupo/instância, política de publicação/retenção, gates F02–F11.
 Histórico preservado em [history/STATUS-V1-V8.md](history/STATUS-V1-V8.md).
+
+V9: AGENTS compacto, 9 skills e 3 regras; estado histórico separado, auditoria VPS e fonte demo movida para src/preview. Integração real ainda pendente.
