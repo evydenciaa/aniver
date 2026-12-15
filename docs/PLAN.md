@@ -23,3 +23,11 @@ Entregar fatias pequenas, commits convencionais, status e evidência. Não reesc
 - [ ] F07-M: filtro/delta/scroll/viewer, iOS/Android e orçamento recursos.
 - [ ] F08–F09-P: preview vs reported, CAS, comandos ACK, heartbeat monotônico, operador mobile.
 - [ ] F10-R: carga p95/p99, 300 conexões, 3.000 mídias, 8h, backup/restore.
+
+
+## Gates V3 pendentes
+- [ ] F02-DB: migrations/constraints e índices conforme DATABASE-MODEL; Postgres real, EXPLAIN e locks.
+- [ ] F05-E: editorial CAS, recibos, audit/outbox, hide vs publish, restore, destaque cursor separado.
+- [ ] F07-F: seção destaque + recentes, filtros e viewer/scroll estável.
+- [ ] F08-F: scheduler N/RR, completion idempotente, checkpoint, falhas e players independentes.
+- [ ] F09-M: painel mobile, destacar/ocultar/restaurar, frequência, ACK, auth e iOS/Android.

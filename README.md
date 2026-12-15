@@ -13,3 +13,7 @@ Status: fundação documental; aplicação e integração ainda não implementad
 
 ## V2
 [Auditoria](docs/REFERENCE-AUDIT.md) · [ADR mobile](docs/decisions/ADR-002-mobile-gallery.md) · [Painel](docs/WALL-ADMIN.md) · [Concorrência](docs/CONCURRENCY-TESTS.md) · [Workflow AI-first](docs/AGENT-WORKFLOW.md). Verificação estrutural: `python3 scripts/verify-foundation.py`.
+
+
+## V3
+[Modelagem](docs/DATABASE-MODEL.md) · [Moderação mobile](docs/MODERATION-MOBILE.md) · [Scheduler de destaques](docs/FEATURED-SCHEDULER.md).

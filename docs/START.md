@@ -11,3 +11,7 @@ Primeiro prompt: leia AGENTS.md e docs/START.md, execute F01 do PLAN com as skil
 
 ## V2
 Leia [workflow](AGENT-WORKFLOW.md), [auditoria](REFERENCE-AUDIT.md), [ADR mobile](decisions/ADR-002-mobile-gallery.md) e [painel](WALL-ADMIN.md) conforme ticket. F01 obrigatório, depois F02-G PoC. Verifique fundação com python3 scripts/verify-foundation.py.
+
+
+## V3
+Para moderação/schema/destaque leia DATABASE-MODEL.md, MODERATION-MOBILE.md e FEATURED-SCHEDULER.md; skills mobile-moderation e wall-player seletivas. Gates V3 em PLAN.

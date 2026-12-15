@@ -39,3 +39,7 @@ Não carregue todas as skills de uma vez. AGENTS.md é a fonte de regras; detalh
 - Painel: docs/WALL-ADMIN.md; separar draft/desired/reported, CAS, command_id+ACK e heartbeat session/seq. Nunca falso online.
 - Concorrência: docs/CONCURRENCY-TESTS.md, barriers/failpoints. Skill wall-admin para controle/preview/diagnóstico; wall-player para engine.
 - Execute python3 scripts/verify-foundation.py (Windows py -3) ao mudar fundação. Regras críticas na raiz; sem duplicação de skills.
+
+
+## V3 — moderação e destaques
+Leia docs/DATABASE-MODEL.md, MODERATION-MOBILE.md e FEATURED-SCHEDULER.md. Skill mobile-moderation para painel, wall-player para scheduler. Destacar = topo galeria + extra no telão; ocultar = ambos, sem excluir. Restore respeita segurança. Não duplicar mídia. Feed recente imutável, seção destaque cursor separado. CAS editorial + operation_id, audit/outbox, hide vence publish concorrente; contar conclusões únicas, não heartbeat. N global default 5, RR sem interromper vídeo salvo hide. Propostas a homologar.

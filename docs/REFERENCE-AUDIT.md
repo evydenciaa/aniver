@@ -17,3 +17,19 @@ Leitura estática, sem cópia de código, acesso a produção ou execução. Che
 | EventMedia/EventMediaVariant e PublicGalleryExternalMediaFeedController.php | Versionamento em várias etapas, feed calculado antes de 304, cache 30s/SWR120s: versão pública só para alteração visível e delta barato |
 
 Confirmar schema instalado e licenças antes de implementação. Não afirmar constraint ausente em produção. Bibliotecas/boas práticas oficiais: ADR-002 e AGENT-WORKFLOW.md.
+
+
+## V3 — moderação e repetição
+| Fonte observada | Decisão |
+| --- | --- |
+| docs/active/remote-quick-moderation/STATUS.md e ANALISE-2026-04-25.md | Grade mobile 3 colunas, cursor, hide separado de reject |
+| RemoteModerationGallery.tsx, RemoteMediaPreview.tsx, RemoteSwipeCard.tsx | Drawer, ações táteis, preview; simplificar |
+| useRemoteModerationActions.ts | Optimistic + reconciliação; CAS e rollback versionado |
+| HideEventMediaAction.php | Transação + lockForUpdate; override editorial durante processing |
+| UpdateEventMediaFeaturedAction.php | Boolean e audit; juntar destaque e pin |
+| UpdateEventMediaPinnedAction.php | MAX(sort_order)+1 sem lock explícito no método; risco de empate; contador transacional |
+| selectors.ts | featured prioriza, não periodicidade garantida |
+| adScheduler.ts | N avanços, RR índice, anti-loop; completion ID e cursor chave |
+| WallDisplayCounterService.php | Contador agregado e tolerância temporal; playback ID/seq por sessão |
+| WallEligibilityService.php / WallBroadcasterService.php | Gate e update/delete; projeção/tombstones em ambos |
+Revisão do projeto de eventos a2a7967c577973ba2f96274da4c94e7df02ff69c. Leitura estática não prova falha em produção; nenhum código copiado.

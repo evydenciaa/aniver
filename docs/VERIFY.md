@@ -7,3 +7,7 @@ Para cada ticket: data, commit, ambiente sintético/real autorizado, comandos, e
 
 ## V2 — 2026-12-14
 Revisões observadas em REFERENCE-AUDIT; fontes oficiais em ADR-002 e AGENT-WORKFLOW. Verificador estrutural Python sem dependências adicionado; executar local/CI. Não confundir verificação documental com teste de runtime. F01/F02-G e gates restantes pendentes.
+
+
+## V3 — 2026-12-14
+Leitura estática e contratos V3 publicados. Schema/scheduler não executados. Verificação estrutural por leitura do GitHub; script Python a executar no checkout. Gates V3 pendentes.
