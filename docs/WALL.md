@@ -1,0 +1,8 @@
+# Telão ao vivo
+
+Player 16:9, fullscreen, cursor oculto, identidade da festa, QR autorizado opcional, fotos contain com fundo elegante/blur sem recortar rostos. 5-6s por foto e fade curto configurável; vídeo até fim ou cap configurado (default a confirmar), muted por padrão para autoplay. Não interromper reprodução normal com chegada nova; ocultação/segurança interrompe imediatamente quando online.
+
+## Scheduler
+Acervo elegível é persistente, paginado e reconciliável; não capar permanentemente por sender/replay/queue_limit. Fila fresh FIFO por published_sequence (mais antigas ainda não exibidas primeiro, para não causar starvation) e fila replay round-robin por ciclo. Exibir até 3 fresh seguidos e 1 replay quando ambos disponíveis; ajustar por backlog. Sem fresh, repetir acervo inteiro; sem acervo, arte idle. Registrar confirmação de exibição, não considerar prefetch como play. Novo conteúdo não reinicia ciclo; remove item oculto de ambas filas. Política explícita para vídeo longo; não prometer que todas as mídias serão exibidas durante festa curta se backlog maior que duração.
+
+Engine pura testável, estado current ID, queue, played/cycle, asset readiness, retry/cooldown, snapshot version. Preload 1-2 próximas, cache LRU com limite de bytes e armazenamento disponível, fallback offline último acervo permitido. Watchdog startup/stall de vídeo, pular mídia com erro sem tela preta, retry limitado, ressincronizar ao voltar. Heartbeat 20s, polling degradado e diagnóstico; player deve sobreviver 8h. Operador pause/skip/hide/retry, proteção contra comandos repetidos. Não recarregar página por chegada de mídia.

@@ -1,0 +1,32 @@
+# Secrets and local config
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.sqlite
+*.sqlite3
+.mcp.json
+.agents/environment.local.json
+config/local/
+# Dependencies and builds
+node_modules/
+vendor/
+dist/
+build/
+coverage/
+.playwright/
+playwright-report/
+test-results/
+# Real media, backups, raw webhooks and logs
+storage/
+runtime/
+media-real/
+fixtures/private/
+*.log
+*.dump
+*.sql.gz
+backups/
+.DS_Store
+Thumbs.db

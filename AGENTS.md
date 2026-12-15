@@ -1,0 +1,33 @@
+# Aniver Live — instruções permanentes
+
+Projeto AI-first para uma única festa. O usuário envia foto/vídeo em UM grupo autorizado; a mídia válida entra automaticamente na galeria mobile-first e no telão contínuo. A Evolution Go reage à mensagem original no grupo. Não construir SaaS, multi-tenant, pagamentos, reconhecimento facial ou chatbot.
+
+## Como trabalhar
+1. Leia docs/START.md e docs/STATUS.md. Escolha um ticket em docs/PLAN.md; leia somente a skill relevante em .agents/skills e o contrato correspondente.
+2. Inspecione o código/manifestos existentes e fontes reais antes de definir APIs. Não invente endpoints, credenciais, versões nem resultados. Separe observação, hipótese e proposta.
+3. Faça uma fatia vertical pequena com testes primeiro para invariantes. Mocks somente em testes/fixtures, explicitamente identificados.
+4. Execute verificações disponíveis, registre comandos, resultado e limitações em docs/VERIFY.md; atualize STATUS e PLAN. Não marque concluído sem evidência.
+5. Não faça deploy, alterações de webhook, pairing, envio real ou reação real sem autorização operacional separada. Use grupo/instância de teste. Preserve integrações existentes.
+6. Não exponha segredos, JIDs reais, fotos, payloads privados, IPs, tokens, cookies, logs sensíveis ou referências de infraestrutura privada. Repo público. Não copie código de referência sem verificar licença. Nunca faça force push.
+
+## Invariantes
+- Grupo e instância allowlisted no servidor, falha fechada quando ausentes; texto, reação, status, mensagens privadas e outros grupos não geram mídia.
+- Webhook ACK somente após persistência durável; retries idempotentes, unique no banco, locks por mídia, reconciliação de etapas e outbox transacional. Nenhum I/O lento dentro de transação.
+- Fotos e vídeos com download e processamento isolados; backpressure e retries limitados. Originais privados, variantes verificadas, autorização em cada acesso.
+- Publicação só após arquivo pronto e política de segurança aplicada. Sequência por commit para feed; log de mudanças separado de ordem da mídia. Clientes deduplicam por ID e versão, recuperam lacunas.
+- Galeria mais recentes primeiro; scroll estável, viewer por ID, filtros fotos/vídeos, PWA mobile-first. Telão FIFO de novidades + reprises justas, sem limite permanente, sem interromper vídeo salvo ocultação/segurança.
+- Reação de confirmação somente após publicação (coração configurável); fila isolada, dedupe por chave da mensagem, nunca trava ingestão. Nada de mensagens automáticas de texto.
+- Operador pode ocultar, reprocessar, pausar e exportar; autorização, logs sanitizados e consentimento para publicação.
+
+## Decisão inicial
+Stack de referência proposta: Laravel + PostgreSQL + Redis/Horizon + Reverb; React/TypeScript/Vite PWA; FFmpeg/FFprobe; Nginx. Confirmar compatibilidade e recursos no ticket F01 antes de fixar versões. Monólito modular, um deploy, sem microserviços desnecessários. Ainda não existe runtime implementado.
+
+## Índice de skills
+- evolution-go: contrato real, webhook, mídia, reação
+- media-pipeline: concorrência, storage, jobs, retries
+- live-sync: ordenação, outbox, cursor, reconexão
+- mobile-gallery: UX, performance, PWA e tema
+- wall-player: loop, cache, vídeo, player
+- release-verification: segurança, testes, operação, handoff
+
+Não carregue todas as skills de uma vez. AGENTS.md é a fonte de regras; detalhes ficam em docs. Não duplique documentação entre agentes.

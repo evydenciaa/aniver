@@ -1,0 +1,17 @@
+# Plano incremental
+
+Todos os tickets abaixo estão pendentes. Gate = evidência objetiva registrada em VERIFY; não fazer deploy por padrão.
+
+- [ ] F01 Descoberta: versão/contrato real Evolution Go, fontes autorizadas, capacidade, decisão de stack, fixtures sintéticas. Sem escrita externa.
+- [ ] F02 Scaffold executável: dependências fixadas, manifests, env validation fail-closed, PostgreSQL/Redis local, lint/test/build e health. Sem produção.
+- [ ] F03 Inbox: auth, allowlist, normalize, persist+ACK, uniques, recuperação. Teste 20 deliveries e 2 workers.
+- [ ] F04 Media: filas independentes, download stream, variantes, storage seguro, quarentena, retry e reconciler. Teste 100 fotos/20 vídeos em burst sintético.
+- [ ] F05 Publication: contador transacional, outbox, change feed, cursor, auth, tombstones. Testar concorrência de commits, crash/replay, gap e versões.
+- [ ] F06 Reação: adapter real baseado em contrato F01; dry-run; intent pós-publicação, retries seguros. Testar chave original de grupo. Real somente após autorização.
+- [ ] F07 Galeria: tema, tabs, virtualização, viewer, PWA, delta/scroll stable; teste mobile e 3.000 itens.
+- [ ] F08 Wall: loop justo, preload, cache, vídeo, comandos, offline e heartbeat. Teste 8h e backlog.
+- [ ] F09 Admin: estados, métricas, falhas, ocultar/reprocessar/exportar, acesso e auditoria.
+- [ ] F10 Homologação: 300 clientes simulados (ajustar cenário), p95 latência, perda/duplicatas, load, backup/restore, grupo de teste autorizado e canário; aprovação antes de produção.
+- [ ] F11 Evento: runbook, plano de rollback, contingência offline, encerramento, retenção e export.
+
+Entregar fatias pequenas, commits convencionais, status e evidência. Não reescrever stack inteira se já houver implementação.
