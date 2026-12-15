@@ -12,14 +12,14 @@ required = ["AGENTS.md", "README.md", ".env.example", ".gitignore",
             "docs/DATABASE-MODEL.md", "docs/MODERATION-MOBILE.md", "docs/FEATURED-SCHEDULER.md",
             "docs/VPS-DEPLOY-V8.md", "deploy/vps/Caddyfile.aniver.example",
             "deploy/vps/compose.foundation.example.yaml", "deploy/vps/preflight-readonly.sh",
-            "apps/web/src/shared/routes.js"]
+            "apps/web/src/shared/routes.js", "docs/CODE-MAP.md", "docs/ops/VPS-AUDIT.md", "docs/history/STATUS-V1-V8.md", "deploy/vps/evidence.example.md"]
 errors = [f"Missing: {p}" for p in required if not (root / p).is_file()]
 agents = root / "AGENTS.md"
-if agents.is_file() and agents.stat().st_size > 8192:
-    errors.append("AGENTS exceeds 8 KiB")
+if agents.is_file() and agents.stat().st_size > 4096:
+    errors.append("AGENTS exceeds 4 KiB")
 skills = sorted((root / ".agents/skills").glob("*/SKILL.md"))
 expected = {"evolution-go", "media-pipeline", "live-sync", "mobile-gallery",
-            "wall-player", "wall-admin", "release-verification", "mobile-moderation"}
+            "wall-player", "wall-admin", "release-verification", "mobile-moderation", "vps-operations"}
 if {p.parent.name for p in skills} != expected:
     errors.append("Unexpected skill set")
 for p in skills:
@@ -34,6 +34,12 @@ for p in skills:
     for link in re.findall(r"\]\(([^)]+)\)", c):
         if not link.startswith(("https://", "http://", "#")) and not (p.parent / link.split("#", 1)[0]).is_file():
             errors.append(f"Missing reference: {p}: {link}")
+rules = sorted((root / ".agents/rules").glob("*.md"))
+if {p.stem for p in rules} != {"vps-safety", "backend-contracts", "mobile-wall"}:
+    errors.append("Unexpected rule set")
+for p in rules:
+    if not re.match(r"\A---\ntrigger: model_decision\ndescription: .+\n---\n", p.read_text(encoding="utf-8")) or p.stat().st_size > 2048:
+        errors.append(f"Invalid rule: {p}")
 for forbidden in [".agent/skills", ".codex/skills"]:
     if (root / forbidden).exists():
         errors.append(f"Duplicate skills: {forbidden}")

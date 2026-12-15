@@ -28,3 +28,6 @@ Em `apps/web`: `npm install`, `npm test`, `npm run dev`. [Guia de prévia](docs/
 
 ## V8 — VPS e rotas
 Galeria /, painel /admin, telão /tela. Domínio planejado foto.etijucas.com.br. [Runbook VPS](docs/VPS-DEPLOY-V8.md); prévia local apenas, produção pendente.
+
+## V9 — AI-first
+[STATUS](docs/STATUS.md) · [CODE-MAP](docs/CODE-MAP.md) · [VPS-AUDIT](docs/ops/VPS-AUDIT.md). Não implantar preview.

@@ -56,3 +56,7 @@ V7 gate pendente: F08-C — npm test/build, browser com Cache API, vídeo real, 
 - [ ] F01-VPS: inventário atual SSH somente leitura, capacidade, DNS/TLS, Caddy ativo, edge, Meta, Evolution e coexistência de webhook.
 - [ ] F02-R: rotas canônicas, build e reload direto, API/assets 404, auth real e preview segregado.
 - [ ] F10-VPS: stack completa isolada, limites, backup/restore, health, Caddy reload gracioso, TLS, canário e baseline dos vizinhos; deploy só após autorização.
+
+## V9
+- [ ] F01-VPS-A: baseline, limites de abort, digests, backup/restore e rollback conforme ops/VPS-AUDIT.md.
+- [ ] F02-P: separar preview da entrada real, retirar store demo das features de produção; testar grafo de imports.

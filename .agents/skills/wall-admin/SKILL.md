@@ -1,11 +1,9 @@
 ---
 name: wall-admin
-description: "Implementa painel do telão, monitor reportado, preview, diagnóstico, configurações e comandos. Não usar para engine isolada."
+description: "Implementa controle remoto, comandos, frequência, heartbeat e diagnóstico do telão."
 ---
 # wall-admin
+Separe desired/reported/preview; command_id/CAS, ACK, sessão/seq, auth e offline. Não indicar sucesso/online sem prova. Teste duas sessões e comandos duplicados.
 
-1. Leia [contrato principal](../../../docs/WALL-ADMIN.md) e AGENTS.md; selecione ticket.
-2. Leia docs/REFERENCE-AUDIT.md; draft/desired/reported, settings CAS, commandId+ACK, session/seq, polling degradado e previsão rotulada. Teste duas abas, stale e skip duplicado; operador mobile.
-3. Registre comandos, testes e bloqueios em docs/VERIFY.md e docs/STATUS.md; marque gate apenas com prova.
-
-Entrega: alteração mínima, testes sintéticos, evidência; sem segredos ou ações reais.
+Referências sob demanda: [WALL-ADMIN.md](../../../docs/WALL-ADMIN.md) · [MODERATION-MOBILE.md](../../../docs/MODERATION-MOBILE.md).
+Registre evidência/bloqueio em VERIFY/STATUS; gate só com prova. Respeite AGENTS.md.

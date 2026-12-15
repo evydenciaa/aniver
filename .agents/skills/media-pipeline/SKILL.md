@@ -1,11 +1,9 @@
 ---
 name: media-pipeline
-description: "Implementa filas de fotos/vídeos, storage, idempotência, leases e FFmpeg. Use em ingestão, não no viewer."
+description: "Implementa download, filas foto/vídeo, variantes FFmpeg, spool e backpressure."
 ---
 # media-pipeline
+Defina orçamento/idempotência por etapa; valide MIME, bytes e storage privado. Teste crash spool/commit, 100 fotos/20 vídeos, duplicatas e isolamento, PG/Redis real. Sem carga na VPS sem gate.
 
-1. Leia [contrato principal](../../../docs/PIPELINE.md) e AGENTS.md; selecione ticket.
-2. Defina constraints/intents; teste barriers PostgreSQL; filas separadas, streaming, fencing, variantes, reconciler; medir p95 sob saturação de vídeo. Leia docs/CONCURRENCY-TESTS.md.
-3. Registre comandos, testes e bloqueios em docs/VERIFY.md e docs/STATUS.md; marque gate apenas com prova.
-
-Entrega: alteração mínima, testes sintéticos, evidência; sem segredos ou ações reais.
+Referências sob demanda: [PIPELINE.md](../../../docs/PIPELINE.md) · [DATABASE-MODEL.md](../../../docs/DATABASE-MODEL.md) · [EVOGO-BURSTS.md](../../../docs/EVOGO-BURSTS.md) · [CONCURRENCY-TESTS.md](../../../docs/CONCURRENCY-TESTS.md).
+Registre evidência/bloqueio em VERIFY/STATUS; gate só com prova. Respeite AGENTS.md.

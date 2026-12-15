@@ -30,3 +30,6 @@ fixtures/private/
 backups/
 .DS_Store
 Thumbs.db
+
+.agents/local/
+deploy/vps/local/

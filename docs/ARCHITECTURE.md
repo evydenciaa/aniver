@@ -5,8 +5,8 @@ Evolution Go existente -> webhook autenticado -> inbox durável -> filas de down
 ## Domínios
 WhatsApp (adapter/normalizer), Inbound (inbox/allowlist), Media (metadata/storage), Processing (jobs), Publication (transactions/outbox), Gallery (feed/changes), Wall (playlist), Operations (admin/health). API única; frontend com features independentes e contratos compartilhados. Não duplicar mídia para cada tela.
 
-## Rotas propostas
-/galeria (mobile PWA), /telao (fullscreen 16:9), /admin (autenticado). API: POST /api/webhooks/whatsapp; GET /api/gallery/manifest; GET /api/gallery/media?type=image|video&cursor=; GET /api/gallery/changes?after=; GET /api/gallery/stats; GET /api/wall/playlist?cursor=; GET /api/media/{id}. Autorização de convidado por link/token revogável ou sessão; não publicar números/participantes. Cache de conteúdo privado não compartilhado por CDN sem política explícita.
+## Rotas e contratos
+V8 prevalece: / galeria, /tela slideshow público somente leitura, /admin autenticado. /api/webhooks/evolution-go, /api/public/... e /api/admin/... são contratos previstos; confirmar schemas no gate. Consulte VPS-DEPLOY-V8.md.
 
 ## Reutilização
 Referências autorizadas locais: projeto de eventos (engine do wall, pipeline, API cursorizada), galeria VIP (masonry, viewer e gestures), stack Evolution Go (Dockerfile/patches e contrato). Não acoplar banco/infra ou importar código de forma cega. Auditar licenças e versões; registrar apenas metadados não sensíveis no repo público.

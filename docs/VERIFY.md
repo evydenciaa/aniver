@@ -34,3 +34,6 @@ V7 — Node v22.16.0: `node --test tests/wall-cache.test.mjs` em cópia local do
 Fontes e revisão em VPS-DEPLOY-V8.md. DNS público não pôde ser consultado neste ambiente. Rotas e testes adicionados; sem SSH, Docker, TLS, deploy ou alteração de webhooks. Testes de navegador e infraestrutura pendentes.
 
 V8 — Node v22.16.0: node --test tests/routes.test.mjs 4/4 PASS em cópia local, hashes Git idênticos à main d86c699: routes.js 9ede71ba2a43d57d39ef4c9866a91bb46987add2, routes.test.mjs f2520b1a5ab16fe4b68d6d2f78485460ab0d09bb. Teste puro do resolvedor, não HTTP/refresh de navegador, auth, DNS, TLS ou deploy.
+
+## V9 — 2026-12-15
+Auditoria estática das fontes oficiais Antigravity/Codex, stackctl e audit_vps_runtime.sh. Organização de contexto, coleta VPS e mapa revisados. Sem SSH, deploy, teste de descoberta cliente ou runtime nesta etapa. Verificação estrutural a executar no checkout.
