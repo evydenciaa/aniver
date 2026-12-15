@@ -15,3 +15,6 @@ Leitura estática e contratos V3 publicados. Schema/scheduler não executados. V
 
 ## V4
 Paleta adaptada de inspeção visual da referência; config de exemplo e CSS adicionados. Sem dados pessoais no commit. Verificar schema, contraste, render e integração nos gates; nenhum teste de interface executado nesta fase.
+
+## V5
+Manifesto, código de prévia e testes Node adicionados. Verificar npm install/test/build e dispositivos no checkout; não houve instalação de dependências ou homologação de browser nesta publicação.

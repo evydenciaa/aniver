@@ -37,3 +37,6 @@ Entregar fatias pequenas, commits convencionais, status e evidência. Não reesc
 - [ ] F02-T: validar schema e import idempotente config/local/event.json, manifest com projeção autorizada e branding_revision.
 - [ ] F07-T: galeria royal-duo, mobile 320–430, contraste, viewport e estados.
 - [ ] F08-T: layouts 16:9 idle/reprodução/encerramento, QR, vídeo e offline; sem alterar scheduler.
+
+## V5 — gate de prévia (pendente)
+- [ ] V5-P: instalar dependências, gerar/revisar lockfile, npm test/build, validar mobile/TV conforme docs/UI-PREVIEW.md. Não concluir F02/F07/F08 só com a prévia.

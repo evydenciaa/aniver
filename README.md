@@ -21,3 +21,6 @@ Status: fundação documental; aplicação e integração ainda não implementad
 
 ## V4
 [Tema e templates Royal Duo](docs/EVENT-THEME.md) · [Configuração de exemplo](config/event.example.json). Dados reais somente em config/local/event.json (ignorado), não no Git.
+
+## V5 — prévia visual executável
+Em `apps/web`: `npm install`, `npm test`, `npm run dev`. [Guia de prévia](docs/UI-PREVIEW.md). Dados sintéticos por padrão, config real local ignorada; não deploy.

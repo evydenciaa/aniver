@@ -1,0 +1,21 @@
+import {defineConfig} from 'vite';
+import {readFile} from 'node:fs/promises';
+import {fileURLToPath} from 'node:url';
+const local = fileURLToPath(new URL('../../config/local/event.json', import.meta.url));
+// Local-only preview: never copy the private config into dist.
+export default defineConfig({
+  base:'./',
+  server:{host:'127.0.0.1',fs:{deny:['**/.env*','**/config/local/**','**/.git/**','**/*.{pem,key,crt}']}},
+  plugins:[{name:'aniver-local-event',apply:'serve',configureServer(server){
+    server.middlewares.use('/__local_event',async(req,res)=>{
+      res.setHeader('Cache-Control','no-store');
+      if(req.method!=='GET'){res.statusCode=405;return res.end();}
+      try{
+        const c=JSON.parse(await readFile(local,'utf8'));
+        const event=c.event??{};
+        const projection={title:String(event.title??'Nossa celebração').slice(0,150),honorees:(Array.isArray(event.honorees)?event.honorees:[]).slice(0,2).map(h=>({name:String(h.name??'').slice(0,80),age:Number.isInteger(h.age)?h.age:null})),startsAt:typeof event.startsAt==='string'?event.startsAt:null};
+        res.setHeader('Content-Type','application/json');res.end(JSON.stringify(projection));
+      }catch{res.statusCode=404;res.end();}
+    });
+  }}]
+});
