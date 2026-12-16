@@ -1,8 +1,9 @@
 import React,{useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import {useVirtualizer} from '@tanstack/react-virtual';
 import {Star,EyeOff,Play,Film} from 'lucide-react';
-export function Tile({media,onOpen,featured=false}){return <button type="button" className={'media-tile '+(featured?'featured-tile ':'')+(media.hidden?'hidden-tile':'')} onClick={()=>onOpen(media.id)} aria-label={media.label+(media.hidden?', ocultada':'')+(media.featured?', destaque':'')}>
-  {media.type==='video'?<div className="video-poster"><Film size={32}/><span>Vídeo</span></div>:<img src={media.src} alt="" loading="lazy" decoding="async"/>}
+import {responsiveMedia} from '../feed/model.js';
+export function Tile({media,onOpen,featured=false}){const video=media.type==='video',asset=responsiveMedia(media,{poster:video,grid:true});return <button type="button" className={'media-tile '+(featured?'featured-tile ':'')+(media.hidden?'hidden-tile':'')} onClick={()=>onOpen(media.id)} aria-label={media.label+(media.hidden?', ocultada':'')+(media.featured?', destaque':'')}>
+  {asset.src?<img src={asset.src} srcSet={asset.srcSet} sizes={asset.srcSet?(featured?'136px':'(max-width: 620px) 33vw, 400px'):undefined} alt="" loading="lazy" decoding="async"/>:video?<div className="video-poster"><Film size={32}/><span>Vídeo</span></div>:<div className="video-poster">Imagem indisponível</div>}
   {media.featured&&!media.hidden&&<span className="tile-badge star"><Star size={12} fill="currentColor"/></span>}{media.hidden&&<span className="tile-badge hidden"><EyeOff size={13}/></span>}{media.type==='video'&&<span className="tile-badge play"><Play size={13} fill="currentColor"/></span>}
 </button>}
 export function MediaGrid({items,onOpen,columns=3,scrollRef}){
