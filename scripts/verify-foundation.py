@@ -6,7 +6,7 @@ import sys
 
 root = Path(__file__).resolve().parents[1]
 required = ["AGENTS.md", "README.md", ".env.example", ".gitignore",
-            "docs/BULK-UPLOAD.md", "docs/START.md", "docs/PLAN.md", "docs/STATUS.md", "docs/VERIFY.md",
+            "docs/BULK-UPLOAD.md", "docs/NEXT.md", "docs/E2E-ACCEPTANCE.md", "scripts/verify-release.py", "docs/START.md", "docs/PLAN.md", "docs/STATUS.md", "docs/VERIFY.md",
             "docs/WALL-ADMIN.md", "docs/CONCURRENCY-TESTS.md",
             "docs/AGENT-WORKFLOW.md", "docs/decisions/ADR-002-mobile-gallery.md",
             "docs/DATABASE-MODEL.md", "docs/MODERATION-MOBILE.md", "docs/FEATURED-SCHEDULER.md",
