@@ -3,6 +3,7 @@ Leia apenas a linha pertinente. Reservado significa ainda não implementado.
 | Tarefa | Código/destino | Contratos | Skill |
 | --- | --- | --- | --- |
 | WhatsApp | apps/api/app/Modules/WhatsApp/EvolutionGo/Contract.php (puro), Inbound reservado | EVOGO-CONTRACT-V6.md, EVOGO-BURSTS.md | evolution-go |
+| Upload manual | apps/web/src/features/admin/upload (prévia de seleção); Upload reservado no backend | BULK-UPLOAD.md | bulk-upload |
 | Download/jobs | Media, Processing (reservados) | PIPELINE.md, DATABASE-MODEL.md | media-pipeline |
 | Publicação | Publication, Gallery (reservados) | LIVE-SYNC.md, DATABASE-MODEL.md | live-sync |
 | Galeria | apps/web/src/features/gallery | MOBILE.md, EVENT-THEME.md, decisions/ADR-002-mobile-gallery.md | mobile-gallery |
