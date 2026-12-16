@@ -6,7 +6,7 @@ function Photo({media,priority,poster=false}){
  const asset=responsiveMedia(media,{poster}),[failed,setFailed]=useState(false);
  useEffect(()=>setFailed(false),[asset.src,asset.srcSet]);
  if(!asset.src||failed)return <span className="feed-placeholder">{poster?<Film size={36}/>:<ImageOff size={32}/>}<span>{poster?'Vídeo':'Imagem indisponível'}</span></span>;
- return <img src={asset.src} srcSet={asset.srcSet} sizes={asset.srcSet?sizes:undefined} alt="" loading={priority?'eager':'lazy'} fetchPriority={priority?'high':'auto'} decoding="async" onLoad={e=>e.currentTarget.classList.add('is-loaded')} onError={()=>setFailed(true)}/>;
+ return <img src={asset.src} srcSet={asset.srcSet} sizes={asset.srcSet?sizes:undefined} alt="" loading={priority?'eager':'lazy'} fetchpriority={priority?'high':'auto'} decoding="async" onLoad={e=>e.currentTarget.classList.add('is-loaded')} onError={()=>setFailed(true)}/>;
 }
 function InlineVideo({media,onStop,scrollRef}){
  const ref=useRef(null);
@@ -14,7 +14,7 @@ function InlineVideo({media,onStop,scrollRef}){
   const node=ref.current;if(!node)return;
   const observer=new IntersectionObserver(entries=>{if(entries.some(e=>!e.isIntersecting||e.intersectionRatio<.15))onStop(media.id)},{root:scrollRef.current,threshold:[0,.15]});
   observer.observe(node);
-  return()=>{observer.disconnect();node.pause();node.removeAttribute('src');node.load();};
+  return()=>{observer.disconnect();node.pause();node.removeAttribute('src');node.load();onStop(media.id);};
  },[media.id,onStop,scrollRef]);
  return <video ref={ref} src={media.src} poster={responsiveMedia(media,{poster:true}).src} controls playsInline autoPlay preload="metadata" onEnded={()=>onStop(media.id)} aria-label="Vídeo do evento"/>;
 }
