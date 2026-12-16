@@ -13,3 +13,5 @@ Upload manual P0: branch de implementação adiciona seleção/drop até 500 arq
 Perfil Full HD: benchmark offline real agregado em CAMERA-FULLHD.md. Uppy headless + Tus escolhido como candidato de transporte (UPPY-UPLOAD.md); dependências/lockfile e backend ainda pendentes. Referência CLI offline adicionada; CSS fullscreen contain e admin desktop ajustados, validação visual/browser pendente.
 
 Teste offline: 20/20 fotos Canon com MPF (frame primário), 4/4 testes seleção. Registry npm inacessível (EAI_AGAIN), Uppy ainda não instalado. Reproduzir gates no checkout. Nenhuma foto privada versionada.
+
+Refatoração: NEXT centraliza ordem P0, gate release fail-closed e novos testes viewer/scheduler escala. Backend, integração, lockfile e suite E2E real continuam pendentes; ver E2E-ACCEPTANCE.md.
