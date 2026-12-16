@@ -7,7 +7,7 @@ Leia apenas a linha pertinente. Reservado significa ainda não implementado.
 | Perfil JPEG | scripts/camera-profile.py (referência offline), worker libvips reservado | CAMERA-FULLHD.md | media-pipeline |
 | Download/jobs | Media, Processing (reservados) | PIPELINE.md, DATABASE-MODEL.md | media-pipeline |
 | Publicação | Publication, Gallery (reservados) | LIVE-SYNC.md, DATABASE-MODEL.md | live-sync |
-| Galeria | apps/web/src/features/gallery | MOBILE.md, EVENT-THEME.md, decisions/ADR-002-mobile-gallery.md | mobile-gallery |
+| Galeria | features/gallery/GalleryView.jsx, feed/{MediaFeed,FeedCard,model,feed.css}, viewer/; preview/GalleryPreview.jsx separado | MOBILE-FEED.md, MOBILE.md, LIVE-SYNC.md | mobile-gallery |
 | Moderação | features/admin/moderation, Editorial reservado | MODERATION-MOBILE.md, DATABASE-MODEL.md | mobile-moderation |
 | Player | features/wall/Wall.jsx e engine/ | WALL-CACHE-V7.md, FEATURED-SCHEDULER.md, WALL.md | wall-player |
 | Controle remoto | features/admin/wall (reservado) | WALL-ADMIN.md | wall-admin |
