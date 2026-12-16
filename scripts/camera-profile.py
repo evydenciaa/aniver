@@ -20,8 +20,10 @@ def encode(source, target, profile="wall"):
     box, quality = PROFILES[profile]
     srgb = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB"))
     with Image.open(source) as raw:
-        if raw.format != "JPEG" or raw.width * raw.height > Image.MAX_IMAGE_PIXELS:
+        if raw.format not in {"JPEG", "MPO"} or raw.width * raw.height > Image.MAX_IMAGE_PIXELS:
             raise ValueError("unsupported JPEG or pixel limit")
+        # Canon JPEG can contain an MPF auxiliary image. Always decode primary frame only.
+        raw.seek(0)
         exif = raw.getexif()
         icc = raw.info.get("icc_profile")
         color = exif.get_ifd(34665).get(40961)
