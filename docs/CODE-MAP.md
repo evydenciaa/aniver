@@ -18,3 +18,6 @@ Leia apenas a linha pertinente. Reservado significa ainda não implementado.
 ## Precedência
 AGENTS para invariantes, STATUS para estado, PLAN para gates, VERIFY para prova. Contratos específicos refinam ARCHITECTURE: V8 URLs/infra, V7 cache, V6 Evolution, V4 tema, V3 banco/editorial. Reconcile divergências com ADR. REFERENCE-AUDIT é histórico, não runtime.
 API modular, nenhuma leitura do banco de outra stack. UI pública sem admin; shared genérico, demo separado da entrada produção. Features ainda importam preview-store explicitamente; F02-P migra para adapter real antes de publicar. Não reescrever engine nem dividir CSS sem teste visual.
+
+## Verificação
+scripts/verify-release.py (gate local fail-closed); E2E-ACCEPTANCE.md (contrato real pendente); NEXT.md (ordem de implementação). Viewer reconcile.js e testes de escala em apps/web/tests.
