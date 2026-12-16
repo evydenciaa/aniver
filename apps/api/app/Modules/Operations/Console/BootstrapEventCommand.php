@@ -40,7 +40,10 @@ class BootstrapEventCommand extends Command
             ];
         }
 
-        $accessMode = (string) ($this->option('access-mode') ?: ($raw['event']['galleryAccess'] ?? config('aniver.gallery_access_mode', 'private')));
+        $envAccessMode = env('GALLERY_ACCESS_MODE');
+        $accessMode = (string) ($this->option('access-mode')
+            ?: ($envAccessMode !== null && $envAccessMode !== '' ? $envAccessMode : null)
+            ?: ($raw['event']['galleryAccess'] ?? config('aniver.gallery_access_mode', 'private')));
         if (!in_array($accessMode, ['private', 'public_link'], true)) {
             $accessMode = 'private';
         }

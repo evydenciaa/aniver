@@ -23,9 +23,14 @@ async function loginAdmin(page, baseURL) {
 }
 
 test('E08: security boundaries, RBAC, 404 assets, private originals, and read-only /tela', async ({browser, request, baseURL}) => {
-  // Anonymous admin API calls fail closed (401)
+  // Anonymous admin API calls fail closed (401 on GET; 419 CSRF without token, 401 with CSRF token on POST)
   expect((await request.get('/api/admin/diagnostics')).status()).toBe(401);
-  expect((await request.post('/api/admin/uploads/batches', {data: {operation_id: 'anon'}})).status()).toBe(401);
+  expect([401, 419]).toContain((await request.post('/api/admin/uploads/batches', {data: {operation_id: 'anon'}})).status());
+  const csrf = await (await request.get('/api/csrf')).json();
+  expect((await request.post('/api/admin/uploads/batches', {
+    headers: {'X-CSRF-TOKEN': csrf.csrf_token},
+    data: {operation_id: 'anon-with-csrf'},
+  })).status()).toBe(401);
 
   // Internal tus hook endpoint MUST NOT be reachable via public port 8080 (404)
   expect((await request.post('/api/internal/tus/hooks', {data: {}})).status()).toBe(404);

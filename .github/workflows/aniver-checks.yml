@@ -152,6 +152,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     needs: [unit, api-postgres-integration]
+    env:
+      APP_KEY: base64:QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=
+      ANIVER_PORT: "8080"
     steps:
       - uses: actions/checkout@v6
         with:
