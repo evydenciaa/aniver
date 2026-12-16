@@ -51,6 +51,7 @@ export default function WallPage() {
       ]);
       setManifest(m);
       if (st.settings) setSettings(st.settings);
+      playerRef.current?.seedExisting(st.items ?? []);
       setStore((prev) => applySnapshot(prev, st.items ?? [], st.watermark, {replace: true}));
     } catch {}
   }, []);
