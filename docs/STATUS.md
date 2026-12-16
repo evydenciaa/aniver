@@ -15,3 +15,5 @@ Perfil Full HD: benchmark offline real agregado em CAMERA-FULLHD.md. Uppy headle
 Teste offline: 20/20 fotos Canon com MPF (frame primário), 4/4 testes seleção. Registry npm inacessível (EAI_AGAIN), Uppy ainda não instalado. Reproduzir gates no checkout. Nenhuma foto privada versionada.
 
 Refatoração: NEXT centraliza ordem P0, gate release fail-closed e novos testes viewer/scheduler escala. Backend, integração, lockfile e suite E2E real continuam pendentes; ver E2E-ACCEPTANCE.md.
+
+Playwright 1.66.0 pin de manifesto, smoke preview e primeira fatia E01/E05 real adicionados; sem instalação/build/browser. CI unit/browser sem deploy. Gate production bloqueado até E02–E12 e evidências completas.
