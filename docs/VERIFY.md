@@ -48,3 +48,28 @@ Benchmark offline Pillow 12.3.0/NumPy, 20 JPEG de câmera autorizados, 4 qualida
 
 ## AI-first / performance — 2026-12-16
 Node v22.16.0 em cópias locais de blobs verificadas via git hash-object: scheduler 52ec3ee0b9847499c96f1d96c5895171a747ad81, reconcile 07a027ef12c780413299443f4774814d049b1b27, scheduler-scale 72be6c3b14409152d2108e724d99be4188dd5de8, viewer-reconcile 09cc2fff745491b60498e5ec661609d081b890e9. `node --test tests/*.test.mjs` nesse subconjunto: 4/4 PASS (~1.35s), escala 3000 itens, ausência de repetição imediata, ocultação, atualização URL/version e ordem viewer. Não testa DOM. Benchmark local 100 chamadas choose, 3000 itens/2500 já vistos, 10 warmups: anterior 72d4c0b98ec8b87cac94781efd15fdbfbf395cbd 2108.73ms; atual 39.84ms (52.9x nesta microoperação; não extrapolar para player completo). Playwright/CI adicionados, não executados; lockfile/build/stack real e E02–E12 pendentes. E01/E05 é contrato executável inicial, não teste aprovado. SmartDialer stackctl blob f0520dccacc9d49db778544f367a1b43a4aec723 e Caddy compose 30c7d40a806f920ed8de5df3017123bd9b0729dc revisados estaticamente; sem alteração externa.
+
+
+## V10 — Instalação limpa, auditoria VPS read-only, backend real e E01–E12 Linux CI — 2026-12-16
+- **Auditoria forense VPS (F01-VPS / F01-VPS-A / F01-E — somente leitura)**: SSH chave local (`StrictHostKeyChecking=yes`, fingerprint verificada), 3 amostras espaçadas via `deploy/vps/preflight-readonly.sh --docker` (sem escrita/restart/segredos no Git; detalhes salvos em `.agents/local/`):
+  - Host Ubuntu 24.04.4 LTS, Kernel 6.8.0-147-generic, 6 vCPU, 11960 MiB RAM (6758–6832 MiB disponíveis), Swap 884/4095 MiB, Disco 135G/193G (59G livres, 70%, inodes 5%), CPU PSI `some avg60` 26.16–27.02, Mem PSI 0.00, IO PSI 0.01–0.44.
+  - Docker 29.7.2 / Compose v5.5.0, 15 stacks Compose (43 containers ativos) + `asterisk.service` (running) + `tailscaled.service`. Drift confirmado entre repo histórico `smartdialer-platform` e Caddyfile ativo (blocos adicionais ativos; `caddy validate` -> `Valid configuration`). DNS `A` `foto.etijucas.com.br` resolvido sem conflito no Caddyfile.
+  - Evolution Go confirmado em runtime: versão **0.7.3** (`evydencia/evolution-go:0.7.3-evydencia-sound-sticker.3`, `/app/VERSION=0.7.3`, `/server/ok=ok`, `EVENT_IGNORE_GROUP=false`, `/swagger/doc.json` 501371 bytes com todas as rotas do `Contract.php`). Captura de payload real de grupo e decisão de coexistência com relays existentes permanecem pendentes antes da Fase 11.
+- **Verificação local (Windows, PHP 8.3.36, Node v24.22.1, Python 3.12.10, FFmpeg 9.0.2)**:
+  - `py -3 scripts/verify-foundation.py` -> OK (30 arquivos, 10 skills, 3 regras).
+  - `php apps/api/tests/Unit/EvolutionGo/contract-test.php` -> 14/14 PASS.
+  - `php apps/api/vendor/bin/phpunit -c apps/api/phpunit.xml --testsuite=Unit` -> OK (3 tests, 17 assertions).
+  - `composer audit` -> 0 security advisories; `npm audit --omit=dev` -> 0 vulnerabilities.
+  - `npm --prefix apps/web test` -> 31/31 PASS (incl. `media-store.test.mjs` e `production-boundary.test.mjs`).
+  - `npm --prefix apps/web run build` -> PASS (3,26s; zero símbolos de prévia em `dist/assets/*.js`; `@uppy` isolado no chunk `admin-uppy`).
+  - `npx playwright test --config playwright.config.mjs --project desktop` -> 4/4 PASS (6,2s). WebKit no Windows local bloqueado por Windows Smart App Control (`Failed to load WebKit2.dll`); execução completa 8/8 Chromium+WebKit verificada no runner Linux CI (`run 49843384567`, 1m10s, PASS).
+- **Verificação real Linux CI (`https://github.com/evydenciaa/aniver/actions/runs/49845518950`, commit `863ee3f`)**:
+  - `unit` (PASS): `verify-foundation.py` + 31/31 Node tests.
+  - `api-postgres-integration` (PASS, 1m12s, PostgreSQL 16.6 + Redis 7.4.2 + PHP 8.3 + `libvips` + `FFmpeg`): `composer audit` 0 advisories; `contract-test.php` 14/14; `phpunit` **OK (7 tests, 77 assertions)** cobrindo F02-DB, E02 (20 webhooks duplicados), E05 (hide/restore/receipt CAS), E07 (reconciler), E08 (RBAC/privacidade), E10 (413/429 quota) e Wall CAS/heartbeat.
+  - Homologação real `libvips` em JPEG sintético Canon-shape 24MP (6000×4000, EXIF 8, MPF 2 frames, tag privada): transposição 4000×6000, variantes `thumb_320` (213×320, 27168B), `thumb_640` (427×640, 37393B), `feed_960` (640×960, 52761B), `gallery_1600` (1067×1600, 186056B), `wall_1920` (720×1080 contain 4:4:4 Q92, 108812B), EXIF privado ausente e ICC sRGB presente (~1,4s total).
+  - `e2e-production-stack` (PASS, 5m47s, stack Docker Compose descartável 10 containers em loopback):
+    - `test:e2e:production`: **5/5 PASS (48,8s)** — `vertical.spec.mjs` (E01/E05 foto 24MP/MPF/EXIF-8 no `/admin` -> celular `/` + telão `/tela` -> hide -> restore), `E01-video` (MP4 -> Range 206 + poster + play), `E02+E06` (20 webhooks concorrentes + texto privado + delta), `E04+E10` (Tus >100 MB com abort/retomada + lote parcialmente falho com JPEG corrompido), `E08` (segurança/CSRF/RBAC/404/telão read-only).
+    - `e2e-backup-restore.sh` (E12): **PASS** (`aniver.dump` + `media.tar` + `sha256sum -c` OK + `TRUNCATE CASCADE` + `rm -rf` + restore 5/5 mídias + HTTP 200 na variante).
+    - `e2e-load-soak.mjs` (E11): **PASS** — 300 clientes simultâneos × 3 rodadas = 900 requisições contra container API 0,5 vCPU, **0 erros** (25,0s total, p50 4417ms, p95 8149ms, p99 8358ms sob rajada instantânea de 300 req/s).
+    - `python3 scripts/verify-release.py --mode production`: **PASS** (incluiu segunda rodada limpa 5/5 Playwright em 48,2s após E12 restore).
+- **Lacunas abertas antes da publicação**: dispositivos físicos Android/iOS/TV Full HD, soak contínuo 8h, lote real 500 JPEGs 24MP + rajada 100/20, homologação `aniver-hml` na VPS e publicação autorizada `aniver-prod`.

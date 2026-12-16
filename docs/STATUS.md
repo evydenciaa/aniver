@@ -1,19 +1,19 @@
-# Estado atual V9 — 2026-12-15
-Próximo: F01-VPS + F01-E (SSH autorizado read-only, capacidade, versão real Evolution e coexistência webhook), depois F02 e fatia vertical F03–F05.
-Código: prévia React/Vite Royal Duo, rotas / /admin /tela, moderação simulada, scheduler/cache/watchdog demonstrativos, adaptador PHP puro. Não é produção; admin demo sem auth.
-Evidência histórica: 5 scheduler, 5 políticas cache, 4 rotas em VERIFY. PHP/burst, build/lockfile/browser/carga pendentes.
-VPS: auditoria documental SmartDialer/Caddy/stackctl; sem SSH nesta conversa; DNS/TLS e capacidade atual não comprovados.
-Bloqueios: acesso protegido, grupo/instância, política de publicação/retenção, gates F02–F11.
+# Estado atual V10 — 2026-12-16
+Próximo: autorização operacional explícita para construir/publicar imagens com digest imutável (`build-images.yml`), subir homologação isolada `aniver-hml` em loopback na VPS (Fase 10), homologar dispositivos físicos (Android/iOS/TV 1920×1080) e, após aprovação final e definição de políticas de acesso/grupo WhatsApp, publicar `aniver-prod` em `https://foto.etijucas.com.br/` (Fase 11).
+
+## Código implementado (branch `feat/bulk-camera-ingest`, PR #1)
+- **Backend real (`apps/api`)**: Laravel 12.77.0, Horizon 5.52.0, Reverb 1.15.0, Sanctum 4.5.0, Predis 3.8.1 (`composer.lock` auditado com 0 vulnerabilidades). Migrations PostgreSQL 16 completas (`events`, `event_counters`, `users`, `inbox_messages`, `upload_batches`, `upload_files`, `media_sources`, `media`, `media_editorial`, `media_variants`, `processing_runs`, `media_change_log`, `outbox`, `editorial_audit`, `operation_receipts`, `wall_settings`, `wall_player_sessions`, `wall_playbacks`, `wall_scheduler_checkpoints`, `wall_commands`, `reaction_intents`).
+- **Upload profissional massivo**: Uppy 6 headless (`@uppy/core@6.4.0`, `@uppy/tus@6.0.2`, chunk lazy exclusivo do `/admin`) + `tusd v2.8.0` via HTTP hooks internos autenticados em porta isolada `:8089` (porta pública `:8080` retorna 404 para `/api/internal/*`). Chunks 8 MiB, retomada real de offset, quotas atômicas, dedupe e finalize idempotente.
+- **Processamento real (`libvips` + `FFprobe`/`FFmpeg`)**: JPEG 24MP/MPF (frame 0), auto-orientação EXIF única, ICC sRGB, strip EXIF privado, variantes `thumb_320` (Q82), `thumb_640` (Q84), `feed_960` (Q88), `gallery_1600` (Q90), `wall_1920` (1920×1080 contain Q92 4:4:4); vídeos MP4 `+faststart`, poster multi-resolução e entrega via Nginx `X-Accel-Redirect` com `HTTP Range 206`; originais preservados em storage privado `0700` inacessível ao Nginx.
+- **Frontend produção segregado (`apps/web`)**: `src/main.jsx` -> `src/app/entry.jsx` (0 referências a `PreviewProvider`/`preview-store` no build `dist/`; prévia preservada em `preview.html` + `vite.preview.config.js`). Galeria mobile Royal Duo (`/`) com paginação keyset 24 + Reverb WS + fallback HTTP delta + manifesto PWA; telão público somente leitura (`/tela`) sem botões administrativos, pareamento por sessão + heartbeat monotônico; painel autenticado (`/admin`) com RBAC/CSRF, moderação CAS, controle remoto e inbox privado de textos WhatsApp.
+- **Evolution Go (`F03` / `F01-E`)**: webhook autenticado `/api/webhooks/evolution-go`, `Contract.php` preservado, allowlist instância/grupo fail-closed, persistência durável antes de ACK 200, dedupe 20x verificado, textos privados ao admin, saída/reação em `dry-run` até autorização.
+
+## Evidências verificadas (2026-12-16)
+- **VPS compartilhada (auditoria forense read-only, 3 amostras em uso normal, zero escrita)**: Ubuntu 24.04.4 LTS, 6 vCPU, 11.960 MiB RAM (~6,76–6,83 GiB livres), 59 GB disco livre (70% de 193 GB), CPU PSI ~25–27%, Asterisk ativo, Docker 29.7.2 / Compose v5.5.0, Caddy validado (`Valid configuration`), DNS `A` `foto.etijucas.com.br` apontando direto ao host sem conflito no Caddyfile, Evolution Go em runtime **0.7.3** (`evydencia/evolution-go:0.7.3-evydencia-sound-sticker.3`, `/swagger/doc.json` validado, `EVENT_IGNORE_GROUP=false`). Orçamento ANIVER calibrado: <= 1,6 GiB RAM, <= 1,25 vCPU, quota dura 20 GB (`deploy/vps/compose.hml.yaml` e `compose.prod.yaml`). Evidência detalhada salva em `.agents/local/` (ignorado pelo Git).
+- **CI Linux real (run `49845518950`, commit `863ee3f`)**: `unit` PASS (30 arquivos/10 skills + 31/31 Node), `api-postgres-integration` PASS (7/7 PHPUnit / 77 asserções PG 16 + Redis 7, 14/14 `Contract.php`, `composer audit` 0 advisories, `libvips` 24MP/MPF/EXIF-8 real PASS), `e2e-production-stack` PASS (stack Docker 10 containers, 5/5 Playwright E01–E10 duas vezes em 48,8s/48,2s, E12 backup/checksum/wipe/restore/HTTP PASS, E11 300 clientes / 900 reqs / 0 erros PASS, `python3 scripts/verify-release.py --mode production` PASS). Prévia 8/8 Chromium+WebKit aprovada no run `49843384567` (1m10s); no Windows local o Smart App Control bloqueia DLLs não assinadas do WebKit (4/4 Chromium local PASS).
+
+## Gates ainda abertos (não declarar produção implantada)
+- **Homologação física e carga estendida**: teste físico em iPhone Safari, Android Chrome e TV Full HD 1920×1080; lote real 500 JPEGs 24MP + rajada 100 fotos/20 vídeos + soak contínuo 8h em ambiente isolado.
+- **VPS e publicação externa**: autorização explícita para Fase 10 (`aniver-hml` loopback + baseline vizinhos), definição de política (`GALLERY_ACCESS_MODE`, auto-publicação, retenção/consentimento), coexistência/grupo de teste Evolution Go, e autorização explícita para Fase 11 (`aniver-prod`, bloco Caddy `foto.etijucas.com.br` e canário WhatsApp).
+
 Histórico preservado em [history/STATUS-V1-V8.md](history/STATUS-V1-V8.md).
-
-V9: AGENTS compacto, 9 skills e 3 regras; estado histórico separado, auditoria VPS e fonte demo movida para src/preview. Integração real ainda pendente.
-
-Upload manual P0: branch de implementação adiciona seleção/drop até 500 arquivos, recibo local e validação preliminar; não é upload remoto. U02–U04 e build/browser pendentes. Priorizar fatia manual junto de F02–F05, independente do acesso Evolution. Ver BULK-UPLOAD.md.
-
-Perfil Full HD: benchmark offline real agregado em CAMERA-FULLHD.md. Uppy headless + Tus escolhido como candidato de transporte (UPPY-UPLOAD.md); dependências/lockfile e backend ainda pendentes. Referência CLI offline adicionada; CSS fullscreen contain e admin desktop ajustados, validação visual/browser pendente.
-
-Teste offline: 20/20 fotos Canon com MPF (frame primário), 4/4 testes seleção. Registry npm inacessível (EAI_AGAIN), Uppy ainda não instalado. Reproduzir gates no checkout. Nenhuma foto privada versionada.
-
-Refatoração: NEXT centraliza ordem P0, gate release fail-closed e novos testes viewer/scheduler escala. Backend, integração, lockfile e suite E2E real continuam pendentes; ver E2E-ACCEPTANCE.md.
-
-Playwright 1.66.0 pin de manifesto, smoke preview e primeira fatia E01/E05 real adicionados; sem instalação/build/browser. CI unit/browser sem deploy. Gate production bloqueado até E02–E12 e evidências completas.
