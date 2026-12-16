@@ -60,3 +60,10 @@ V7 gate pendente: F08-C — npm test/build, browser com Cache API, vídeo real, 
 ## V9
 - [ ] F01-VPS-A: baseline, limites de abort, digests, backup/restore e rollback conforme ops/VPS-AUDIT.md.
 - [ ] F02-P: separar preview da entrada real, retirar store demo das features de produção; testar grafo de imports.
+
+## Upload manual P0 (U01–U04, paralelo à descoberta Evolution)
+- [ ] U01: seleção/drop, fila visual e adapter; prévia local adicionada, build/browser pendentes.
+- [ ] U02: sessão autenticada, quota, transferência por arquivo retomável.
+- [ ] U03: source neutra, spool/finalize, pipeline comum e isolamento de rajadas.
+- [ ] U04: status real, moderação, publicação individual e testes de carga/recuperação.
+Contrato e aceite: [BULK-UPLOAD](BULK-UPLOAD.md). U03 depende de F02–F05; U01/U02 não dependem de acesso Evolution.
