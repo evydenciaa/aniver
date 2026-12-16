@@ -43,7 +43,7 @@ export default function GalleryView({items,event,preview=false,localPaging=false
   <FeedEnd hasMore={canMore} loading={loadingMore} onMore={more} scrollRef={sc} count={view.items.length}/>
   </section>
  </div>
- {view.pending>0&&<button className="new-pill" onClick={()=>{setBoundary(maxSeq);resetScroll();}}><ArrowUp size={16}/> {view.pending} novos momentos</button>}
+ {view.pending>0&&<button className="new-pill" onClick={()=>{setBoundary(maxSeq);resetScroll();}}><ArrowUp size={16}/> {view.pending} {view.pending===1?'novo momento':'novos momentos'}</button>}
  <nav className="bottom-nav" aria-label="Galeria">{[{t:'all',name:'Ao vivo',Icon:Radio},{t:'image',name:'Fotos',Icon:Images},{t:'video',name:'Vídeos',Icon:Film}].map(({t,name,Icon})=><button key={t} aria-current={tab===t?'page':undefined} onClick={()=>change(t)}><Icon size={23}/><span>{name}</span></button>)}</nav>
  {snapshot&&<Suspense fallback={<div className="viewer-loading"><button onClick={close}>Fechar</button><span>Carregando visualizador…</span></div>}><Viewer snapshot={snapshot} items={items} onClose={close}/></Suspense>}</main>;
 }
