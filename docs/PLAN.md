@@ -67,3 +67,6 @@ V7 gate pendente: F08-C — npm test/build, browser com Cache API, vídeo real, 
 - [ ] U03: source neutra, spool/finalize, pipeline comum e isolamento de rajadas.
 - [ ] U04: status real, moderação, publicação individual e testes de carga/recuperação.
 Contrato e aceite: [BULK-UPLOAD](BULK-UPLOAD.md). U03 depende de F02–F05; U01/U02 não dependem de acesso Evolution.
+
+## Ordem e release
+[NEXT](NEXT.md) é a ordem P0. [E2E-ACCEPTANCE](E2E-ACCEPTANCE.md) define aceite; scripts/verify-release.py --mode production bloqueia se faltar lockfile, build ou suite real. Não substituir E2E por preview.
