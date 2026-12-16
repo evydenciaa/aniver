@@ -8,6 +8,7 @@ use App\Modules\Operations\Models\Event;
 use App\Modules\Publication\Jobs\DispatchOutboxJob;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -24,7 +25,10 @@ class WallController
             return response()->json(['error' => 'event_unavailable'], 503);
         }
 
-        $state = DB::transaction(function () use ($event): array {
+        $wm = (int) (DB::table('event_counters')->where('event_id', $event->id)->value('last_change_seq') ?? 0);
+        $rev = (int) (DB::table('wall_settings')->where('event_id', $event->id)->value('revision') ?? 1);
+
+        $state = Cache::remember("wall_state:{$event->id}:{$wm}:{$rev}", 15, fn (): array => DB::transaction(function () use ($event): array {
             $watermark = (int) (DB::table('event_counters')->where('event_id', $event->id)->value('last_change_seq') ?? 0);
             $settings = DB::table('wall_settings')->where('event_id', $event->id)->first();
 
@@ -74,7 +78,7 @@ class WallController
                 ],
                 'items' => $this->projections->buildMany($rows),
             ];
-        });
+        }));
 
         return response()->json($state);
     }

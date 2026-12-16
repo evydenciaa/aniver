@@ -28,6 +28,7 @@ RUN composer install --no-dev --no-interaction --no-scripts --prefer-dist --opti
 COPY apps/api/ ./
 COPY config/event.example.json /var/www/aniver/config/event.example.json
 COPY deploy/docker/php-aniver.ini /usr/local/etc/php/conf.d/99-aniver.ini
+COPY deploy/docker/zz-aniver.conf /usr/local/etc/php-fpm.d/zz-aniver.conf
 
 RUN composer dump-autoload --optimize --no-dev --no-interaction \
     && mkdir -p storage/app/aniver-media storage/framework/cache/data storage/framework/sessions storage/framework/views storage/logs bootstrap/cache \

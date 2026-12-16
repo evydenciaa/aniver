@@ -28,7 +28,8 @@ class AniverServiceProvider extends ServiceProvider
         }
 
         RateLimiter::for('login', static fn (Request $request) => Limit::perMinute(15)->by((string) $request->ip()));
-        RateLimiter::for('public-api', static fn (Request $request) => Limit::perMinute(600)->by((string) $request->ip()));
+        // Shared venue Wi-Fi NAT can have 300+ guests behind one public IP
+        RateLimiter::for('public-api', static fn (Request $request) => Limit::perMinute(6000)->by((string) $request->ip()));
         RateLimiter::for('webhook', static fn (Request $request) => Limit::perMinute(1200)->by((string) $request->ip()));
     }
 

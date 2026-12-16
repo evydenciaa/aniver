@@ -7,6 +7,7 @@ use App\Modules\Media\Services\ProjectionBuilder;
 use App\Modules\Operations\Models\Event;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
 class GalleryController
@@ -32,8 +33,10 @@ class GalleryController
 
         $limit = max(1, min(50, (int) $request->query('limit', 24)));
         $cursorSeq = $this->decodeCursor((string) $request->query('cursor', ''));
+        $wm = (int) (DB::table('event_counters')->where('event_id', $event->id)->value('last_change_seq') ?? 0);
+        $cacheKey = "g_media:{$event->id}:{$wm}:{$type}:{$limit}:".($cursorSeq ?? 'top');
 
-        $snapshot = DB::transaction(function () use ($event, $type, $limit, $cursorSeq): array {
+        $snapshot = Cache::remember($cacheKey, 15, fn (): array => DB::transaction(function () use ($event, $type, $limit, $cursorSeq): array {
             $watermark = (int) (DB::table('event_counters')->where('event_id', $event->id)->value('last_change_seq') ?? 0);
 
             $base = DB::table('media')
@@ -92,7 +95,7 @@ class GalleryController
                 'next_cursor' => $nextCursor,
                 'items' => $this->projections->buildMany($slice),
             ];
-        });
+        }));
 
         return response()->json($snapshot);
     }
@@ -179,8 +182,18 @@ class GalleryController
 
         $after = max(0, (int) $request->query('after', 0));
         $limit = max(1, min(200, (int) $request->query('limit', 100)));
+        $wm = (int) (DB::table('event_counters')->where('event_id', $event->id)->value('last_change_seq') ?? 0);
+        if ($after >= $wm && $wm > 0) {
+            return response()->json([
+                'resync_required' => false,
+                'watermark' => $wm,
+                'latest_watermark' => $wm,
+                'has_more' => false,
+                'changes' => [],
+            ]);
+        }
 
-        $result = DB::transaction(function () use ($event, $after, $limit): array {
+        $result = Cache::remember("g_chg:{$event->id}:{$wm}:{$after}:{$limit}", 15, fn (): array => DB::transaction(function () use ($event, $after, $limit): array {
             $watermark = (int) (DB::table('event_counters')->where('event_id', $event->id)->value('last_change_seq') ?? 0);
             $minAvailable = DB::table('media_change_log')->where('event_id', $event->id)->min('change_sequence');
 
@@ -222,7 +235,7 @@ class GalleryController
                 'has_more' => $hasMore,
                 'changes' => $changes,
             ];
-        });
+        }));
 
         return response()->json($result);
     }

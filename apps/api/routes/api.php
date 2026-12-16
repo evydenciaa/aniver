@@ -8,6 +8,7 @@ use App\Modules\Operations\Http\Controllers\AuthController;
 use App\Modules\Operations\Http\Controllers\DiagnosticsController;
 use App\Modules\Operations\Http\Controllers\HealthController;
 use App\Modules\Operations\Http\Controllers\ManifestController;
+use App\Modules\Operations\Http\Middleware\OptionalSession;
 use App\Modules\Operations\Http\Middleware\RequirePublicGalleryAccess;
 use App\Modules\Upload\Http\Controllers\TusHookController;
 use App\Modules\Upload\Http\Controllers\UploadController;
@@ -28,22 +29,24 @@ Route::post('/wall/pair', [WallController::class, 'pair'])->middleware(['web']);
 Route::post('/wall/heartbeat', [WallController::class, 'heartbeat']);
 Route::post('/wall/commands/{commandId}/ack', [WallController::class, 'ackCommand']);
 
-// Session-backed CSRF & Auth endpoints
-Route::middleware(['web'])->group(function (): void {
-    Route::get('/csrf', static fn () => response()->json(['csrf_token' => csrf_token()]));
-    Route::post('/auth/login', [AuthController::class, 'login'])->middleware('throttle:login');
-    Route::post('/auth/logout', [AuthController::class, 'logout']);
-    Route::get('/auth/me', [AuthController::class, 'me']);
+// Public read endpoints (no anonymous Redis sessions created; optional session if operator cookie present)
+Route::middleware([OptionalSession::class, 'throttle:public-api'])->group(function (): void {
+    Route::get('/public/manifest', [ManifestController::class, 'show']);
 
-    // Public read endpoints (manifest always visible sanitized; media/changes fail-closed if private)
-    Route::get('/public/manifest', [ManifestController::class, 'show'])->middleware('throttle:public-api');
-
-    Route::middleware([RequirePublicGalleryAccess::class, 'throttle:public-api'])->group(function (): void {
+    Route::middleware([RequirePublicGalleryAccess::class])->group(function (): void {
         Route::get('/public/gallery/media', [GalleryController::class, 'media']);
         Route::get('/public/gallery/featured', [GalleryController::class, 'featured']);
         Route::get('/public/changes', [GalleryController::class, 'changes']);
         Route::get('/public/wall/state', [WallController::class, 'publicState']);
     });
+});
+
+// Session-backed CSRF, Auth & Admin endpoints (strict RBAC + CSRF)
+Route::middleware(['web'])->group(function (): void {
+    Route::get('/csrf', static fn () => response()->json(['csrf_token' => csrf_token()]));
+    Route::post('/auth/login', [AuthController::class, 'login'])->middleware('throttle:login');
+    Route::post('/auth/logout', [AuthController::class, 'logout']);
+    Route::get('/auth/me', [AuthController::class, 'me']);
 
     // Admin & Operator authenticated endpoints (strict RBAC + CSRF)
     Route::prefix('admin')->middleware(['role:admin,operator'])->group(function (): void {
