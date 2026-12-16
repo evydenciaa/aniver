@@ -89,12 +89,16 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Install PHP 8.3, libvips, colord ICC and FFmpeg
+      - name: Setup PHP 8.3 with PostgreSQL and Redis extensions
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: pdo_pgsql, redis, gd, mbstring, xml, curl, zip, bcmath, intl, pcntl, posix
+          tools: composer:v2
+      - name: Install libvips, colord ICC and FFmpeg
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            php8.3-cli php8.3-pgsql php8.3-redis php8.3-gd php8.3-mbstring php8.3-xml php8.3-curl php8.3-zip php8.3-bcmath php8.3-intl \
-            libvips-tools libvips42 colord-data ffmpeg
+          sudo apt-get install -y --no-install-recommends libvips-tools colord-data ffmpeg
       - name: Composer install & audit
         working-directory: apps/api
         run: |
@@ -159,10 +163,14 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - name: Install FFmpeg & PHP CLI for fixture generation and gate script
+      - name: Setup PHP 8.3 CLI
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+      - name: Install FFmpeg for synthetic fixture generation
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg php8.3-cli
+          sudo apt-get install -y --no-install-recommends ffmpeg
       - name: Generate synthetic E2E fixtures (24MP MPF EXIF-8 JPEG + MP4 + >100MB MP4 + corrupt)
         run: python3 scripts/generate-e2e-fixtures.py --out /tmp/aniver-fixtures --with-large
       - name: Build and start disposable full integration stack (PG + Redis + tusd + Reverb + workers + gateway)
