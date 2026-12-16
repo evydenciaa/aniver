@@ -1,8 +1,13 @@
 name: ANIVER checks (no deploy)
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
-    branches: [main, feat/bulk-camera-ingest]
+    branches: [main]
+  workflow_dispatch:
+concurrency:
+  group: aniver-checks-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -10,11 +15,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
         with:
           node-version: '22'
-      - uses: actions/setup-python@v5
+          package-manager-cache: false
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - run: python scripts/verify-foundation.py
@@ -23,16 +31,53 @@ jobs:
   browser:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: apps/web
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
         with:
           node-version: '22'
-      - run: npm ci
-        working-directory: apps/web
+          package-manager-cache: false
+      - name: Resolve lockfile for preview only
+        id: lock
+        env:
+          CI_EVENT: ${{ github.event_name }}
+          CI_REF: ${{ github.ref }}
+        shell: bash
+        run: |
+          if [ -f package-lock.json ]; then
+            echo "generated=false" >> "$GITHUB_OUTPUT"
+          elif [ "$CI_EVENT" = pull_request ] || { [ "$CI_EVENT" = workflow_dispatch ] && [ "$CI_REF" != refs/heads/main ]; }; then
+            echo "::warning::Preview bootstrap only: generating missing lockfile. Download and commit the artifact before release."
+            npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+            echo "generated=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Committed package-lock.json is required on main."
+            exit 1
+          fi
+      - name: Export generated lockfile
+        if: steps.lock.outputs.generated == 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: aniver-package-lock
+          path: apps/web/package-lock.json
+          if-no-files-found: error
+          retention-days: 7
+      - run: npm ci --no-audit --no-fund
       - run: npm run build
-        working-directory: apps/web
       - run: npx playwright install --with-deps chromium webkit
-        working-directory: apps/web
       - run: npm run test:e2e:preview
-        working-directory: apps/web
+      - name: Export browser diagnostics
+        if: failure() && steps.lock.outcome == 'success'
+        uses: actions/upload-artifact@v6
+        with:
+          name: aniver-preview-diagnostics
+          path: |
+            apps/web/playwright-report/
+            apps/web/test-results/
+          if-no-files-found: ignore
+          retention-days: 7
