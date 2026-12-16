@@ -7,3 +7,5 @@ Defina orçamento/idempotência por etapa; valide MIME, bytes e storage privado.
 
 Referências sob demanda: [PIPELINE.md](../../../docs/PIPELINE.md) · [DATABASE-MODEL.md](../../../docs/DATABASE-MODEL.md) · [EVOGO-BURSTS.md](../../../docs/EVOGO-BURSTS.md) · [CONCURRENCY-TESTS.md](../../../docs/CONCURRENCY-TESTS.md).
 Registre evidência/bloqueio em VERIFY/STATUS; gate só com prova. Respeite AGENTS.md.
+
+Para origem manual, leia [BULK-UPLOAD.md](../../../docs/BULK-UPLOAD.md) e skill bulk-upload; pipeline único, sem dependência obrigatória de inbox WhatsApp.
