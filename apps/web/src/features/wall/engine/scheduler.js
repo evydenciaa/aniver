@@ -10,7 +10,8 @@ export function choose(items,state,interval=5){
   const key=x=>String(x.featureSeq??x.seq).padStart(20,'0')+':'+x.id;
   const m=after(stars,state.lastFeatured??'',key);return {id:m.id,kind:'featured',key:key(m),seq:m.seq};
  }
- const fresh=alternates.filter(x=>!state.played.includes(x.id)),replays=alternates.filter(x=>state.played.includes(x.id));
+ const played=new Set(state.played),fresh=[],replays=[];
+ for(const item of alternates)(played.has(item.id)?replays:fresh).push(item);
  const pool=fresh.length&&(state.freshRun<3||!replays.length)?fresh:replays.length?replays:alternates;
  const m=pool===fresh?pool[0]:after(pool,state.lastNormalSeq??-1,x=>x.seq);
  return {id:m.id,kind:'normal',seq:m.seq};
