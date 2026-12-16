@@ -37,3 +37,6 @@ V8 — Node v22.16.0: node --test tests/routes.test.mjs 4/4 PASS em cópia local
 
 ## V9 — 2026-12-15
 Auditoria estática das fontes oficiais Antigravity/Codex, stackctl e audit_vps_runtime.sh. Organização de contexto, coleta VPS e mapa revisados. Sem SSH, deploy, teste de descoberta cliente ou runtime nesta etapa. Verificação estrutural a executar no checkout.
+
+## Upload manual P0
+Adicionados testes puros de seleção (formatos, tamanho, limite e bytes), ainda não executados nesta publicação. Revisão estática; sem build, browser, backend, teste de carga ou deploy. U01–U04 permanecem abertos.
