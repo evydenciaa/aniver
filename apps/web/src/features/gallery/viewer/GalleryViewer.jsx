@@ -1,4 +1,5 @@
 import React,{useEffect,useMemo,useState} from 'react';
+import {reconcileViewer} from './reconcile.js';
 import Lightbox from 'yet-another-react-lightbox';
 import Zoom from 'yet-another-react-lightbox/plugins/zoom';
 import Video from 'yet-another-react-lightbox/plugins/video';
@@ -6,11 +7,8 @@ import 'yet-another-react-lightbox/styles.css';
 import {Download,Share2} from 'lucide-react';
 export default function GalleryViewer({snapshot,items,onClose}){
  const [current,setCurrent]=useState(snapshot.selected);
- const hidden=useMemo(()=>new Set(items.filter(m=>m.hidden).map(m=>m.id)),[items]);
- const media=useMemo(()=>snapshot.items.filter(m=>!hidden.has(m.id)),[snapshot,hidden]);
- // Rebuild only when a snapshot member actually disappears, not when new items arrive.
- const visibleKey=media.map(m=>m.id).join('|');
- const slides=useMemo(()=>media.map(m=>m.type==='video'?{type:'video',width:m.width,height:m.height,sources:[{src:m.src,type:m.mime||'video/mp4'}]}:{src:m.src,alt:m.label,width:m.width,height:m.height}),[visibleKey]);
+ const media=useMemo(()=>reconcileViewer(snapshot,items),[snapshot,items]);
+ const slides=useMemo(()=>media.map(m=>m.type==='video'?{type:'video',width:m.width,height:m.height,sources:[{src:m.src,type:m.mime||'video/mp4'}]}:{src:m.src,alt:m.label,width:m.width,height:m.height}),[media]);
  const index=media.findIndex(m=>m.id===current);
  useEffect(()=>{if(index<0)onClose();},[index,onClose]);
  if(index<0)return null;
