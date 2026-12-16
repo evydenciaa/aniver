@@ -10,6 +10,7 @@ concurrency:
   cancel-in-progress: true
 permissions:
   contents: read
+
 jobs:
   unit:
     runs-on: ubuntu-latest
@@ -28,6 +29,7 @@ jobs:
       - run: python scripts/verify-foundation.py
       - run: npm test
         working-directory: apps/web
+
   browser:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -42,37 +44,12 @@ jobs:
         with:
           node-version: '22'
           package-manager-cache: false
-      - name: Resolve lockfile for preview only
-        id: lock
-        env:
-          CI_EVENT: ${{ github.event_name }}
-          CI_REF: ${{ github.ref }}
-        shell: bash
-        run: |
-          if [ -f package-lock.json ]; then
-            echo "generated=false" >> "$GITHUB_OUTPUT"
-          elif [ "$CI_EVENT" = pull_request ] || { [ "$CI_EVENT" = workflow_dispatch ] && [ "$CI_REF" != refs/heads/main ]; }; then
-            echo "::warning::Preview bootstrap only: generating missing lockfile. Download and commit the artifact before release."
-            npm install --package-lock-only --ignore-scripts --no-audit --no-fund
-            echo "generated=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::error::Committed package-lock.json is required on main."
-            exit 1
-          fi
-      - name: Export generated lockfile
-        if: steps.lock.outputs.generated == 'true'
-        uses: actions/upload-artifact@v6
-        with:
-          name: aniver-package-lock
-          path: apps/web/package-lock.json
-          if-no-files-found: error
-          retention-days: 7
       - run: npm ci --no-audit --no-fund
       - run: npm run build
       - run: npx playwright install --with-deps chromium webkit
       - run: npm run test:e2e:preview
       - name: Export browser diagnostics
-        if: failure() && steps.lock.outcome == 'success'
+        if: failure()
         uses: actions/upload-artifact@v6
         with:
           name: aniver-preview-diagnostics
@@ -81,3 +58,162 @@ jobs:
             apps/web/test-results/
           if-no-files-found: ignore
           retention-days: 7
+
+  api-postgres-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16.6-alpine
+        env:
+          POSTGRES_DB: aniver
+          POSTGRES_USER: aniver
+          POSTGRES_PASSWORD: aniver_ci_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U aniver -d aniver"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+      redis:
+        image: redis:7.4.2-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install PHP 8.3, libvips, colord ICC and FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            php8.3-cli php8.3-pgsql php8.3-redis php8.3-gd php8.3-mbstring php8.3-xml php8.3-curl php8.3-zip php8.3-bcmath php8.3-intl \
+            libvips-tools libvips42 colord-data ffmpeg
+      - name: Composer install & audit
+        working-directory: apps/api
+        run: |
+          composer install --no-interaction --no-scripts --prefer-dist
+          composer audit --no-interaction
+      - name: Run Evolution Go pure contract tests & PHPUnit Unit + PostgreSQL Feature tests
+        working-directory: apps/api
+        env:
+          APP_KEY: base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+          APP_ENV: testing
+          ANIVER_MODE: production
+          ANIVER_ENVIRONMENT: e2e
+          DB_CONNECTION: pgsql
+          DB_HOST: 127.0.0.1
+          DB_PORT: 5432
+          DB_DATABASE: aniver
+          DB_USERNAME: aniver
+          DB_PASSWORD: aniver_ci_password
+          REDIS_HOST: 127.0.0.1
+          REDIS_PORT: 6379
+          CACHE_STORE: array
+          SESSION_DRIVER: array
+          QUEUE_CONNECTION: sync
+          BROADCAST_CONNECTION: "null"
+        run: |
+          mkdir -p bootstrap/cache storage/app/aniver-media storage/framework/{cache/data,sessions,views} storage/logs
+          php tests/Unit/EvolutionGo/contract-test.php
+          php vendor/bin/phpunit
+      - name: Verify real libvips processing of synthetic 24MP MPF EXIF-8 JPEG
+        run: |
+          python3 scripts/generate-e2e-fixtures.py --out /tmp/aniver-vips-test
+          php -r '
+            require "apps/api/vendor/autoload.php";
+            $app = require "apps/api/bootstrap/app.php";
+            $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+            config(["aniver.media.storage_root" => "/tmp/aniver-vips-out"]);
+            $img = $app->make(App\Modules\Processing\Services\ImageProcessor::class);
+            $res = $img->generateVariants("/tmp/aniver-vips-test/canon-24mp-mpf-exif8.jpg", 1, "bench24mp", 1);
+            assert($res["width"] === 4000 && $res["height"] === 6000, "EXIF 8 must transpose 6000x4000 to 4000x6000");
+            $byKey = [];
+            foreach ($res["variants"] as $v) $byKey[$v["variant_key"]] = $v;
+            assert($byKey["wall_1920"]["width"] === 720 && $byKey["wall_1920"]["height"] === 1080, "wall_1920 contain portrait must be 720x1080");
+            assert($byKey["gallery_1600"]["height"] === 1600 && $byKey["feed_960"]["height"] === 960, "gallery/feed portrait heights");
+            $hdr = shell_exec("vipsheader -a /tmp/aniver-vips-out/" . escapeshellarg($byKey["wall_1920"]["storage_key"]));
+            assert(strpos($hdr, "PrivateTagToStrip") === false, "Private EXIF must be stripped");
+            assert(strpos($hdr, "icc-profile-data:") !== false, "sRGB ICC profile must be present");
+            echo "PASS libvips 24MP/MPF/EXIF-8: " . json_encode($byKey) . "\n";
+          '
+
+  e2e-production-stack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: [unit, api-postgres-integration]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install FFmpeg & PHP CLI for fixture generation and gate script
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg php8.3-cli
+      - name: Generate synthetic E2E fixtures (24MP MPF EXIF-8 JPEG + MP4 + >100MB MP4 + corrupt)
+        run: python3 scripts/generate-e2e-fixtures.py --out /tmp/aniver-fixtures --with-large
+      - name: Build and start disposable full integration stack (PG + Redis + tusd + Reverb + workers + gateway)
+        env:
+          APP_KEY: base64:QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=
+          ANIVER_E2E_USER: operador_ci
+          ANIVER_E2E_PASSWORD: ci-synthetic-password-2026
+          ANIVER_PORT: "8080"
+        run: |
+          docker compose -f deploy/docker/compose.integration.yaml build api gateway
+          docker compose -f deploy/docker/compose.integration.yaml up -d
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8080/api/health | grep -q '"status":"ok"'; then
+              echo "Stack ready!"
+              break
+            fi
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:8080/api/health
+          echo ""
+          curl -fsS http://127.0.0.1:8080/api/health/ready
+      - name: Install web deps & Playwright Chromium
+        working-directory: apps/web
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+      - name: Run E01-E10 Playwright production suite, E11 load, E12 backup/restore, and production release gate
+        env:
+          ANIVER_E2E_URL: http://127.0.0.1:8080
+          ANIVER_E2E_DISPOSABLE: "1"
+          ANIVER_E2E_USER: operador_ci
+          ANIVER_E2E_PASSWORD: ci-synthetic-password-2026
+          ANIVER_E2E_JPEG: /tmp/aniver-fixtures/canon-24mp-mpf-exif8.jpg
+          ANIVER_E2E_SMALL_JPEG: /tmp/aniver-fixtures/sample-small.jpg
+          ANIVER_E2E_VIDEO: /tmp/aniver-fixtures/sample-video.mp4
+          ANIVER_E2E_CORRUPT_JPEG: /tmp/aniver-fixtures/corrupt.jpg
+          ANIVER_E2E_LARGE_VIDEO: /tmp/aniver-fixtures/large-resumable.mp4
+          ANIVER_E2E_WEBHOOK_SECRET: wh-e2e-secret
+          ANIVER_E11_OUT: /tmp/aniver-e11.json
+          ANIVER_E11_REPORT: /tmp/aniver-e11.json
+          ANIVER_E12_REPORT: /tmp/aniver-e12/e12-result.json
+        run: |
+          npm --prefix apps/web run test:e2e:production
+          bash scripts/e2e-backup-restore.sh /tmp/aniver-e12
+          node scripts/e2e-load-soak.mjs
+          python3 scripts/verify-release.py --mode production --e11-report /tmp/aniver-e11.json --e12-report /tmp/aniver-e12/e12-result.json
+      - name: Dump stack logs on failure (sanitized)
+        if: failure()
+        run: |
+          docker compose -f deploy/docker/compose.integration.yaml ps -a
+          docker compose -f deploy/docker/compose.integration.yaml logs --tail=80 api gateway tusd worker-photo-manual worker-video worker-core
+      - name: Tear down disposable stack
+        if: always()
+        run: docker compose -f deploy/docker/compose.integration.yaml down -v
