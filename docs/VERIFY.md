@@ -43,3 +43,5 @@ Adicionados testes puros de seleção (formatos, tamanho, limite e bytes), ainda
 
 ## Perfil Full HD — 2026-12-16
 Benchmark offline Pillow 12.3.0/NumPy, 20 JPEG de câmera autorizados, 4 qualidades, orientação corrigida; resultados agregados em CAMERA-FULLHD.md. Q92 8.76 MB de 145.80 MB; PSNR médio 42.63 dB. Sem dados pessoais publicados no Git. Não constitui teste de libvips, FFmpeg, browser, servidor ou upload. CSS fullscreen/admin e integração Uppy ainda exigem build/browser e gates U01–U04.
+
+2026-12-16: Node v22.16.0 `node --test tests/upload-selection.test.mjs` 4/4 PASS, cópias locais com hashes Git 13dab95c36831eeeedd5bc90d3e0b1f4f81db35e (selection) e 95610046c4f9284baa5ea4092dc5114970ab917e (tests). CLI câmera: primeiro teste revelou MPO em todos os JPEGs; correção primário frame 0, 20/20 PASS em cópia local, hash b0235f96dc28a7975040eeba485dc7991ecae24f. npm view @uppy/core falhou EAI_AGAIN registry.npmjs.org; instalação/lockfile/build não executados. Sem libvips, deploy ou upload real. Gates permanecem abertos.
