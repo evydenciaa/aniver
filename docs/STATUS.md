@@ -7,3 +7,5 @@ Bloqueios: acesso protegido, grupo/instância, política de publicação/retenç
 Histórico preservado em [history/STATUS-V1-V8.md](history/STATUS-V1-V8.md).
 
 V9: AGENTS compacto, 9 skills e 3 regras; estado histórico separado, auditoria VPS e fonte demo movida para src/preview. Integração real ainda pendente.
+
+Upload manual P0: branch de implementação adiciona seleção/drop até 500 arquivos, recibo local e validação preliminar; não é upload remoto. U02–U04 e build/browser pendentes. Priorizar fatia manual junto de F02–F05, independente do acesso Evolution. Ver BULK-UPLOAD.md.
