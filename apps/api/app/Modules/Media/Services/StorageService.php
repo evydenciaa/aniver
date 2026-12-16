@@ -38,11 +38,22 @@ class StorageService
         return "variants/{$eventId}/{$publicId}/g{$generation}/{$safeVar}.{$safeExt}";
     }
 
-    public function ensureDirFor(string $absolutePath): void
+    public function ensureDirFor(string $absolutePath, int $mode = 0770): void
     {
         $dir = dirname($absolutePath);
-        if (!is_dir($dir) && !@mkdir($dir, 0770, true) && !is_dir($dir)) {
+        if (!is_dir($dir) && !@mkdir($dir, $mode, true) && !is_dir($dir)) {
             throw new RuntimeException("Unable to create directory: {$dir}");
+        }
+        if ($mode === 0755) {
+            @chmod($dir, 0755);
+            $parent = dirname($dir);
+            if ($parent !== $this->root() && str_starts_with($parent, $this->root())) {
+                @chmod($parent, 0755);
+                $grand = dirname($parent);
+                if ($grand !== $this->root() && str_starts_with($grand, $this->root())) {
+                    @chmod($grand, 0755);
+                }
+            }
         }
     }
 
@@ -52,8 +63,9 @@ class StorageService
             throw new RuntimeException('Source file not readable.');
         }
 
+        $isPublicVariant = str_starts_with(ltrim(str_replace('\\', '/', $destRelativeKey), '/'), 'variants/');
         $destAbs = $this->absolutePath($destRelativeKey);
-        $this->ensureDirFor($destAbs);
+        $this->ensureDirFor($destAbs, $isPublicVariant ? 0755 : 0700);
 
         $bytes = filesize($sourceAbsPath);
         if ($bytes === false || $bytes <= 0) {
@@ -72,6 +84,8 @@ class StorageService
             }
             @unlink($sourceAbsPath);
         }
+
+        @chmod($tmpDest, $isPublicVariant ? 0644 : 0600);
 
         if (!@rename($tmpDest, $destAbs)) {
             @unlink($tmpDest);

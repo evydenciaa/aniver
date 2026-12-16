@@ -94,6 +94,8 @@ services:
       - |
         mkdir -p /var/aniver-media/originals /var/aniver-media/variants /var/aniver-media/spool/tus /var/aniver-media/spool/whatsapp /var/aniver-media/tmp &&
         chown -R 33:33 /var/aniver-media &&
+        chmod 755 /var/aniver-media /var/aniver-media/variants &&
+        chmod 700 /var/aniver-media/originals /var/aniver-media/spool /var/aniver-media/tmp &&
         su -s /bin/sh www-data -c "php artisan migrate --force && php artisan aniver:bootstrap-event"
     environment:
       <<: *api-env
