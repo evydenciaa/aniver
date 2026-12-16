@@ -40,3 +40,6 @@ Auditoria estática das fontes oficiais Antigravity/Codex, stackctl e audit_vps_
 
 ## Upload manual P0
 Adicionados testes puros de seleção (formatos, tamanho, limite e bytes), ainda não executados nesta publicação. Revisão estática; sem build, browser, backend, teste de carga ou deploy. U01–U04 permanecem abertos.
+
+## Perfil Full HD — 2026-12-16
+Benchmark offline Pillow 12.3.0/NumPy, 20 JPEG de câmera autorizados, 4 qualidades, orientação corrigida; resultados agregados em CAMERA-FULLHD.md. Q92 8.76 MB de 145.80 MB; PSNR médio 42.63 dB. Sem dados pessoais publicados no Git. Não constitui teste de libvips, FFmpeg, browser, servidor ou upload. CSS fullscreen/admin e integração Uppy ainda exigem build/browser e gates U01–U04.
