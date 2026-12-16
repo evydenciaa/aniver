@@ -33,10 +33,10 @@ test('live arrival while reading keeps position and offers new moment badge',asy
  const other=await context.newPage();
  await other.goto('/admin');
  await other.evaluate(({key,value})=>localStorage.setItem(key,JSON.stringify(value)),{key:KEY,value:synthetic(121)});
- await expect(page.getByRole('button',{name:'1 novos momentos'})).toBeVisible();
+ await expect(page.getByRole('button',{name:'1 novo momento'})).toBeVisible();
  expect(Math.abs(await scroll.evaluate(el=>el.scrollTop)-before)).toBeLessThanOrEqual(40);
  await other.close();
- await page.getByRole('button',{name:'1 novos momentos'}).click();
+ await page.getByRole('button',{name:'1 novo momento'}).click();
  await expect.poll(()=>scroll.evaluate(el=>el.scrollTop)).toBeLessThan(10);
- await expect(page.getByRole('button',{name:'1 novos momentos'})).toHaveCount(0);
+ await expect(page.getByRole('button',{name:'1 novo momento'})).toHaveCount(0);
 });
