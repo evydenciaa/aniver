@@ -10,7 +10,9 @@
     "dev": "vite --host 127.0.0.1",
     "build": "vite build",
     "preview": "vite preview --host 127.0.0.1",
-    "test": "node --test tests/*.test.mjs"
+    "test": "node --test tests/*.test.mjs",
+    "test:e2e:preview": "playwright test --config playwright.config.mjs",
+    "test:e2e:production": "playwright test --config playwright.production.config.mjs"
   },
   "dependencies": {
     "@tanstack/react-virtual": "3.13.12",
@@ -20,6 +22,7 @@
     "yet-another-react-lightbox": "3.25.0"
   },
   "devDependencies": {
-    "vite": "6.4.6"
+    "vite": "6.4.6",
+    "@playwright/test": "1.66.0"
   }
 }
