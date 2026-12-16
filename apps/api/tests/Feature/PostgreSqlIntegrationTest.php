@@ -159,8 +159,10 @@ final class PostgreSqlIntegrationTest extends TestCase
         self::assertTrue($hideRes['hidden']);
         $this->get('/media/'.$media->public_id.'/wall_1920/1')->assertStatus(404);
 
-        // Idempotent receipt replay
+        // Idempotent receipt replay (PostgreSQL jsonb normalizes object key order)
         $replay = $editorial->mutate($this->event->id, $media->public_id, $this->admin->id, 'op-hide-1', 'hide', 0);
+        ksort($hideRes);
+        ksort($replay);
         self::assertSame($hideRes, $replay);
 
         // Restore keeps original published_sequence = 1
