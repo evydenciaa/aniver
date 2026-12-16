@@ -1,0 +1,169 @@
+# VPS Production stack (aniver-prod): ONLY gateway joins external `edge` network under alias `aniver-gateway`.
+# DB, Redis, API, tusd, Reverb, and workers stay strictly on internal isolated network (no published host ports).
+# Deploy ONLY after explicit publication authorization, E01-E12 pass, aniver-hml sign-off, and backup/restore proof.
+name: aniver-prod
+
+services:
+  postgres:
+    image: ${ANIVER_POSTGRES_IMAGE:?pinned postgres@sha256 digest required}
+    restart: unless-stopped
+    env_file: [${ANIVER_ENV_FILE:?0600 private env file required}]
+    volumes:
+      - ${ANIVER_RUNTIME_DIR:?runtime dir required}/postgres:/var/lib/postgresql/data
+    networks: [internal]
+    mem_limit: 384m
+    cpus: 0.25
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: ${ANIVER_REDIS_IMAGE:?pinned redis@sha256 digest required}
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "144mb", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - ${ANIVER_RUNTIME_DIR:?runtime dir required}/redis:/data
+    networks: [internal]
+    mem_limit: 192m
+    cpus: 0.10
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  api:
+    image: ${ANIVER_API_IMAGE:?pinned aniver-api@sha256 digest required}
+    restart: unless-stopped
+    env_file: [${ANIVER_ENV_FILE:?0600 private env file required}]
+    volumes:
+      - ${ANIVER_RUNTIME_DIR:?runtime dir required}/media:/var/aniver-media
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    networks: [internal]
+    mem_limit: 320m
+    cpus: 0.25
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  tusd:
+    image: ${ANIVER_TUSD_IMAGE:?pinned tusd@sha256 digest required}
+    user: "33:33"
+    restart: unless-stopped
+    command:
+      - -host=0.0.0.0
+      - -port=1080
+      - -base-path=/api/admin/uploads/tus
+      - -upload-dir=/var/aniver-media/spool/tus
+      - -behind-proxy
+      - -hooks-http=http://aniver-gateway:8089/api/internal/tus/hooks?hook_secret=${TUS_HOOK_SECRET:?TUS_HOOK_SECRET required}
+      - -hooks-http-forward-headers=X-Aniver-Upload-Token,Cookie
+      - -hooks-enabled-events=pre-create,post-receive,post-finish,post-terminate
+      - -max-size=2147483648
+    volumes:
+      - ${ANIVER_RUNTIME_DIR:?runtime dir required}/media:/var/aniver-media
+    depends_on: [api]
+    networks: [internal]
+    mem_limit: 128m
+    cpus: 0.10
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  reverb:
+    image: ${ANIVER_API_IMAGE:?pinned aniver-api@sha256 digest required}
+    restart: unless-stopped
+    command: ["php", "artisan", "reverb:start", "--host=0.0.0.0", "--port=8081"]
+    env_file: [${ANIVER_ENV_FILE:?0600 private env file required}]
+    depends_on:
+      redis: { condition: service_healthy }
+    networks: [internal]
+    mem_limit: 128m
+    cpus: 0.10
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  worker-core:
+    image: ${ANIVER_API_IMAGE:?pinned aniver-api@sha256 digest required}
+    restart: unless-stopped
+    command: ["php", "artisan", "queue:work", "redis", "--queue=publish,realtime,inbound,reconcile,reaction", "--tries=5", "--timeout=60", "--sleep=1"]
+    env_file: [${ANIVER_ENV_FILE:?0600 private env file required}]
+    volumes:
+      - ${ANIVER_RUNTIME_DIR:?runtime dir required}/media:/var/aniver-media
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    networks: [internal]
+    mem_limit: 160m
+    cpus: 0.10
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  worker-photo:
+    image: ${ANIVER_API_IMAGE:?pinned aniver-api@sha256 digest required}
+    restart: unless-stopped
+    command: ["php", "artisan", "queue:work", "redis", "--queue=whatsapp-photo,manual-photo", "--tries=3", "--timeout=90", "--sleep=1"]
+    env_file: [${ANIVER_ENV_FILE:?0600 private env file required}]
+    volumes:
+      - ${ANIVER_RUNTIME_DIR:?runtime dir required}/media:/var/aniver-media
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    networks: [internal]
+    mem_limit: 256m
+    cpus: 0.20
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  worker-video:
+    image: ${ANIVER_API_IMAGE:?pinned aniver-api@sha256 digest required}
+    restart: unless-stopped
+    command: ["php", "artisan", "queue:work", "redis", "--queue=video", "--tries=2", "--timeout=360", "--sleep=1"]
+    env_file: [${ANIVER_ENV_FILE:?0600 private env file required}]
+    volumes:
+      - ${ANIVER_RUNTIME_DIR:?runtime dir required}/media:/var/aniver-media
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    networks: [internal]
+    mem_limit: 256m
+    cpus: 0.15
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  gateway:
+    image: ${ANIVER_GATEWAY_IMAGE:?pinned aniver-gateway@sha256 digest required}
+    restart: unless-stopped
+    volumes:
+      - ${ANIVER_RUNTIME_DIR:?runtime dir required}/media:/var/aniver-media:ro
+    depends_on: [api, tusd, reverb]
+    networks:
+      internal:
+        aliases: [aniver-gateway]
+      edge:
+        aliases: [aniver-gateway]
+    mem_limit: 64m
+    cpus: 0.10
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+networks:
+  internal:
+    internal: true
+  edge:
+    external: true

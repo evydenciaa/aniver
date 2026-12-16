@@ -1,0 +1,353 @@
+<?php
+declare(strict_types=1);
+
+namespace App\Modules\Editorial\Services;
+
+use App\Modules\Media\Services\ProjectionBuilder;
+use App\Modules\Processing\Jobs\ProcessMediaJob;
+use App\Modules\Publication\Jobs\DispatchOutboxJob;
+use Illuminate\Support\Facades\DB;
+use RuntimeException;
+
+/**
+ * Editorial state transitions with idempotent operation_receipts, revision CAS,
+ * strict lock ordering (event_counters -> media -> media_editorial), and audit trail.
+ */
+class EditorialService
+{
+    public function __construct(
+        private readonly ProjectionBuilder $projections,
+    ) {}
+
+    public function mutate(
+        int $eventId,
+        string $mediaPublicId,
+        int $actorId,
+        string $operationId,
+        string $action,
+        ?int $expectedRevision = null,
+    ): array {
+        $requestHash = hash('sha256', json_encode([
+            'media' => $mediaPublicId,
+            'action' => $action,
+            'expected_revision' => $expectedRevision,
+        ], JSON_THROW_ON_ERROR));
+
+        $result = DB::transaction(function () use ($eventId, $mediaPublicId, $actorId, $operationId, $action, $expectedRevision, $requestHash): array {
+            // 1. Check idempotent receipt first
+            $receipt = DB::table('operation_receipts')
+                ->where('actor_id', $actorId)
+                ->where('operation_id', $operationId)
+                ->lockForUpdate()
+                ->first();
+
+            if ($receipt !== null) {
+                if ($receipt->request_hash !== $requestHash) {
+                    throw new RuntimeException('operation_id_conflict', 409);
+                }
+
+                return [
+                    'replayed' => true,
+                    'outbox_id' => null,
+                    'reprocess_media_id' => null,
+                    'reprocess_gen' => null,
+                    'reprocess_queue' => null,
+                    'payload' => json_decode((string) $receipt->result_json, true),
+                ];
+            }
+
+            // 2. Strict lock ordering: event_counters -> media -> media_editorial
+            $counter = DB::table('event_counters')
+                ->where('event_id', $eventId)
+                ->lockForUpdate()
+                ->first();
+
+            $media = DB::table('media')
+                ->where('event_id', $eventId)
+                ->where('public_id', $mediaPublicId)
+                ->lockForUpdate()
+                ->first();
+
+            if ($media === null) {
+                throw new RuntimeException('media_not_found', 404);
+            }
+
+            $editorial = DB::table('media_editorial')
+                ->where('media_id', (int) $media->id)
+                ->lockForUpdate()
+                ->first();
+
+            if ($editorial === null) {
+                throw new RuntimeException('media_editorial_missing', 500);
+            }
+
+            if ($expectedRevision !== null && (int) $editorial->revision !== $expectedRevision) {
+                throw new RuntimeException('revision_conflict:'.((int) $editorial->revision), 409);
+            }
+
+            $before = [
+                'hidden' => (bool) $editorial->hidden,
+                'featured' => (bool) $editorial->featured,
+                'feature_sequence' => $editorial->feature_sequence !== null ? (int) $editorial->feature_sequence : null,
+                'safety_status' => (string) $media->safety_status,
+                'processing_status' => (string) $media->processing_status,
+                'revision' => (int) $editorial->revision,
+            ];
+
+            $wasVisible = $media->first_published_at !== null
+                && $media->processing_status === 'ready'
+                && $media->safety_status === 'approved'
+                && !$editorial->hidden;
+
+            $nextHidden = (bool) $editorial->hidden;
+            $nextFeatured = (bool) $editorial->featured;
+            $nextFeatureSeq = $editorial->feature_sequence !== null ? (int) $editorial->feature_sequence : null;
+            $nextSafety = (string) $media->safety_status;
+            $nextRevision = (int) $editorial->revision;
+            $nextPubSeq = $media->published_sequence !== null ? (int) $media->published_sequence : null;
+            $nextFirstPub = $media->first_published_at;
+            $nextPubVer = (int) $media->public_version;
+            $nextGen = (int) $media->active_generation;
+
+            $lastPubSeq = (int) $counter->last_published_seq;
+            $lastChangeSeq = (int) $counter->last_change_seq;
+            $lastFeatureSeq = (int) $counter->last_feature_seq;
+            $changedEditorial = false;
+            $reprocessQueue = null;
+
+            switch ($action) {
+                case 'hide':
+                    if (!$nextHidden) {
+                        $nextHidden = true;
+                        $changedEditorial = true;
+                    }
+                    break;
+
+                case 'restore':
+                    if ($nextHidden) {
+                        $nextHidden = false;
+                        $changedEditorial = true;
+                    }
+                    // Restore NEVER approves quarantined or rejected media!
+                    break;
+
+                case 'feature':
+                    if (!$nextFeatured) {
+                        $nextFeatured = true;
+                        $lastFeatureSeq++;
+                        $nextFeatureSeq = $lastFeatureSeq;
+                        $changedEditorial = true;
+                    }
+                    break;
+
+                case 'unfeature':
+                    if ($nextFeatured) {
+                        $nextFeatured = false;
+                        $nextFeatureSeq = null;
+                        $changedEditorial = true;
+                    }
+                    break;
+
+                case 'approve':
+                    if (in_array($nextSafety, ['pending', 'quarantined'], true)) {
+                        $nextSafety = 'approved';
+                        $changedEditorial = true;
+                    }
+                    break;
+
+                case 'reprocess':
+                    $nextGen++;
+                    $reprocessQueue = $media->media_type === 'video' ? 'video' : 'manual-photo';
+                    DB::table('media')->where('id', (int) $media->id)->update([
+                        'processing_status' => 'queued',
+                        'active_generation' => $nextGen,
+                        'error_code' => null,
+                        'updated_at' => now(),
+                    ]);
+                    DB::table('processing_runs')->insert([
+                        'media_id' => (int) $media->id,
+                        'stage' => 'process',
+                        'generation' => $nextGen,
+                        'state' => 'pending',
+                        'attempts' => 0,
+                        'fencing_token' => 0,
+                        'created_at' => now(),
+                        'updated_at' => now(),
+                    ]);
+                    $changedEditorial = true;
+                    break;
+
+                default:
+                    throw new RuntimeException('invalid_action', 422);
+            }
+
+            if ($changedEditorial) {
+                $nextRevision++;
+            }
+
+            $confirmedVariants = (int) DB::table('media_variants')
+                ->where('media_id', (int) $media->id)
+                ->where('generation', (int) $media->active_generation)
+                ->where('confirmed', true)
+                ->count();
+
+            $nowEligible = $action !== 'reprocess'
+                && $media->processing_status === 'ready'
+                && $nextSafety === 'approved'
+                && !$nextHidden
+                && $confirmedVariants > 0;
+
+            // Allocate published_sequence ONLY on first ever publication
+            if ($nowEligible && $nextFirstPub === null) {
+                $lastPubSeq++;
+                $nextPubSeq = $lastPubSeq;
+                $nextFirstPub = now();
+            }
+
+            $nowVisible = $nowEligible && $nextFirstPub !== null;
+
+            DB::table('media_editorial')->where('media_id', (int) $media->id)->update([
+                'hidden' => $nextHidden,
+                'featured' => $nextFeatured,
+                'feature_sequence' => $nextFeatureSeq,
+                'featured_at' => $nextFeatured ? ($editorial->featured_at ?? now()) : null,
+                'hidden_at' => $nextHidden ? ($editorial->hidden_at ?? now()) : null,
+                'updated_by' => $actorId,
+                'revision' => $nextRevision,
+                'updated_at' => now(),
+            ]);
+
+            $outboxId = null;
+            $emitOp = null;
+
+            if ($wasVisible && !$nowVisible) {
+                $emitOp = 'remove';
+            } elseif ($nowVisible && ($changedEditorial || !$wasVisible)) {
+                $emitOp = 'upsert';
+            }
+
+            if ($emitOp !== null) {
+                $lastChangeSeq++;
+                $nextPubVer++;
+            }
+
+            DB::table('media')->where('id', (int) $media->id)->update([
+                'safety_status' => $nextSafety,
+                'first_published_at' => $nextFirstPub,
+                'published_sequence' => $nextPubSeq,
+                'public_version' => $nextPubVer,
+                'updated_at' => now(),
+            ]);
+
+            DB::table('event_counters')->where('event_id', $eventId)->update([
+                'last_published_seq' => $lastPubSeq,
+                'last_change_seq' => $lastChangeSeq,
+                'last_feature_seq' => $lastFeatureSeq,
+                'updated_at' => now(),
+            ]);
+
+            // Sync upload_files state on first publish after approve/restore
+            if ($nowVisible && $nextFirstPub !== null) {
+                $source = DB::table('media_sources')->where('id', (int) $media->source_id)->first();
+                if ($source !== null && $source->kind === 'manual' && $source->upload_file_id !== null) {
+                    DB::table('upload_files')
+                        ->where('id', (int) $source->upload_file_id)
+                        ->whereNotIn('state', ['canceled'])
+                        ->update(['state' => 'published', 'updated_at' => now()]);
+                }
+            }
+
+            $projection = $emitOp === 'upsert' ? $this->projections->buildForMediaId((int) $media->id) : null;
+
+            if ($emitOp !== null) {
+                DB::table('media_change_log')->insert([
+                    'event_id' => $eventId,
+                    'change_sequence' => $lastChangeSeq,
+                    'media_id' => (int) $media->id,
+                    'public_id' => $mediaPublicId,
+                    'public_version' => $nextPubVer,
+                    'operation' => $emitOp,
+                    'projection_json' => $projection !== null ? json_encode($projection, JSON_UNESCAPED_UNICODE) : null,
+                    'created_at' => now(),
+                ]);
+
+                $outboxId = DB::table('outbox')->insertGetId([
+                    'event_id' => $eventId,
+                    'kind' => 'media.changed',
+                    'dedupe_key' => "media.changed:{$eventId}:{$lastChangeSeq}",
+                    'payload' => json_encode([
+                        'change_sequence' => $lastChangeSeq,
+                        'operation' => $emitOp,
+                        'public_id' => $mediaPublicId,
+                        'public_version' => $nextPubVer,
+                        'media' => $projection,
+                    ], JSON_UNESCAPED_UNICODE),
+                    'state' => 'pending',
+                    'available_at' => now(),
+                    'created_at' => now(),
+                ]);
+            }
+
+            $after = [
+                'hidden' => $nextHidden,
+                'featured' => $nextFeatured,
+                'feature_sequence' => $nextFeatureSeq,
+                'safety_status' => $nextSafety,
+                'revision' => $nextRevision,
+                'public_version' => $nextPubVer,
+                'published_sequence' => $nextPubSeq,
+            ];
+
+            DB::table('editorial_audit')->insert([
+                'event_id' => $eventId,
+                'media_id' => (int) $media->id,
+                'actor_id' => $actorId,
+                'operation_id' => $operationId,
+                'action' => $action,
+                'before_json' => json_encode($before, JSON_UNESCAPED_UNICODE),
+                'after_json' => json_encode($after, JSON_UNESCAPED_UNICODE),
+                'created_at' => now(),
+            ]);
+
+            $payload = [
+                'media_id' => $mediaPublicId,
+                'action' => $action,
+                'hidden' => $nextHidden,
+                'featured' => $nextFeatured,
+                'feature_sequence' => $nextFeatureSeq,
+                'safety_status' => $nextSafety,
+                'revision' => $nextRevision,
+                'public_version' => $nextPubVer,
+                'published_sequence' => $nextPubSeq,
+                'change_sequence' => $emitOp !== null ? $lastChangeSeq : null,
+            ];
+
+            DB::table('operation_receipts')->insert([
+                'actor_id' => $actorId,
+                'operation_id' => $operationId,
+                'request_hash' => $requestHash,
+                'result_revision' => $nextRevision,
+                'result_json' => json_encode($payload, JSON_UNESCAPED_UNICODE),
+                'created_at' => now(),
+            ]);
+
+            return [
+                'replayed' => false,
+                'outbox_id' => $outboxId,
+                'reprocess_media_id' => $reprocessQueue !== null ? (int) $media->id : null,
+                'reprocess_gen' => $reprocessQueue !== null ? $nextGen : null,
+                'reprocess_queue' => $reprocessQueue,
+                'payload' => $payload,
+            ];
+        }, 5);
+
+        if ($result['outbox_id'] !== null) {
+            DispatchOutboxJob::dispatch($result['outbox_id'])->onQueue('realtime');
+        }
+        if ($result['reprocess_media_id'] !== null && $result['reprocess_queue'] !== null) {
+            ProcessMediaJob::dispatch($result['reprocess_media_id'], (int) $result['reprocess_gen'])->onQueue($result['reprocess_queue']);
+        }
+
+        return $result['payload'];
+    }
+}

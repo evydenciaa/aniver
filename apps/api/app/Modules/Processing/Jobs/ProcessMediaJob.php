@@ -1,0 +1,275 @@
+<?php
+declare(strict_types=1);
+
+namespace App\Modules\Processing\Jobs;
+
+use App\Modules\Media\Services\StorageService;
+use App\Modules\Processing\Services\ImageProcessor;
+use App\Modules\Processing\Services\VideoProcessor;
+use App\Modules\Publication\Services\PublisherService;
+use Illuminate\Bus\Queueable;
+use Illuminate\Contracts\Queue\ShouldQueue;
+use Illuminate\Foundation\Bus\Dispatchable;
+use Illuminate\Queue\InteractsWithQueue;
+use Illuminate\Queue\SerializesModels;
+use Illuminate\Support\Facades\DB;
+use RuntimeException;
+use Throwable;
+
+class ProcessMediaJob implements ShouldQueue
+{
+    use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
+
+    public int $tries = 3;
+    public int $timeout = 360;
+
+    public function __construct(
+        public readonly int $mediaId,
+        public readonly int $generation = 1,
+    ) {}
+
+    public function handle(
+        StorageService $storage,
+        ImageProcessor $images,
+        VideoProcessor $videos,
+        PublisherService $publisher,
+    ): void {
+        // 1. Acquire lease & fencing token with short transaction (NO external I/O under lock!)
+        $claimed = DB::transaction(function (): ?array {
+            $media = DB::table('media')->where('id', $this->mediaId)->lockForUpdate()->first();
+            if ($media === null) {
+                return null;
+            }
+            if ($this->generation < (int) $media->active_generation) {
+                return null;
+            }
+
+            $run = DB::table('processing_runs')
+                ->where('media_id', $this->mediaId)
+                ->where('stage', 'process')
+                ->where('generation', $this->generation)
+                ->lockForUpdate()
+                ->first();
+
+            if ($run !== null && $run->state === 'succeeded') {
+                return null;
+            }
+            if ($run !== null && $run->state === 'running' && $run->lease_until !== null && now()->lt($run->lease_until)) {
+                return null;
+            }
+
+            $fencing = (int) ($run->fencing_token ?? 0) + 1;
+            $attempts = (int) ($run->attempts ?? 0) + 1;
+            $leaseSeconds = $media->media_type === 'video' ? 360 : 90;
+
+            if ($run === null) {
+                DB::table('processing_runs')->insert([
+                    'media_id' => $this->mediaId,
+                    'stage' => 'process',
+                    'generation' => $this->generation,
+                    'state' => 'running',
+                    'attempts' => $attempts,
+                    'lease_until' => now()->addSeconds($leaseSeconds),
+                    'fencing_token' => $fencing,
+                    'started_at' => now(),
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+            } else {
+                DB::table('processing_runs')->where('id', $run->id)->update([
+                    'state' => 'running',
+                    'attempts' => $attempts,
+                    'lease_until' => now()->addSeconds($leaseSeconds),
+                    'fencing_token' => $fencing,
+                    'started_at' => now(),
+                    'updated_at' => now(),
+                ]);
+            }
+
+            DB::table('media')->where('id', $this->mediaId)->update([
+                'processing_status' => 'processing',
+                'updated_at' => now(),
+            ]);
+
+            $source = DB::table('media_sources')->where('id', (int) $media->source_id)->first();
+            if ($source !== null && $source->kind === 'manual' && $source->upload_file_id !== null) {
+                DB::table('upload_files')
+                    ->where('id', (int) $source->upload_file_id)
+                    ->whereIn('state', ['received', 'processing'])
+                    ->update(['state' => 'processing', 'updated_at' => now()]);
+            }
+
+            return [
+                'media' => $media,
+                'source' => $source,
+                'fencing_token' => $fencing,
+            ];
+        });
+
+        if ($claimed === null) {
+            return;
+        }
+
+        $media = $claimed['media'];
+        $source = $claimed['source'];
+        $fencing = $claimed['fencing_token'];
+        $startedAt = microtime(true);
+
+        try {
+            // 2. Heavy CPU/IO processing OUTSIDE any DB lock!
+            $absSource = $storage->absolutePath((string) $media->storage_key);
+            $sniff = $storage->sniffAndValidate($absSource);
+
+            if ($sniff['kind'] === 'video') {
+                $res = $videos->process($absSource, (int) $media->event_id, (string) $media->public_id, $this->generation);
+            } else {
+                $res = $images->generateVariants($absSource, (int) $media->event_id, (string) $media->public_id, $this->generation);
+                $res['duration_ms'] = null;
+            }
+
+            $durationMs = (int) round((microtime(true) - $startedAt) * 1000);
+
+            // 3. Commit variants & state using fencing token CAS (stale worker cannot overwrite!)
+            $shouldPublish = DB::transaction(function () use ($media, $source, $fencing, $sniff, $res, $durationMs): bool {
+                $run = DB::table('processing_runs')
+                    ->where('media_id', $this->mediaId)
+                    ->where('stage', 'process')
+                    ->where('generation', $this->generation)
+                    ->lockForUpdate()
+                    ->first();
+
+                if ($run === null || (int) $run->fencing_token !== $fencing) {
+                    return false; // Lost lease to newer worker!
+                }
+
+                $currentMedia = DB::table('media')->where('id', $this->mediaId)->lockForUpdate()->first();
+                if ($currentMedia === null || $this->generation < (int) $currentMedia->active_generation) {
+                    return false;
+                }
+
+                foreach ($res['variants'] as $v) {
+                    DB::table('media_variants')->upsert([
+                        'media_id' => $this->mediaId,
+                        'variant_key' => $v['variant_key'],
+                        'generation' => $v['generation'],
+                        'storage_key' => $v['storage_key'],
+                        'mime' => $v['mime'],
+                        'width' => $v['width'],
+                        'height' => $v['height'],
+                        'bytes' => $v['bytes'],
+                        'checksum_sha256' => $v['checksum_sha256'],
+                        'confirmed' => true,
+                        'created_at' => now(),
+                    ], ['media_id', 'variant_key', 'generation'], [
+                        'storage_key', 'mime', 'width', 'height', 'bytes', 'checksum_sha256', 'confirmed',
+                    ]);
+                }
+
+                $event = DB::table('events')->where('id', (int) $media->event_id)->first();
+                $autoApprove = false;
+                if ($source !== null && $source->kind === 'manual') {
+                    $batchPolicy = DB::table('upload_files')
+                        ->join('upload_batches', 'upload_batches.id', '=', 'upload_files.batch_id')
+                        ->where('upload_files.id', (int) $source->upload_file_id)
+                        ->value('upload_batches.policy');
+                    $autoApprove = $batchPolicy === 'auto_publish' || (bool) ($event->manual_auto_publish ?? false);
+                } elseif ($source !== null && $source->kind === 'whatsapp') {
+                    $autoApprove = (bool) ($event->whatsapp_auto_publish ?? false);
+                }
+
+                // Never override an explicit rejected/quarantined safety decision
+                $nextSafety = $currentMedia->safety_status === 'pending'
+                    ? ($autoApprove ? 'approved' : 'pending')
+                    : $currentMedia->safety_status;
+
+                DB::table('media')->where('id', $this->mediaId)->update([
+                    'media_type' => $sniff['kind'],
+                    'mime' => $sniff['mime'],
+                    'width' => $res['width'],
+                    'height' => $res['height'],
+                    'duration_ms' => $res['duration_ms'],
+                    'processing_status' => 'ready',
+                    'safety_status' => $nextSafety,
+                    'active_generation' => $this->generation,
+                    'error_code' => null,
+                    'updated_at' => now(),
+                ]);
+
+                DB::table('processing_runs')->where('id', $run->id)->update([
+                    'state' => 'succeeded',
+                    'lease_until' => null,
+                    'finished_at' => now(),
+                    'duration_ms' => $durationMs,
+                    'error_code' => null,
+                    'error_detail' => null,
+                    'updated_at' => now(),
+                ]);
+
+                // Optional test failpoint: simulate worker crash right after commit, before publish dispatch (E07)
+                if (env('ANIVER_FAILPOINT_POST_PROCESS_COMMIT') === '1') {
+                    throw new RuntimeException('failpoint_post_process_commit');
+                }
+
+                return $nextSafety === 'approved';
+            });
+
+            // 4. Publish immediately on dedicated publish flow (do not wait for whole batch!)
+            if ($shouldPublish) {
+                $publisher->publishIfEligible($this->mediaId);
+            }
+        } catch (Throwable $e) {
+            if ($e->getMessage() === 'failpoint_post_process_commit') {
+                throw $e;
+            }
+
+            $code = str_contains($e->getMessage(), 'unknown_color_profile') ? 'unknown_color_profile' : 'processing_failed';
+            $quarantine = $code === 'unknown_color_profile';
+
+            DB::transaction(function () use ($fencing, $source, $code, $quarantine, $e): void {
+                $run = DB::table('processing_runs')
+                    ->where('media_id', $this->mediaId)
+                    ->where('stage', 'process')
+                    ->where('generation', $this->generation)
+                    ->lockForUpdate()
+                    ->first();
+
+                if ($run === null || (int) $run->fencing_token !== $fencing) {
+                    return;
+                }
+
+                $terminal = $quarantine || (int) $run->attempts >= $this->tries || str_contains($e->getMessage(), 'unsupported_') || str_contains($e->getMessage(), 'invalid_');
+                DB::table('processing_runs')->where('id', $run->id)->update([
+                    'state' => $terminal ? 'failed' : 'retrying',
+                    'lease_until' => null,
+                    'finished_at' => $terminal ? now() : null,
+                    'error_code' => $code,
+                    'error_detail' => mb_substr($e->getMessage(), 0, 500),
+                    'updated_at' => now(),
+                ]);
+
+                DB::table('media')->where('id', $this->mediaId)->update([
+                    'processing_status' => $terminal ? 'failed' : 'retrying',
+                    'safety_status' => $quarantine ? 'quarantined' : DB::raw('safety_status'),
+                    'error_code' => $code,
+                    'updated_at' => now(),
+                ]);
+
+                if ($terminal && $source !== null && $source->kind === 'manual' && $source->upload_file_id !== null) {
+                    DB::table('upload_files')
+                        ->where('id', (int) $source->upload_file_id)
+                        ->whereNotIn('state', ['published', 'canceled'])
+                        ->update([
+                            'state' => 'failed',
+                            'error_code' => $code,
+                            'error_message' => mb_substr($e->getMessage(), 0, 240),
+                            'updated_at' => now(),
+                        ]);
+                }
+            });
+
+            if (!str_contains($e->getMessage(), 'unsupported_') && !str_contains($e->getMessage(), 'invalid_') && !$quarantine) {
+                throw $e;
+            }
+        }
+    }
+}

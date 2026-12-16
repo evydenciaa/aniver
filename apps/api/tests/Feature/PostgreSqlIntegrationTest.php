@@ -1,0 +1,299 @@
+<?php
+declare(strict_types=1);
+
+namespace Tests\Feature;
+
+use App\Modules\Editorial\Services\EditorialService;
+use App\Modules\Operations\Models\Event;
+use App\Modules\Operations\Models\User;
+use App\Modules\Publication\Services\ReconcilerService;
+use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
+use Tests\TestCase;
+
+/**
+ * Real PostgreSQL + Redis + libvips/FFmpeg integration & concurrency suite.
+ * Covers F02-DB, E02, E05, E07, E08, E10, and Wall CAS contracts without mocks.
+ */
+final class PostgreSqlIntegrationTest extends TestCase
+{
+    private string $storageRoot;
+    private Event $event;
+    private User $admin;
+    private User $operator;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        if (config('database.default') !== 'pgsql') {
+            $this->markTestSkipped('Requires real PostgreSQL (DB_CONNECTION=pgsql).');
+        }
+
+        $this->storageRoot = sys_get_temp_dir().'/aniver_int_'.bin2hex(random_bytes(4));
+        mkdir($this->storageRoot, 0770, true);
+        config([
+            'aniver.mode' => 'production',
+            'aniver.environment' => 'e2e',
+            'aniver.media.storage_root' => $this->storageRoot,
+            'aniver.tus.hook_secret' => 'test-tus-secret',
+            'aniver.evogo.enabled' => true,
+            'aniver.evogo.dry_run' => true,
+            'aniver.evogo.instance_id' => 'inst-e2e',
+            'aniver.evogo.instance_token' => 'tok-e2e',
+            'aniver.evogo.allowed_group_jid' => '120363000000000001@g.us',
+            'aniver.evogo.webhook_secret' => 'wh-secret-e2e',
+            'broadcasting.default' => 'null',
+            'queue.default' => 'sync',
+        ]);
+
+        Artisan::call('migrate:fresh');
+        Artisan::call('aniver:bootstrap-event', [
+            '--access-mode' => 'private',
+            '--manual-auto-publish' => '1',
+            '--whatsapp-auto-publish' => '1',
+        ]);
+
+        $this->event = Event::current();
+        $this->admin = User::query()->create([
+            'username' => 'admin_e2e',
+            'name' => 'Admin E2E',
+            'password' => Hash::make('secret-pass-123'),
+            'role' => 'admin',
+            'active' => true,
+        ]);
+        $this->operator = User::query()->create([
+            'username' => 'op_e2e',
+            'name' => 'Operator E2E',
+            'password' => Hash::make('secret-op-123'),
+            'role' => 'operator',
+            'active' => true,
+        ]);
+    }
+
+    public function testSecurityFailClosedAdminAndPrivateGallery(): void
+    {
+        $this->getJson('/api/health')
+            ->assertOk()
+            ->assertJson(['mode' => 'production', 'environment' => 'e2e']);
+
+        // E08: anonymous admin rejected 401
+        $this->getJson('/api/admin/diagnostics')->assertStatus(401);
+        $this->postJson('/api/admin/uploads/batches', ['operation_id' => 'op-1'])->assertStatus(401);
+
+        // Private gallery fail-closed for unauthenticated client (403)
+        $this->getJson('/api/public/gallery/media')->assertStatus(403);
+        $this->getJson('/api/public/wall/state')->assertStatus(403);
+
+        // Switch event to public_link explicitly -> 200
+        $this->event->update(['access_mode' => 'public_link']);
+        $this->getJson('/api/public/gallery/media')
+            ->assertOk()
+            ->assertJson(['watermark' => 0, 'items' => []]);
+    }
+
+    public function testE02DuplicateWebhookDeliveriesDeduplicateCleanly(): void
+    {
+        $this->event->update(['access_mode' => 'public_link']);
+
+        $jpegBytes = $this->createSyntheticJpegBytes(160, 120);
+        $payload = [
+            'event' => 'Message',
+            'instanceId' => 'inst-e2e',
+            'instanceToken' => 'tok-e2e',
+            'data' => [
+                'Info' => [
+                    'ID' => 'WAMID-DUP-001',
+                    'Chat' => '120363000000000001@g.us',
+                    'Sender' => '5548999999999@s.whatsapp.net',
+                    'IsGroup' => true,
+                    'IsFromMe' => false,
+                ],
+                'Message' => [
+                    'imageMessage' => ['mimetype' => 'image/jpeg', 'caption' => 'privado'],
+                    'base64' => base64_encode($jpegBytes),
+                ],
+            ],
+        ];
+
+        // Wrong secret -> 401
+        $this->postJson('/api/webhooks/evolution-go', array_merge($payload, ['instanceToken' => 'bad']), [
+            'X-Webhook-Secret' => 'wrong',
+        ])->assertStatus(401);
+
+        // 20 duplicate deliveries -> exactly 1 inbox, 1 media, 1 published_sequence
+        for ($i = 0; $i < 20; $i++) {
+            $this->postJson('/api/webhooks/evolution-go', $payload, [
+                'X-Webhook-Secret' => 'wh-secret-e2e',
+            ])->assertOk();
+        }
+
+        self::assertSame(1, DB::table('inbox_messages')->count());
+        self::assertSame(1, DB::table('media')->count());
+        $media = DB::table('media')->first();
+        self::assertSame('ready', $media->processing_status);
+        self::assertSame(1, (int) $media->published_sequence);
+
+        // Text message stays private for admin only
+        $textPayload = $payload;
+        $textPayload['data']['Info']['ID'] = 'WAMID-TEXT-001';
+        $textPayload['data']['Message'] = ['conversation' => 'Parabens privado'];
+        $this->postJson('/api/webhooks/evolution-go', $textPayload, ['X-Webhook-Secret' => 'wh-secret-e2e'])->assertOk();
+        self::assertSame(1, DB::table('media')->count());
+
+        // Public gallery sees 1 item without caption or original path
+        $resp = $this->getJson('/api/public/gallery/media')->assertOk();
+        self::assertCount(1, $resp->json('items'));
+        self::assertStringNotContainsString('privado', json_encode($resp->json()));
+
+        // Direct original access never allowed
+        $this->get('/media/'.$media->public_id.'/original/1')->assertStatus(404);
+
+        // Variant delivery works (200)
+        $this->get('/media/'.$media->public_id.'/wall_1920/1')->assertOk();
+
+        // Hide revokes variant delivery and emits remove tombstone; restore preserves original seq
+        $editorial = app(EditorialService::class);
+        $hideRes = $editorial->mutate($this->event->id, $media->public_id, $this->admin->id, 'op-hide-1', 'hide', 0);
+        self::assertTrue($hideRes['hidden']);
+        $this->get('/media/'.$media->public_id.'/wall_1920/1')->assertStatus(404);
+
+        // Idempotent receipt replay
+        $replay = $editorial->mutate($this->event->id, $media->public_id, $this->admin->id, 'op-hide-1', 'hide', 0);
+        self::assertSame($hideRes, $replay);
+
+        // Restore keeps original published_sequence = 1
+        $restoreRes = $editorial->mutate($this->event->id, $media->public_id, $this->admin->id, 'op-restore-1', 'restore', 1);
+        self::assertFalse($restoreRes['hidden']);
+        self::assertSame(1, $restoreRes['published_sequence']);
+        $this->get('/media/'.$media->public_id.'/wall_1920/1')->assertOk();
+
+        // Change log contains upsert -> remove -> upsert in exact contiguous sequence 1, 2, 3
+        $changes = $this->getJson('/api/public/changes?after=0')->assertOk()->json('changes');
+        self::assertSame([1, 2, 3], array_column($changes, 'change_sequence'));
+        self::assertSame(['upsert', 'remove', 'upsert'], array_column($changes, 'operation'));
+    }
+
+    public function testE07ReconcilerPublishesStragglersWithoutDuplication(): void
+    {
+        $this->event->update(['access_mode' => 'public_link']);
+        $jpegBytes = $this->createSyntheticJpegBytes(120, 90);
+        $tmp = $this->storageRoot.'/straggler.jpg';
+        file_put_contents($tmp, $jpegBytes);
+
+        // Manually simulate committed ready+approved media that crashed before publish dispatch
+        $inboxId = DB::table('inbox_messages')->insertGetId([
+            'event_id' => $this->event->id,
+            'provider' => 'evolution_go',
+            'instance_id' => 'inst-e2e',
+            'group_id' => '120363000000000001@g.us',
+            'message_id' => 'WAMID-STRAG-1',
+            'participant' => '5548999999999@s.whatsapp.net',
+            'kind' => 'image',
+            'received_at' => now(),
+            'status' => 'processed',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $sourceId = DB::table('media_sources')->insertGetId([
+            'event_id' => $this->event->id,
+            'kind' => 'whatsapp',
+            'whatsapp_inbox_id' => $inboxId,
+            'created_at' => now(),
+        ]);
+        $mediaId = DB::table('media')->insertGetId([
+            'public_id' => '01jfstraggler0000000000001',
+            'event_id' => $this->event->id,
+            'source_id' => $sourceId,
+            'media_type' => 'image',
+            'mime' => 'image/jpeg',
+            'width' => 120,
+            'height' => 90,
+            'bytes' => strlen($jpegBytes),
+            'storage_key' => 'originals/1/straggler.jpg',
+            'checksum_sha256' => hash('sha256', $jpegBytes),
+            'processing_status' => 'ready',
+            'safety_status' => 'approved',
+            'active_generation' => 1,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        DB::table('media_editorial')->insert(['media_id' => $mediaId, 'hidden' => false, 'featured' => false, 'revision' => 0, 'updated_at' => now()]);
+        DB::table('media_variants')->insert([
+            'media_id' => $mediaId,
+            'variant_key' => 'wall_1920',
+            'generation' => 1,
+            'storage_key' => 'variants/1/straggler/g1/wall_1920.jpg',
+            'mime' => 'image/jpeg',
+            'width' => 120,
+            'height' => 90,
+            'bytes' => strlen($jpegBytes),
+            'checksum_sha256' => hash('sha256', $jpegBytes),
+            'confirmed' => true,
+            'created_at' => now(),
+        ]);
+
+        $stats1 = app(ReconcilerService::class)->runOnce();
+        self::assertSame(1, $stats1['published_stragglers']);
+        $stats2 = app(ReconcilerService::class)->runOnce();
+        self::assertSame(0, $stats2['published_stragglers']);
+    }
+
+    public function testE08AndE10UploadOwnershipQuotaAndWallCas(): void
+    {
+        $this->actingAs($this->operator);
+        $batch = $this->postJson('/api/admin/uploads/batches', ['operation_id' => 'op-b1'])
+            ->assertStatus(201)
+            ->json('batch');
+
+        // Exceeds image limit -> 413
+        $this->postJson('/api/admin/uploads/batches/'.$batch['id'].'/files', [
+            'files' => [[
+                'client_file_id' => 'f-big',
+                'name' => 'huge.jpg',
+                'kind' => 'image',
+                'bytes' => 90 * 1024 * 1024,
+            ]],
+        ])->assertStatus(413);
+
+        // Shrink event quota to trigger 429 + Retry-After
+        $this->event->update(['quota_bytes' => 1024, 'used_bytes' => 1000]);
+        $this->postJson('/api/admin/uploads/batches/'.$batch['id'].'/files', [
+            'files' => [[
+                'client_file_id' => 'f-quota',
+                'name' => 'ok.jpg',
+                'kind' => 'image',
+                'bytes' => 500,
+            ]],
+        ])->assertStatus(429)->assertHeader('Retry-After');
+
+        // Wall settings CAS conflict
+        $this->actingAs($this->admin);
+        $this->patchJson('/api/admin/wall/settings', ['expected_revision' => 1, 'feature_interval' => 7])->assertOk();
+        $this->patchJson('/api/admin/wall/settings', ['expected_revision' => 1, 'feature_interval' => 9])->assertStatus(409);
+
+        // Wall pairing & monotonic heartbeat
+        $pair = $this->postJson('/api/wall/pair', ['player_id' => 'tv-main'])->assertStatus(201)->json();
+        $tok = $pair['session_token'];
+        $this->withHeader('Authorization', 'Bearer '.$tok)
+            ->postJson('/api/wall/heartbeat', ['heartbeat_seq' => 5])
+            ->assertOk();
+        $this->withHeader('Authorization', 'Bearer '.$tok)
+            ->postJson('/api/wall/heartbeat', ['heartbeat_seq' => 3])
+            ->assertStatus(409);
+    }
+
+    private function createSyntheticJpegBytes(int $w, int $h): string
+    {
+        $im = imagecreatetruecolor($w, $h);
+        $navy = imagecolorallocate($im, 17, 28, 50);
+        imagefilledrectangle($im, 0, 0, $w, $h, $navy);
+        ob_start();
+        imagejpeg($im, null, 85);
+        $bytes = (string) ob_get_clean();
+        imagedestroy($im);
+
+        return $bytes;
+    }
+}

@@ -1,0 +1,73 @@
+<?php
+
+use App\Modules\Editorial\Http\Controllers\EditorialController;
+use App\Modules\Gallery\Http\Controllers\GalleryController;
+use App\Modules\Inbound\Http\Controllers\EvolutionWebhookController;
+use App\Modules\Inbound\Http\Controllers\WhatsAppAdminController;
+use App\Modules\Operations\Http\Controllers\AuthController;
+use App\Modules\Operations\Http\Controllers\DiagnosticsController;
+use App\Modules\Operations\Http\Controllers\HealthController;
+use App\Modules\Operations\Http\Controllers\ManifestController;
+use App\Modules\Operations\Http\Middleware\RequirePublicGalleryAccess;
+use App\Modules\Upload\Http\Controllers\TusHookController;
+use App\Modules\Upload\Http\Controllers\UploadController;
+use App\Modules\Wall\Http\Controllers\WallController;
+use Illuminate\Support\Facades\Route;
+
+// Health endpoints (minimal, no sensitive details)
+Route::get('/health', [HealthController::class, 'summary']);
+Route::get('/health/live', [HealthController::class, 'live']);
+Route::get('/health/ready', [HealthController::class, 'ready']);
+
+// Internal & machine-authenticated endpoints (CSRF excluded in bootstrap/app.php)
+Route::post('/internal/tus/hooks', [TusHookController::class, 'handle']);
+Route::post('/webhooks/evolution-go', [EvolutionWebhookController::class, 'handle'])->middleware('throttle:webhook');
+
+// Official paired wall session endpoints (Bearer wall session token, never URL key)
+Route::post('/wall/pair', [WallController::class, 'pair'])->middleware(['web']);
+Route::post('/wall/heartbeat', [WallController::class, 'heartbeat']);
+Route::post('/wall/commands/{commandId}/ack', [WallController::class, 'ackCommand']);
+
+// Session-backed CSRF & Auth endpoints
+Route::middleware(['web'])->group(function (): void {
+    Route::get('/csrf', static fn () => response()->json(['csrf_token' => csrf_token()]));
+    Route::post('/auth/login', [AuthController::class, 'login'])->middleware('throttle:login');
+    Route::post('/auth/logout', [AuthController::class, 'logout']);
+    Route::get('/auth/me', [AuthController::class, 'me']);
+
+    // Public read endpoints (manifest always visible sanitized; media/changes fail-closed if private)
+    Route::get('/public/manifest', [ManifestController::class, 'show'])->middleware('throttle:public-api');
+
+    Route::middleware([RequirePublicGalleryAccess::class, 'throttle:public-api'])->group(function (): void {
+        Route::get('/public/gallery/media', [GalleryController::class, 'media']);
+        Route::get('/public/gallery/featured', [GalleryController::class, 'featured']);
+        Route::get('/public/changes', [GalleryController::class, 'changes']);
+        Route::get('/public/wall/state', [WallController::class, 'publicState']);
+    });
+
+    // Admin & Operator authenticated endpoints (strict RBAC + CSRF)
+    Route::prefix('admin')->middleware(['role:admin,operator'])->group(function (): void {
+        Route::get('/diagnostics', [DiagnosticsController::class, 'show']);
+
+        // Bulk upload orchestration
+        Route::get('/uploads/batches', [UploadController::class, 'listRecentBatches']);
+        Route::post('/uploads/batches', [UploadController::class, 'createBatch']);
+        Route::post('/uploads/batches/{batchPublicId}/files', [UploadController::class, 'registerFiles']);
+        Route::get('/uploads/batches/{batchPublicId}', [UploadController::class, 'showBatch']);
+        Route::delete('/uploads/files/{filePublicId}', [UploadController::class, 'cancelFile']);
+
+        // Editorial moderation
+        Route::get('/media', [EditorialController::class, 'index']);
+        Route::post('/media/{publicId}/{action}', [EditorialController::class, 'action'])
+            ->whereIn('action', ['hide', 'restore', 'feature', 'unfeature', 'approve', 'reprocess']);
+
+        // Wall remote control
+        Route::get('/wall/snapshot', [WallController::class, 'adminSnapshot']);
+        Route::patch('/wall/settings', [WallController::class, 'updateSettings']);
+        Route::post('/wall/commands', [WallController::class, 'sendCommand']);
+
+        // Private operator WhatsApp text inbox & guarded reply
+        Route::get('/whatsapp/messages', [WhatsAppAdminController::class, 'messages']);
+        Route::post('/whatsapp/reply', [WhatsAppAdminController::class, 'reply']);
+    });
+});

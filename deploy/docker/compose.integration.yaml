@@ -1,0 +1,238 @@
+# Disposable integration & E2E stack (loopback only, isolated volumes/network, zero VPS/edge dependency).
+name: aniver-integration
+
+x-api-env: &api-env
+  APP_NAME: ANIVER
+  APP_ENV: ${ANIVER_ENVIRONMENT:-e2e}
+  APP_DEBUG: "false"
+  APP_URL: ${ANIVER_APP_URL:-http://127.0.0.1:8080}
+  APP_KEY: ${APP_KEY:?APP_KEY required}
+  ANIVER_MODE: production
+  ANIVER_ENVIRONMENT: ${ANIVER_ENVIRONMENT:-e2e}
+  ANIVER_EVENT_SLUG: aniver-2026
+  GALLERY_ACCESS_MODE: ${GALLERY_ACCESS_MODE:-public_link}
+  ANIVER_MANUAL_AUTO_PUBLISH: ${ANIVER_MANUAL_AUTO_PUBLISH:-true}
+  ANIVER_WHATSAPP_AUTO_PUBLISH: ${ANIVER_WHATSAPP_AUTO_PUBLISH:-true}
+  DB_CONNECTION: pgsql
+  DB_HOST: postgres
+  DB_PORT: 5432
+  DB_DATABASE: aniver
+  DB_USERNAME: aniver
+  DB_PASSWORD: ${POSTGRES_PASSWORD:-aniver_e2e_secret}
+  REDIS_HOST: redis
+  REDIS_PORT: 6379
+  CACHE_STORE: redis
+  SESSION_DRIVER: redis
+  SESSION_SECURE_COOKIE: "false"
+  QUEUE_CONNECTION: redis
+  BROADCAST_CONNECTION: reverb
+  REVERB_APP_ID: aniver-e2e
+  REVERB_APP_KEY: aniver-e2e-key
+  REVERB_APP_SECRET: ${REVERB_APP_SECRET:-aniver-e2e-secret}
+  REVERB_HOST: 127.0.0.1
+  REVERB_PORT: 8080
+  REVERB_SCHEME: http
+  REVERB_SERVER_HOST: 0.0.0.0
+  REVERB_SERVER_PORT: 8081
+  REVERB_SERVER_CONNECT_HOST: reverb
+  REVERB_SERVER_CONNECT_PORT: 8081
+  REVERB_SERVER_CONNECT_SCHEME: http
+  MEDIA_STORAGE_ROOT: /var/aniver-media
+  TUS_STORAGE_DIR: /var/aniver-media/spool/tus
+  TUS_HOOK_SECRET: ${TUS_HOOK_SECRET:-aniver-e2e-tus-secret}
+  ANIVER_USE_X_ACCEL: "true"
+  ANIVER_X_ACCEL_PREFIX: /_internal_variants
+  VIPS_CONCURRENCY: "1"
+  FFMPEG_THREADS: "1"
+  EVOGO_ENABLED: ${EVOGO_ENABLED:-true}
+  EVOGO_DRY_RUN: "true"
+  EVOGO_INSTANCE_ID: ${EVOGO_INSTANCE_ID:-inst-e2e}
+  EVOGO_INSTANCE_TOKEN: ${EVOGO_INSTANCE_TOKEN:-tok-e2e}
+  EVOGO_ALLOWED_GROUP_JID: ${EVOGO_ALLOWED_GROUP_JID:-120363000000000001@g.us}
+  EVOGO_WEBHOOK_SECRET: ${EVOGO_WEBHOOK_SECRET:-wh-e2e-secret}
+
+services:
+  postgres:
+    image: postgres:16.6-alpine
+    environment:
+      POSTGRES_DB: aniver
+      POSTGRES_USER: aniver
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-aniver_e2e_secret}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks: [internal]
+    mem_limit: 384m
+    cpus: 0.5
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aniver -d aniver"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  redis:
+    image: redis:7.4.2-alpine
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "160mb", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redisdata:/data
+    networks: [internal]
+    mem_limit: 192m
+    cpus: 0.25
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  init-storage:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile.api
+    image: ${ANIVER_API_IMAGE:-aniver-api:integration}
+    user: "0:0"
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        mkdir -p /var/aniver-media/originals /var/aniver-media/variants /var/aniver-media/spool/tus /var/aniver-media/spool/whatsapp /var/aniver-media/tmp &&
+        chown -R 33:33 /var/aniver-media &&
+        su -s /bin/sh www-data -c "php artisan migrate --force && php artisan aniver:bootstrap-event"
+    environment:
+      <<: *api-env
+      ANIVER_BOOTSTRAP_ADMIN_USER: ${ANIVER_E2E_USER:-operador}
+      ANIVER_BOOTSTRAP_ADMIN_PASSWORD: ${ANIVER_E2E_PASSWORD:-aniver-e2e-pass}
+    volumes:
+      - mediadata:/var/aniver-media
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    networks: [internal]
+    restart: "no"
+
+  api:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile.api
+    image: ${ANIVER_API_IMAGE:-aniver-api:integration}
+    environment: *api-env
+    volumes:
+      - mediadata:/var/aniver-media
+    depends_on:
+      init-storage: { condition: service_completed_successfully }
+    networks: [internal]
+    mem_limit: 320m
+    cpus: 0.5
+
+  tusd:
+    image: tusproject/tusd:v2.8.0
+    user: "33:33"
+    command:
+      - -host=0.0.0.0
+      - -port=1080
+      - -base-path=/api/admin/uploads/tus
+      - -upload-dir=/var/aniver-media/spool/tus
+      - -behind-proxy
+      - -hooks-http=http://gateway:8089/api/internal/tus/hooks?hook_secret=${TUS_HOOK_SECRET:-aniver-e2e-tus-secret}
+      - -hooks-http-forward-headers=X-Aniver-Upload-Token,Cookie
+      - -hooks-enabled-events=pre-create,post-receive,post-finish,post-terminate
+      - -max-size=2147483648
+    volumes:
+      - mediadata:/var/aniver-media
+    depends_on:
+      init-storage: { condition: service_completed_successfully }
+      api: { condition: service_started }
+    networks: [internal]
+    mem_limit: 128m
+    cpus: 0.25
+
+  reverb:
+    image: ${ANIVER_API_IMAGE:-aniver-api:integration}
+    command: ["php", "artisan", "reverb:start", "--host=0.0.0.0", "--port=8081"]
+    environment: *api-env
+    volumes:
+      - mediadata:/var/aniver-media
+    depends_on:
+      init-storage: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    networks: [internal]
+    mem_limit: 128m
+    cpus: 0.25
+
+  worker-core:
+    image: ${ANIVER_API_IMAGE:-aniver-api:integration}
+    command: ["php", "artisan", "queue:work", "redis", "--queue=publish,realtime,inbound,reconcile,reaction", "--tries=5", "--timeout=60", "--sleep=1"]
+    environment: *api-env
+    volumes:
+      - mediadata:/var/aniver-media
+    depends_on:
+      init-storage: { condition: service_completed_successfully }
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    networks: [internal]
+    mem_limit: 192m
+    cpus: 0.25
+
+  worker-photo-manual:
+    image: ${ANIVER_API_IMAGE:-aniver-api:integration}
+    command: ["php", "artisan", "queue:work", "redis", "--queue=manual-photo", "--tries=3", "--timeout=90", "--sleep=1"]
+    environment: *api-env
+    volumes:
+      - mediadata:/var/aniver-media
+    depends_on:
+      init-storage: { condition: service_completed_successfully }
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    networks: [internal]
+    mem_limit: 320m
+    cpus: 0.5
+
+  worker-photo-whatsapp:
+    image: ${ANIVER_API_IMAGE:-aniver-api:integration}
+    command: ["php", "artisan", "queue:work", "redis", "--queue=whatsapp-photo", "--tries=3", "--timeout=90", "--sleep=1"]
+    environment: *api-env
+    volumes:
+      - mediadata:/var/aniver-media
+    depends_on:
+      init-storage: { condition: service_completed_successfully }
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    networks: [internal]
+    mem_limit: 320m
+    cpus: 0.5
+
+  worker-video:
+    image: ${ANIVER_API_IMAGE:-aniver-api:integration}
+    command: ["php", "artisan", "queue:work", "redis", "--queue=video", "--tries=2", "--timeout=360", "--sleep=1"]
+    environment: *api-env
+    volumes:
+      - mediadata:/var/aniver-media
+    depends_on:
+      init-storage: { condition: service_completed_successfully }
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    networks: [internal]
+    mem_limit: 320m
+    cpus: 0.5
+
+  gateway:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile.gateway
+    image: ${ANIVER_GATEWAY_IMAGE:-aniver-gateway:integration}
+    ports:
+      - "127.0.0.1:${ANIVER_PORT:-8080}:8080"
+    volumes:
+      - mediadata:/var/aniver-media:ro
+    depends_on: [api, tusd, reverb]
+    networks: [internal, gateway_ingress]
+    mem_limit: 64m
+    cpus: 0.25
+
+volumes:
+  pgdata:
+  redisdata:
+  mediadata:
+
+networks:
+  internal:
+    internal: true
+  gateway_ingress:
+    driver: bridge

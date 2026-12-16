@@ -1,0 +1,233 @@
+<?php
+declare(strict_types=1);
+
+namespace App\Modules\Upload\Services;
+
+use App\Modules\Media\Services\StorageService;
+use App\Modules\Processing\Jobs\ProcessMediaJob;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+use RuntimeException;
+
+class UploadService
+{
+    public function __construct(
+        private readonly StorageService $storage,
+    ) {}
+
+    public function signToken(int $eventId, int $actorId, string $batchPublicId, string $filePublicId): string
+    {
+        $exp = time() + 14400; // 4h
+        $payload = base64_encode(json_encode([
+            'e' => $eventId,
+            'a' => $actorId,
+            'b' => $batchPublicId,
+            'f' => $filePublicId,
+            'exp' => $exp,
+        ], JSON_THROW_ON_ERROR));
+        $sig = hash_hmac('sha256', $payload, $this->signingKey());
+
+        return $payload.'.'.$sig;
+    }
+
+    public function verifyToken(string $token): ?array
+    {
+        $parts = explode('.', $token);
+        if (count($parts) !== 2) {
+            return null;
+        }
+        [$payload, $sig] = $parts;
+        $expected = hash_hmac('sha256', $payload, $this->signingKey());
+        if (!hash_equals($expected, $sig)) {
+            return null;
+        }
+        $decoded = json_decode((string) base64_decode($payload, true), true);
+        if (!is_array($decoded) || (int) ($decoded['exp'] ?? 0) < time()) {
+            return null;
+        }
+
+        return $decoded;
+    }
+
+    /**
+     * Finalize an uploaded file from spool into private originals storage and enqueue processing.
+     * Strictly idempotent under concurrent tusd post-finish deliveries.
+     */
+    public function finalizeUploadedFile(string $uploadFilePublicId, string $spoolAbsPath, ?string $tusId = null): array
+    {
+        $file = DB::table('upload_files')->where('public_id', $uploadFilePublicId)->first();
+        if ($file === null) {
+            throw new RuntimeException('upload_file_not_found');
+        }
+
+        // Fast idempotency check if already finalized
+        $existingSource = DB::table('media_sources')->where('upload_file_id', (int) $file->id)->first();
+        if ($existingSource !== null) {
+            $existingMedia = DB::table('media')->where('source_id', (int) $existingSource->id)->first();
+            if ($existingMedia !== null) {
+                return [
+                    'upload_file_id' => $file->public_id,
+                    'media_id' => $existingMedia->public_id,
+                    'state' => $file->state,
+                    'deduplicated' => true,
+                ];
+            }
+        }
+
+        if (!is_file($spoolAbsPath)) {
+            throw new RuntimeException('spool_file_missing');
+        }
+
+        $actualBytes = filesize($spoolAbsPath);
+        if ($actualBytes === false || $actualBytes <= 0 || $actualBytes !== (int) $file->declared_bytes) {
+            $this->markFileFailed((int) $file->id, (int) $file->event_id, (int) $file->declared_bytes, 'size_mismatch', 'Tamanho recebido diverge do declarado.');
+            @unlink($spoolAbsPath);
+            throw new RuntimeException('size_mismatch');
+        }
+
+        try {
+            $sniff = $this->storage->sniffAndValidate($spoolAbsPath);
+        } catch (RuntimeException $e) {
+            $this->markFileFailed((int) $file->id, (int) $file->event_id, (int) $file->declared_bytes, 'invalid_format', $e->getMessage());
+            @unlink($spoolAbsPath);
+            throw $e;
+        }
+
+        $maxBytes = $sniff['kind'] === 'video'
+            ? (int) config('aniver.limits.max_video_bytes')
+            : (int) config('aniver.limits.max_image_bytes');
+        if ($actualBytes > $maxBytes) {
+            $this->markFileFailed((int) $file->id, (int) $file->event_id, (int) $file->declared_bytes, 'file_too_large', 'Arquivo excede o limite permitido.');
+            @unlink($spoolAbsPath);
+            throw new RuntimeException('file_too_large');
+        }
+
+        $mediaPublicId = strtolower((string) Str::ulid());
+        $destKey = $this->storage->originalKey((int) $file->event_id, $mediaPublicId, $sniff['ext']);
+        $stored = $this->storage->atomicMoveIntoStorage($spoolAbsPath, $destKey);
+
+        // Remove tusd .info sidecar if present
+        if (is_file($spoolAbsPath.'.info')) {
+            @unlink($spoolAbsPath.'.info');
+        }
+
+        $committed = DB::transaction(function () use ($file, $tusId, $sniff, $mediaPublicId, $stored): array {
+            $lockedFile = DB::table('upload_files')->where('id', (int) $file->id)->lockForUpdate()->first();
+            if ($lockedFile === null) {
+                throw new RuntimeException('upload_file_not_found');
+            }
+
+            $existingSource = DB::table('media_sources')->where('upload_file_id', (int) $lockedFile->id)->first();
+            if ($existingSource !== null) {
+                $existingMedia = DB::table('media')->where('source_id', (int) $existingSource->id)->first();
+                return [
+                    'media_db_id' => (int) $existingMedia->id,
+                    'media_public_id' => (string) $existingMedia->public_id,
+                    'kind' => (string) $existingMedia->media_type,
+                    'created' => false,
+                ];
+            }
+
+            $sourceId = DB::table('media_sources')->insertGetId([
+                'event_id' => (int) $lockedFile->event_id,
+                'kind' => 'manual',
+                'upload_file_id' => (int) $lockedFile->id,
+                'whatsapp_inbox_id' => null,
+                'created_at' => now(),
+            ]);
+
+            $mediaDbId = DB::table('media')->insertGetId([
+                'public_id' => $mediaPublicId,
+                'event_id' => (int) $lockedFile->event_id,
+                'source_id' => $sourceId,
+                'media_type' => $sniff['kind'],
+                'mime' => $sniff['mime'],
+                'bytes' => $stored['bytes'],
+                'storage_key' => $stored['storage_key'],
+                'checksum_sha256' => $stored['checksum_sha256'],
+                'processing_status' => 'queued',
+                'safety_status' => 'pending',
+                'active_generation' => 1,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+            DB::table('media_editorial')->insert([
+                'media_id' => $mediaDbId,
+                'hidden' => false,
+                'featured' => false,
+                'feature_sequence' => null,
+                'revision' => 0,
+                'updated_at' => now(),
+            ]);
+
+            DB::table('processing_runs')->insert([
+                'media_id' => $mediaDbId,
+                'stage' => 'process',
+                'generation' => 1,
+                'state' => 'pending',
+                'attempts' => 0,
+                'fencing_token' => 0,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+            DB::table('upload_files')->where('id', (int) $lockedFile->id)->update([
+                'tus_id' => $tusId ?: $lockedFile->tus_id,
+                'received_bytes' => $stored['bytes'],
+                'checksum_sha256' => $stored['checksum_sha256'],
+                'storage_key' => $stored['storage_key'],
+                'state' => 'received',
+                'finalized_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+            return [
+                'media_db_id' => $mediaDbId,
+                'media_public_id' => $mediaPublicId,
+                'kind' => $sniff['kind'],
+                'created' => true,
+            ];
+        });
+
+        if ($committed['created']) {
+            $queue = $committed['kind'] === 'video' ? 'video' : 'manual-photo';
+            ProcessMediaJob::dispatch($committed['media_db_id'], 1)->onQueue($queue);
+        }
+
+        return [
+            'upload_file_id' => $uploadFilePublicId,
+            'media_id' => $committed['media_public_id'],
+            'state' => 'received',
+            'deduplicated' => !$committed['created'],
+        ];
+    }
+
+    private function markFileFailed(int $fileId, int $eventId, int $reservedBytes, string $code, string $message): void
+    {
+        DB::transaction(function () use ($fileId, $eventId, $reservedBytes, $code, $message): void {
+            $updated = DB::table('upload_files')
+                ->where('id', $fileId)
+                ->whereNotIn('state', ['published', 'failed', 'canceled'])
+                ->update([
+                    'state' => 'failed',
+                    'error_code' => $code,
+                    'error_message' => mb_substr($message, 0, 240),
+                    'updated_at' => now(),
+                ]);
+            if ($updated === 1) {
+                $this->storage->releaseQuota($eventId, $reservedBytes);
+            }
+        });
+    }
+
+    private function signingKey(): string
+    {
+        $secret = (string) config('aniver.tus.hook_secret');
+        if ($secret === '') {
+            $secret = (string) config('app.key');
+        }
+
+        return hash('sha256', 'aniver-upload-token:'.$secret);
+    }
+}

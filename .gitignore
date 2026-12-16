@@ -33,6 +33,9 @@ Thumbs.db
 
 .agents/local/
 deploy/vps/local/
+.phpunit.result.cache
+apps/api/bootstrap/cache/*
+!apps/api/bootstrap/cache/.gitkeep
 
 # Local browser reports and test fixtures (never commit customer media or credentials)
 apps/web/test-results/
