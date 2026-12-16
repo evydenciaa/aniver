@@ -9,7 +9,7 @@ import tempfile
 
 Image.MAX_IMAGE_PIXELS = 100_000_000
 PROFILES = {"thumb320": ((320, 320), 82), "thumb640": ((640, 640), 84),
-            "gallery": ((1600, 1600), 90), "wall": ((1920, 1080), 92)}
+            "feed960": ((960, 960), 88), "gallery": ((1600, 1600), 90), "wall": ((1920, 1080), 92)}
 
 def encode(source, target, profile="wall"):
     source, target = Path(source), Path(target)
