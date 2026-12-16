@@ -11,3 +11,5 @@ V9: AGENTS compacto, 9 skills e 3 regras; estado histórico separado, auditoria 
 Upload manual P0: branch de implementação adiciona seleção/drop até 500 arquivos, recibo local e validação preliminar; não é upload remoto. U02–U04 e build/browser pendentes. Priorizar fatia manual junto de F02–F05, independente do acesso Evolution. Ver BULK-UPLOAD.md.
 
 Perfil Full HD: benchmark offline real agregado em CAMERA-FULLHD.md. Uppy headless + Tus escolhido como candidato de transporte (UPPY-UPLOAD.md); dependências/lockfile e backend ainda pendentes. Referência CLI offline adicionada; CSS fullscreen contain e admin desktop ajustados, validação visual/browser pendente.
+
+Teste offline: 20/20 fotos Canon com MPF (frame primário), 4/4 testes seleção. Registry npm inacessível (EAI_AGAIN), Uppy ainda não instalado. Reproduzir gates no checkout. Nenhuma foto privada versionada.
