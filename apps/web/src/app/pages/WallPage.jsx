@@ -1,0 +1,241 @@
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {Maximize, Star} from 'lucide-react';
+import {PartyBrand, Ornaments} from '../../design-system/PartyBrand.jsx';
+import {Slideshow} from '../../features/wall/engine/slideshow.js';
+import {apiFetch} from '../api/client.js';
+import {applyDelta, applySnapshot, connectRealtime, createStoreState, toVisibleList} from '../store/media-store.js';
+
+const PAIR_KEY = 'aniver_wall_session_v1';
+
+function readPairedSession() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PAIR_KEY) || 'null');
+    if (raw && typeof raw.session_token === 'string' && raw.session_token) return raw;
+  } catch {}
+  return null;
+}
+
+export default function WallPage() {
+  const [manifest, setManifest] = useState(null);
+  const [store, setStore] = useState(createStoreState);
+  const [settings, setSettings] = useState({
+    mode: 'live',
+    paused: false,
+    feature_interval: 5,
+    photo_seconds: 6,
+  });
+  const [status, setStatus] = useState({cache: {}, current: null, featured: false});
+  const [live, setLive] = useState(false);
+
+  const stageRef = useRef(null);
+  const hostRef = useRef(null);
+  const playerRef = useRef(null);
+  const watermarkRef = useRef(0);
+  const hbSeqRef = useRef(0);
+  const statusRef = useRef(status);
+  watermarkRef.current = store.watermark;
+  statusRef.current = status;
+
+  const wallItems = useMemo(() => {
+    return toVisibleList(store).map((m) => ({
+      ...m,
+      src: m.wallSrc || m.src,
+    }));
+  }, [store]);
+
+  const loadState = useCallback(async () => {
+    try {
+      const [m, st] = await Promise.all([
+        apiFetch('/api/public/manifest'),
+        apiFetch('/api/public/wall/state'),
+      ]);
+      setManifest(m);
+      if (st.settings) setSettings(st.settings);
+      setStore((prev) => applySnapshot(prev, st.items ?? [], st.watermark, {replace: true}));
+    } catch {}
+  }, []);
+
+  const syncChanges = useCallback(async () => {
+    try {
+      const res = await apiFetch(`/api/public/changes?after=${watermarkRef.current}&limit=100`);
+      if (res.resync_required) {
+        await loadState();
+        return;
+      }
+      const changes = res.changes ?? [];
+      if (changes.length > 0) {
+        setStore((prev) => {
+          let next = prev;
+          for (const c of changes) next = applyDelta(next, c, {fromRealtime: false});
+          return {...next, watermark: Math.max(next.watermark, Number(res.watermark) || 0), needsGapSync: false};
+        });
+      }
+    } catch {}
+  }, [loadState]);
+
+  const executeRemoteCommand = useCallback(async (cmd) => {
+    const paired = readPairedSession();
+    if (!paired || !cmd?.command_id) return;
+    if (cmd.player_id && cmd.player_id !== paired.player_id) return;
+    if (cmd.expected_session_id && cmd.expected_session_id !== paired.session_id) return;
+
+    let applied = true;
+    try {
+      if (cmd.action === 'pause') setSettings((s) => ({...s, paused: true}));
+      else if (cmd.action === 'resume') setSettings((s) => ({...s, paused: false}));
+      else if (cmd.action === 'skip') playerRef.current?.skipNow();
+      else if (cmd.action === 'mode' && cmd.payload?.mode) setSettings((s) => ({...s, mode: cmd.payload.mode}));
+      else if (cmd.action === 'clear_cache') await playerRef.current?.cache.clear();
+      else applied = false;
+    } catch {
+      applied = false;
+    }
+
+    try {
+      await fetch(`/api/wall/commands/${encodeURIComponent(cmd.command_id)}/ack`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${paired.session_token}`,
+        },
+        body: JSON.stringify({status: applied ? 'acknowledged' : 'failed'}),
+      });
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    void loadState();
+  }, [loadState]);
+
+  useEffect(() => {
+    if (!hostRef.current) return;
+    const p = new Slideshow(hostRef.current, setStatus, {
+      checkpointKey: 'aniver-wall-live-checkpoint-v1',
+      cacheScope: 'aniver-live-v1',
+      allowAnyId: true,
+      photoSeconds: settings.photo_seconds,
+    });
+    playerRef.current = p;
+    p.setMode(settings.mode || 'live');
+    p.setPaused(Boolean(settings.paused));
+    return () => {
+      p.destroy();
+      playerRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    playerRef.current?.setPhotoSeconds(settings.photo_seconds || 6);
+    playerRef.current?.setMode(settings.mode || 'live');
+    playerRef.current?.setPaused(Boolean(settings.paused));
+    playerRef.current?.update(wallItems, settings.feature_interval || 5);
+  }, [wallItems, settings]);
+
+  useEffect(() => {
+    if (!manifest?.realtime?.key || !manifest?.realtime?.channel) return;
+    return connectRealtime({
+      key: manifest.realtime.key,
+      channel: manifest.realtime.channel,
+      onStateChange: (connected) => {
+        setLive(connected);
+        if (connected) void syncChanges();
+      },
+      onMediaChange: (delta) => {
+        setStore((prev) => {
+          const next = applyDelta(prev, delta, {fromRealtime: true});
+          if (next.needsGapSync) void syncChanges();
+          return next;
+        });
+      },
+      onWallSettings: (nextSettings) => {
+        if (nextSettings) setSettings((s) => ({...s, ...nextSettings}));
+      },
+      onWallCommand: (cmd) => {
+        void executeRemoteCommand(cmd);
+      },
+    });
+  }, [manifest?.realtime?.key, manifest?.realtime?.channel, syncChanges, executeRemoteCommand]);
+
+  // Delta fallback polling + settings refresh
+  useEffect(() => {
+    const id = setInterval(() => {
+      void syncChanges();
+    }, live ? 10000 : 2000);
+    return () => clearInterval(id);
+  }, [live, syncChanges]);
+
+  // Paired official TV heartbeat loop (zero credentials in URL)
+  useEffect(() => {
+    const tick = async () => {
+      const paired = readPairedSession();
+      if (!paired) return;
+      hbSeqRef.current += 1;
+      try {
+        const resp = await fetch('/api/wall/heartbeat', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${paired.session_token}`,
+          },
+          body: JSON.stringify({
+            heartbeat_seq: hbSeqRef.current,
+            current_media_id: statusRef.current?.current ?? null,
+            metrics: {
+              cache_entries: statusRef.current?.cache?.entries ?? 0,
+              cache_bytes: statusRef.current?.cache?.bytes ?? 0,
+              skips: statusRef.current?.skips ?? 0,
+            },
+          }),
+        });
+        if (resp.ok) {
+          const j = await resp.json();
+          if (j.settings) setSettings((s) => ({...s, ...j.settings}));
+          for (const cmd of j.commands ?? []) {
+            await executeRemoteCommand(cmd);
+          }
+        }
+      } catch {}
+    };
+    void tick();
+    const id = setInterval(tick, 15000);
+    return () => clearInterval(id);
+  }, [executeRemoteCommand]);
+
+  const toggleFullscreen = () => {
+    if (document.fullscreenElement) {
+      document.exitFullscreen?.().catch(() => {});
+    } else {
+      stageRef.current?.requestFullscreen?.().catch(() => {});
+    }
+  };
+
+  const mode = settings.mode || 'live';
+  const showMedia = mode === 'live' && status.current && wallItems.some((x) => x.id === status.current && !x.hidden);
+
+  // Public /tela route: strictly read-only, zero admin/demo controls.
+  return (
+    <main className="wall-live-page" data-theme="royal-duo">
+      <div className="wall-stage wall-live-stage" ref={stageRef}>
+        <div className="wall-canvas">
+          <Ornaments />
+          <div ref={hostRef} className={'wall-buffer ' + (mode === 'live' ? '' : 'wall-buffer-off')} aria-label="Reprodução ao vivo" />
+          {!showMedia && (
+            <div className="wall-idle wall-idle-overlay">
+              <PartyBrand event={manifest?.event ?? {title: 'Nossa celebração', honorees: []}} />
+              <h1>{mode === 'ended' ? 'Obrigado por celebrar com a gente!' : 'Os melhores momentos estão chegando.'}</h1>
+              <p>{mode === 'ended' ? 'Memórias para sempre' : 'Compartilhe os momentos com quem faz parte da festa.'}</p>
+            </div>
+          )}
+          {showMedia && status.featured && (
+            <div className="wall-footer wall-footer-absolute">
+              <span className="wall-star"><Star fill="currentColor" /> Momento especial</span>
+            </div>
+          )}
+          <button type="button" className="wall-fs-btn" aria-label="Tela cheia" onClick={toggleFullscreen}>
+            <Maximize size={18} />
+          </button>
+        </div>
+      </div>
+    </main>
+  );
+}

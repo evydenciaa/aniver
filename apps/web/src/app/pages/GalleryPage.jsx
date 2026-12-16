@@ -1,0 +1,194 @@
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {Lock} from 'lucide-react';
+import GalleryView from '../../features/gallery/GalleryView.jsx';
+import {PartyBrand, Ornaments} from '../../design-system/PartyBrand.jsx';
+import {apiFetch} from '../api/client.js';
+import {applyDelta, applySnapshot, connectRealtime, createStoreState, toVisibleList} from '../store/media-store.js';
+
+export default function GalleryPage() {
+  const [manifest, setManifest] = useState(null);
+  const [store, setStore] = useState(createStoreState);
+  const [filter, setFilter] = useState('all');
+  const [nextCursor, setNextCursor] = useState(null);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [totalCount, setTotalCount] = useState(0);
+  const [live, setLive] = useState(false);
+  const [denied, setDenied] = useState(false);
+
+  const epochRef = useRef(0);
+  const abortRef = useRef(null);
+  const watermarkRef = useRef(0);
+  watermarkRef.current = store.watermark;
+
+  const loadInitial = useCallback(async (type = 'all') => {
+    epochRef.current += 1;
+    const myEpoch = epochRef.current;
+    abortRef.current?.abort();
+    const ac = new AbortController();
+    abortRef.current = ac;
+
+    try {
+      const [m, page, feat] = await Promise.all([
+        apiFetch('/api/public/manifest', {signal: ac.signal}),
+        apiFetch(`/api/public/gallery/media?limit=24&type=${encodeURIComponent(type)}`, {signal: ac.signal}),
+        apiFetch(`/api/public/gallery/featured?limit=8&type=${encodeURIComponent(type)}`, {signal: ac.signal}),
+      ]);
+      if (myEpoch !== epochRef.current) return;
+      setManifest(m);
+      setDenied(false);
+      setNextCursor(page.next_cursor ?? null);
+      setHasMore(Boolean(page.has_more));
+      setTotalCount(Number(page.total) || 0);
+      setStore((prev) => {
+        const merged = [...(feat.items ?? []), ...(page.items ?? [])];
+        return applySnapshot(prev, merged, page.watermark, {replace: true});
+      });
+    } catch (e) {
+      if (e?.name === 'AbortError') return;
+      if (e?.status === 403) {
+        try {
+          const m = await apiFetch('/api/public/manifest');
+          setManifest(m);
+        } catch {}
+        setDenied(true);
+      }
+    }
+  }, []);
+
+  const syncChanges = useCallback(async () => {
+    try {
+      let after = watermarkRef.current;
+      let loops = 0;
+      while (loops < 5) {
+        loops += 1;
+        const res = await apiFetch(`/api/public/changes?after=${after}&limit=100`);
+        if (res.resync_required) {
+          await loadInitial(filter);
+          return;
+        }
+        const changes = res.changes ?? [];
+        if (changes.length > 0) {
+          setStore((prev) => {
+            let next = prev;
+            for (const c of changes) {
+              next = applyDelta(next, c, {fromRealtime: false});
+            }
+            return {...next, watermark: Math.max(next.watermark, Number(res.watermark) || 0), needsGapSync: false};
+          });
+          setTotalCount((n) => {
+            let cur = n;
+            for (const c of changes) {
+              if (c.operation === 'remove') cur = Math.max(0, cur - 1);
+            }
+            return cur;
+          });
+        }
+        after = Number(res.watermark) || after;
+        if (!res.has_more) break;
+      }
+    } catch {}
+  }, [filter, loadInitial]);
+
+  useEffect(() => {
+    void loadInitial(filter);
+  }, [filter, loadInitial]);
+
+  useEffect(() => {
+    if (denied || !manifest?.realtime?.key || !manifest?.realtime?.channel) return;
+    const disconnect = connectRealtime({
+      key: manifest.realtime.key,
+      channel: manifest.realtime.channel,
+      onStateChange: (connected) => {
+        setLive(connected);
+        if (connected) void syncChanges();
+      },
+      onMediaChange: (delta) => {
+        setStore((prev) => {
+          const next = applyDelta(prev, delta, {fromRealtime: true});
+          if (next.needsGapSync) {
+            void syncChanges();
+          }
+          return next;
+        });
+      },
+    });
+    return disconnect;
+  }, [denied, manifest?.realtime?.key, manifest?.realtime?.channel, syncChanges]);
+
+  // Fallback HTTP delta polling (with jitter) + visibility resync
+  useEffect(() => {
+    if (denied) return;
+    let timer = null;
+    const schedule = () => {
+      const base = live ? 12000 : 2500;
+      const jitter = Math.floor(Math.random() * 1200);
+      timer = setTimeout(async () => {
+        await syncChanges();
+        schedule();
+      }, base + jitter);
+    };
+    schedule();
+    const onVis = () => {
+      if (document.visibilityState === 'visible') void syncChanges();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [denied, live, syncChanges]);
+
+  const loadMore = useCallback(async () => {
+    if (!hasMore || !nextCursor || loadingMore) return;
+    const myEpoch = epochRef.current;
+    setLoadingMore(true);
+    try {
+      const page = await apiFetch(
+        `/api/public/gallery/media?limit=24&type=${encodeURIComponent(filter)}&cursor=${encodeURIComponent(nextCursor)}`
+      );
+      if (myEpoch !== epochRef.current) return;
+      setNextCursor(page.next_cursor ?? null);
+      setHasMore(Boolean(page.has_more));
+      setTotalCount(Number(page.total) || 0);
+      setStore((prev) => applySnapshot(prev, page.items ?? [], page.watermark, {replace: false}));
+    } catch {
+      // Retry remains available via sentinel button
+    } finally {
+      if (myEpoch === epochRef.current) setLoadingMore(false);
+    }
+  }, [filter, hasMore, loadingMore, nextCursor]);
+
+  const items = useMemo(() => toVisibleList(store), [store]);
+
+  if (denied) {
+    return (
+      <main className="phone-app gallery native-gallery" data-theme="royal-duo">
+        <div className="party-hero hero">
+          <Ornaments />
+          <PartyBrand event={manifest?.event ?? {title: 'ANIVER', honorees: []}} showDate />
+        </div>
+        <div className="empty">
+          <Lock size={34} />
+          <h3>Galeria privada</h3>
+          <p>O acesso público à galeria ainda não foi liberado pela organização do evento.</p>
+        </div>
+      </main>
+    );
+  }
+
+  return (
+    <GalleryView
+      items={items}
+      event={manifest?.event ?? {title: 'Nossa celebração', honorees: []}}
+      preview={false}
+      localPaging={false}
+      hasMore={hasMore}
+      loadingMore={loadingMore}
+      onLoadMore={loadMore}
+      onFilterChange={(next) => setFilter(next)}
+      live={live}
+      totalCount={Math.max(totalCount, items.length)}
+    />
+  );
+}

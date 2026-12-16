@@ -1,0 +1,20 @@
+{
+  "name": "ANIVER — Galeria ao Vivo",
+  "short_name": "ANIVER",
+  "description": "Galeria mobile ao vivo do evento",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0D0E14",
+  "theme_color": "#111C32",
+  "lang": "pt-BR",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
