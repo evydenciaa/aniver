@@ -45,4 +45,4 @@ ENV VIPS_CONCURRENCY=1 \
 USER www-data
 
 EXPOSE 9000
-CMD ["php-fpm"]
+CMD ["sh", "-c", "php artisan config:cache >/dev/null 2>&1 || true; exec php-fpm"]

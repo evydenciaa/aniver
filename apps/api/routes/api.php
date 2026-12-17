@@ -30,8 +30,8 @@ Route::post('/wall/pair', [WallController::class, 'pair'])->middleware(['web']);
 Route::post('/wall/heartbeat', [WallController::class, 'heartbeat']);
 Route::post('/wall/commands/{commandId}/ack', [WallController::class, 'ackCommand']);
 
-// Public read endpoints (no anonymous Redis sessions created; optional session if operator cookie present)
-Route::middleware([OptionalSession::class, 'throttle:public-api'])->group(function (): void {
+// Public read endpoints (rate-limited at Nginx C layer; no anonymous Redis sessions created)
+Route::middleware([OptionalSession::class])->group(function (): void {
     Route::get('/public/manifest', [ManifestController::class, 'show']);
 
     Route::middleware([RequirePublicGalleryAccess::class])->group(function (): void {
