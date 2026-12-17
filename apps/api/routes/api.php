@@ -44,7 +44,7 @@ Route::middleware([OptionalSession::class, 'throttle:public-api'])->group(functi
 
 // Session-backed CSRF, Auth & Admin endpoints (strict RBAC + CSRF)
 Route::middleware(['web'])->group(function (): void {
-    Route::get('/csrf', static fn () => response()->json(['csrf_token' => csrf_token()]));
+    Route::get('/csrf', [AuthController::class, 'csrf']);
     Route::post('/auth/login', [AuthController::class, 'login'])->middleware('throttle:login');
     Route::post('/auth/logout', [AuthController::class, 'logout']);
     Route::get('/auth/me', [AuthController::class, 'me']);

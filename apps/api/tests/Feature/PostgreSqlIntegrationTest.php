@@ -839,6 +839,7 @@ final class PostgreSqlIntegrationTest extends TestCase
             'last_published_seq' => $totalItems,
             'last_change_seq' => $totalItems,
         ]);
+        app(\App\Modules\Operations\Services\EventCacheService::class)->invalidate((int) $this->event->id, (string) $this->event->slug);
 
         // ADM09: Admin keyset pagination loads > 60 items across 2 pages of 48 with zero overlap
         $p1 = $this->actingAs($this->admin)->getJson('/api/admin/media?limit=48')->assertOk()->json();

@@ -23,7 +23,10 @@ class GalleryController
      */
     public function media(Request $request): Response
     {
-        $event = $this->eventCache->currentMeta();
+        $event = $request->attributes->get('aniver.event_meta');
+        if (!is_array($event)) {
+            $event = $this->eventCache->currentMeta();
+        }
         if ($event === null) {
             return response()->json(['error' => 'event_unavailable'], 503);
         }
@@ -36,7 +39,7 @@ class GalleryController
         $limit = max(1, min(50, (int) $request->query('limit', 24)));
         $cursorSeq = $this->decodeCursor((string) $request->query('cursor', ''));
         $eventId = $event['id'];
-        $wm = $this->eventCache->versions($eventId)['wm'];
+        $wm = (int) ($event['wm'] ?? $this->eventCache->versions($eventId)['wm']);
         $cursorKey = $cursorSeq ?? 'top';
         $etag = "W/\"gm-{$eventId}-{$wm}-{$type}-{$limit}-{$cursorKey}\"";
 
@@ -126,7 +129,10 @@ class GalleryController
      */
     public function featured(Request $request): Response
     {
-        $event = $this->eventCache->currentMeta();
+        $event = $request->attributes->get('aniver.event_meta');
+        if (!is_array($event)) {
+            $event = $this->eventCache->currentMeta();
+        }
         if ($event === null) {
             return response()->json(['error' => 'event_unavailable'], 503);
         }
@@ -139,7 +145,7 @@ class GalleryController
         $limit = max(1, min(24, (int) $request->query('limit', 8)));
         $cursorSeq = $this->decodeCursor((string) $request->query('cursor', ''));
         $eventId = $event['id'];
-        $wm = $this->eventCache->versions($eventId)['wm'];
+        $wm = (int) ($event['wm'] ?? $this->eventCache->versions($eventId)['wm']);
         $cursorKey = $cursorSeq ?? 'top';
         $etag = "W/\"gf-{$eventId}-{$wm}-{$type}-{$limit}-{$cursorKey}\"";
 
@@ -215,7 +221,10 @@ class GalleryController
      */
     public function changes(Request $request): Response
     {
-        $event = $this->eventCache->currentMeta();
+        $event = $request->attributes->get('aniver.event_meta');
+        if (!is_array($event)) {
+            $event = $this->eventCache->currentMeta();
+        }
         if ($event === null) {
             return response()->json(['error' => 'event_unavailable'], 503);
         }
@@ -223,7 +232,7 @@ class GalleryController
         $after = max(0, (int) $request->query('after', 0));
         $limit = max(1, min(200, (int) $request->query('limit', 100)));
         $eventId = $event['id'];
-        $wm = $this->eventCache->versions($eventId)['wm'];
+        $wm = (int) ($event['wm'] ?? $this->eventCache->versions($eventId)['wm']);
         $etag = "W/\"gc-{$eventId}-{$wm}-{$after}-{$limit}\"";
 
         if ($request->headers->get('If-None-Match') === $etag) {

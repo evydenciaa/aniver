@@ -16,6 +16,11 @@ class AuthController
         private readonly AuditLogService $audit,
     ) {}
 
+    public function csrf(): JsonResponse
+    {
+        return response()->json(['csrf_token' => csrf_token()]);
+    }
+
     public function login(Request $request): JsonResponse
     {
         $data = $request->validate([

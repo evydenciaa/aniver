@@ -23,15 +23,23 @@ class WallController
 
     public function publicState(Request $request): Response
     {
-        $event = $this->eventCache->currentMeta();
+        $event = $request->attributes->get('aniver.event_meta');
+        if (!is_array($event)) {
+            $event = $this->eventCache->currentMeta();
+        }
         if ($event === null) {
             return response()->json(['error' => 'event_unavailable'], 503);
         }
 
         $eventId = $event['id'];
-        $ver = $this->eventCache->versions($eventId);
-        $wm = $ver['wm'];
-        $rev = $ver['wall_rev'];
+        if (isset($event['wm'], $event['wall_rev'])) {
+            $wm = (int) $event['wm'];
+            $rev = (int) $event['wall_rev'];
+        } else {
+            $ver = $this->eventCache->versions($eventId);
+            $wm = $ver['wm'];
+            $rev = $ver['wall_rev'];
+        }
         $etag = "W/\"ws-{$eventId}-{$wm}-{$rev}\"";
 
         if ($request->headers->get('If-None-Match') === $etag) {

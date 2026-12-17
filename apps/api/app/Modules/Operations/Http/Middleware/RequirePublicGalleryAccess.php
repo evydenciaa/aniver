@@ -21,6 +21,8 @@ class RequirePublicGalleryAccess
             return response()->json(['error' => 'event_unavailable'], 503);
         }
 
+        $request->attributes->set('aniver.event_meta', $event);
+
         if ($event['access_mode'] === 'public_link') {
             return $next($request);
         }

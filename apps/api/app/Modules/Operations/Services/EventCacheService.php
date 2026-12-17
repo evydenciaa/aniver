@@ -17,7 +17,7 @@ class EventCacheService
     private const VER_TTL = 10;
 
     /**
-     * @return array{id:int,slug:string,name:string,state:string,access_mode:string,branding_revision:int,theme_json:array}|null
+     * @return array{id:int,slug:string,name:string,state:string,access_mode:string,branding_revision:int,theme_json:array,wm:int,wall_rev:int}|null
      */
     public function currentMeta(): ?array
     {
@@ -25,12 +25,42 @@ class EventCacheService
         $key = "aniver:ev_meta:{$slug}";
 
         $cached = Cache::get($key);
-        if (is_array($cached) && isset($cached['id'], $cached['access_mode'])) {
+        if (is_array($cached) && isset($cached['id'], $cached['access_mode'], $cached['wm'], $cached['wall_rev'])) {
             return $cached;
         }
 
-        $row = DB::table('events')->where('slug', $slug)->first()
-            ?? DB::table('events')->orderBy('id')->first();
+        $row = DB::table('events')
+            ->leftJoin('event_counters', 'event_counters.event_id', '=', 'events.id')
+            ->leftJoin('wall_settings', 'wall_settings.event_id', '=', 'events.id')
+            ->where('events.slug', $slug)
+            ->select([
+                'events.id',
+                'events.slug',
+                'events.name',
+                'events.state',
+                'events.access_mode',
+                'events.branding_revision',
+                'events.theme_json',
+                'event_counters.last_change_seq as wm',
+                'wall_settings.revision as wall_rev',
+            ])
+            ->first()
+            ?? DB::table('events')
+                ->leftJoin('event_counters', 'event_counters.event_id', '=', 'events.id')
+                ->leftJoin('wall_settings', 'wall_settings.event_id', '=', 'events.id')
+                ->orderBy('events.id')
+                ->select([
+                    'events.id',
+                    'events.slug',
+                    'events.name',
+                    'events.state',
+                    'events.access_mode',
+                    'events.branding_revision',
+                    'events.theme_json',
+                    'event_counters.last_change_seq as wm',
+                    'wall_settings.revision as wall_rev',
+                ])
+                ->first();
 
         if ($row === null) {
             return null;
@@ -52,6 +82,8 @@ class EventCacheService
             'access_mode' => (string) $row->access_mode,
             'branding_revision' => (int) ($row->branding_revision ?? 0),
             'theme_json' => $theme,
+            'wm' => (int) ($row->wm ?? 0),
+            'wall_rev' => (int) ($row->wall_rev ?? 1),
         ];
 
         Cache::put($key, $meta, self::META_TTL);

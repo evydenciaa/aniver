@@ -33,6 +33,8 @@ COPY deploy/docker/zz-aniver.conf /usr/local/etc/php-fpm.d/zz-aniver.conf
 
 RUN composer dump-autoload --optimize --no-dev --no-interaction \
     && mkdir -p storage/app/aniver-media storage/framework/cache/data storage/framework/sessions storage/framework/views storage/logs bootstrap/cache \
+    && ANIVER_MODE=production ANIVER_ENVIRONMENT=build php artisan route:cache \
+    && ANIVER_MODE=production ANIVER_ENVIRONMENT=build php artisan event:cache \
     && chown -R www-data:www-data storage bootstrap/cache
 
 ENV VIPS_CONCURRENCY=1 \
