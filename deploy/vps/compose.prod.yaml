@@ -14,7 +14,8 @@ services:
   postgres:
     image: ${ANIVER_POSTGRES_IMAGE:?pinned postgres@sha256 digest required}
     restart: unless-stopped
-    env_file: [${ANIVER_ENV_FILE:?0600 private env file required}]
+    env_file:
+      - "${ANIVER_ENV_FILE:?0600 private env file required}"
     volumes:
       - ${ANIVER_RUNTIME_DIR:?runtime dir required}/postgres:/var/lib/postgresql/data
     networks: [internal]
@@ -46,13 +47,17 @@ services:
   api:
     image: ${ANIVER_API_IMAGE:?pinned aniver-api@sha256 digest required}
     restart: unless-stopped
-    env_file: [${ANIVER_ENV_FILE:?0600 private env file required}]
+    env_file:
+      - "${ANIVER_ENV_FILE:?0600 private env file required}"
     volumes:
       - ${ANIVER_RUNTIME_DIR:?runtime dir required}/media:/var/aniver-media
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
-    networks: [internal, egress]
+    networks:
+      internal:
+        aliases: [aniver-api]
+      egress: {}
     mem_limit: 288m
     cpus: 0.25
     logging: *log-opts
@@ -74,7 +79,9 @@ services:
     volumes:
       - ${ANIVER_RUNTIME_DIR:?runtime dir required}/media:/var/aniver-media
     depends_on: [api]
-    networks: [internal]
+    networks:
+      internal:
+        aliases: [aniver-tusd]
     mem_limit: 96m
     cpus: 0.10
     logging: *log-opts
@@ -83,10 +90,13 @@ services:
     image: ${ANIVER_API_IMAGE:?pinned aniver-api@sha256 digest required}
     restart: unless-stopped
     command: ["php", "artisan", "reverb:start", "--host=0.0.0.0", "--port=8081"]
-    env_file: [${ANIVER_ENV_FILE:?0600 private env file required}]
+    env_file:
+      - "${ANIVER_ENV_FILE:?0600 private env file required}"
     depends_on:
       redis: { condition: service_healthy }
-    networks: [internal]
+    networks:
+      internal:
+        aliases: [aniver-reverb]
     mem_limit: 96m
     cpus: 0.10
     logging: *log-opts
@@ -95,7 +105,8 @@ services:
     image: ${ANIVER_API_IMAGE:?pinned aniver-api@sha256 digest required}
     restart: unless-stopped
     command: ["php", "artisan", "queue:work", "redis", "--queue=publish,realtime,inbound,reconcile,reaction", "--tries=5", "--timeout=60", "--sleep=1"]
-    env_file: [${ANIVER_ENV_FILE:?0600 private env file required}]
+    env_file:
+      - "${ANIVER_ENV_FILE:?0600 private env file required}"
     volumes:
       - ${ANIVER_RUNTIME_DIR:?runtime dir required}/media:/var/aniver-media
     depends_on:
@@ -110,7 +121,8 @@ services:
     image: ${ANIVER_API_IMAGE:?pinned aniver-api@sha256 digest required}
     restart: unless-stopped
     command: ["php", "artisan", "queue:work", "redis", "--queue=whatsapp-photo,manual-photo", "--tries=3", "--timeout=90", "--sleep=1"]
-    env_file: [${ANIVER_ENV_FILE:?0600 private env file required}]
+    env_file:
+      - "${ANIVER_ENV_FILE:?0600 private env file required}"
     volumes:
       - ${ANIVER_RUNTIME_DIR:?runtime dir required}/media:/var/aniver-media
     depends_on:
@@ -125,7 +137,8 @@ services:
     image: ${ANIVER_API_IMAGE:?pinned aniver-api@sha256 digest required}
     restart: unless-stopped
     command: ["php", "artisan", "queue:work", "redis", "--queue=video", "--tries=2", "--timeout=360", "--sleep=1"]
-    env_file: [${ANIVER_ENV_FILE:?0600 private env file required}]
+    env_file:
+      - "${ANIVER_ENV_FILE:?0600 private env file required}"
     volumes:
       - ${ANIVER_RUNTIME_DIR:?runtime dir required}/media:/var/aniver-media
     depends_on:
@@ -140,7 +153,8 @@ services:
     image: ${ANIVER_API_IMAGE:?pinned aniver-api@sha256 digest required}
     restart: unless-stopped
     command: ["php", "artisan", "schedule:work"]
-    env_file: [${ANIVER_ENV_FILE:?0600 private env file required}]
+    env_file:
+      - "${ANIVER_ENV_FILE:?0600 private env file required}"
     volumes:
       - ${ANIVER_RUNTIME_DIR:?runtime dir required}/media:/var/aniver-media
     depends_on:

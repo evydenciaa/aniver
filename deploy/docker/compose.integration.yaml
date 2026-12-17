@@ -119,7 +119,9 @@ services:
       - mediadata:/var/aniver-media
     depends_on:
       init-storage: { condition: service_completed_successfully }
-    networks: [internal]
+    networks:
+      internal:
+        aliases: [aniver-api]
     mem_limit: 320m
     cpus: 0.5
 
@@ -141,7 +143,9 @@ services:
     depends_on:
       init-storage: { condition: service_completed_successfully }
       api: { condition: service_started }
-    networks: [internal]
+    networks:
+      internal:
+        aliases: [aniver-tusd]
     mem_limit: 128m
     cpus: 0.25
 
@@ -154,7 +158,9 @@ services:
     depends_on:
       init-storage: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
-    networks: [internal]
+    networks:
+      internal:
+        aliases: [aniver-reverb]
     mem_limit: 128m
     cpus: 0.25
 
