@@ -316,52 +316,7 @@
   letter-spacing: 0.03em;
 }
 
-/* Gallery head polish */
-.native-gallery .gallery-head {
-  padding: 14px 14px 10px;
-  border-bottom: 1px solid rgba(231, 198, 139, 0.1);
-}
-.gallery-head-copy {
-  min-width: 0;
-}
-.gallery-status-line {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 4px;
-}
-.gallery-status-line.is-live {
-  color: #c8f5d6;
-}
-.live-pulse-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: #4ade80;
-  box-shadow: 0 0 0 3px rgba(74, 222, 128, 0.22);
-}
-.count-chip {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  padding: 5px 11px;
-  border-radius: 12px;
-  background: rgba(231, 198, 139, 0.08);
-  border: 1px solid rgba(231, 198, 139, 0.22);
-}
-.count-chip .count {
-  font-size: 20px;
-  line-height: 1.05;
-}
-.count-chip small {
-  font-size: 10px;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  color: #c8c0b5;
-}
-.feed-card {
-  border: 1px solid rgba(231, 198, 139, 0.14);
-}
+/* Gallery head & feed card polish live cleanly in features/gallery/feed/feed.css so preview and production share one source of truth. */
 
 /* Full HD Wall: Structured Welcome / Ended + Offline QR + Sleek Live Ribbon */
 .wall-canvas {

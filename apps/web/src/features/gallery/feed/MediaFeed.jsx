@@ -17,6 +17,6 @@ export function MediaFeed({items,scrollRef,onOpen,onPlay,onStop,playing}){
  const rows=v.getVirtualItems();
  useEffect(()=>{if(playing&&!rows.some(row=>items[row.index]?.id===playing))onStop(playing);},[playing,rows,items,onStop]);
  return <div ref={ref} className="vertical-feed" data-testid="vertical-feed" style={{height:v.getTotalSize()}}>
-  {rows.map(row=><div key={row.key} data-index={row.index} ref={v.measureElement} className="feed-row" style={{transform:'translateY('+(row.start-layout.margin)+'px)'}}><FeedCard media={items[row.index]} priority={row.index===0} onOpen={onOpen} onPlay={onPlay} onStop={onStop} playing={playing===items[row.index].id} scrollRef={scrollRef}/></div>)}
+  {rows.map(row=><div key={row.key} data-index={row.index} ref={v.measureElement} className="feed-row" style={{transform:'translateY('+(row.start-layout.margin)+'px)'}}><FeedCard media={items[row.index]} priority={row.index<2} onOpen={onOpen} onPlay={onPlay} onStop={onStop} playing={playing===items[row.index].id} scrollRef={scrollRef}/></div>)}
  </div>;
 }

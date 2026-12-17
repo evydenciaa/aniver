@@ -19,7 +19,37 @@ export default function GalleryPage() {
   const epochRef = useRef(0);
   const abortRef = useRef(null);
   const watermarkRef = useRef(0);
+  const storeRef = useRef(store);
+  const filterRef = useRef(filter);
   watermarkRef.current = store.watermark;
+  storeRef.current = store;
+  filterRef.current = filter;
+
+  const computeCountDelta = useCallback((prevMap, changes, activeFilter) => {
+    const simulated = new Map(prevMap);
+    let delta = 0;
+    for (const c of changes) {
+      const id = c?.public_id;
+      if (typeof id !== 'string') continue;
+      const existed = simulated.has(id);
+      if (c.operation === 'remove') {
+        if (existed) {
+          const prevItem = simulated.get(id);
+          simulated.delete(id);
+          if (activeFilter === 'all' || prevItem?.type === activeFilter) {
+            delta -= 1;
+          }
+        }
+      } else if (c.operation === 'upsert' && c.media && !c.media.hidden) {
+        const matches = activeFilter === 'all' || c.media.type === activeFilter;
+        if (!existed && matches) {
+          delta += 1;
+        }
+        simulated.set(id, c.media);
+      }
+    }
+    return delta;
+  }, []);
 
   const loadInitial = useCallback(async (type = 'all') => {
     epochRef.current += 1;
@@ -69,6 +99,7 @@ export default function GalleryPage() {
         }
         const changes = res.changes ?? [];
         if (changes.length > 0) {
+          const countDelta = computeCountDelta(storeRef.current.byId, changes, filterRef.current);
           setStore((prev) => {
             let next = prev;
             for (const c of changes) {
@@ -76,13 +107,9 @@ export default function GalleryPage() {
             }
             return {...next, watermark: Math.max(next.watermark, Number(res.watermark) || 0), needsGapSync: false};
           });
-          setTotalCount((n) => {
-            let cur = n;
-            for (const c of changes) {
-              if (c.operation === 'remove') cur = Math.max(0, cur - 1);
-            }
-            return cur;
-          });
+          if (countDelta !== 0) {
+            setTotalCount((n) => Math.max(0, n + countDelta));
+          }
         }
         after = Number(res.watermark) || after;
         if (!res.has_more) break;
@@ -110,6 +137,9 @@ export default function GalleryPage() {
         if (connected) void syncChanges();
       },
       onMediaChange: (delta) => {
+        const seq = Number(delta?.change_sequence) || 0;
+        const isGap = seq > watermarkRef.current + 1;
+        const countDelta = isGap ? 0 : computeCountDelta(storeRef.current.byId, [delta], filterRef.current);
         setStore((prev) => {
           const next = applyDelta(prev, delta, {fromRealtime: true});
           if (next.needsGapSync) {
@@ -117,6 +147,9 @@ export default function GalleryPage() {
           }
           return next;
         });
+        if (countDelta !== 0) {
+          setTotalCount((n) => Math.max(0, n + countDelta));
+        }
       },
     });
     return disconnect;
