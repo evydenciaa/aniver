@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace App\Modules\Processing\Jobs;
 
 use App\Modules\Media\Services\StorageService;
+use App\Modules\Operations\Services\AuditLogService;
 use App\Modules\Processing\Services\ImageProcessor;
 use App\Modules\Processing\Services\VideoProcessor;
 use App\Modules\Publication\Services\PublisherService;
@@ -33,6 +34,7 @@ class ProcessMediaJob implements ShouldQueue
         ImageProcessor $images,
         VideoProcessor $videos,
         PublisherService $publisher,
+        AuditLogService $audit,
     ): void {
         // 1. Acquire lease & fencing token with short transaction (NO external I/O under lock!)
         $claimed = DB::transaction(function (): ?array {
@@ -213,6 +215,17 @@ class ProcessMediaJob implements ShouldQueue
                 return $nextSafety === 'approved';
             });
 
+            $audit->record('processing', 'succeeded', 'info', [
+                'media_type' => $sniff['kind'],
+                'mime' => $sniff['mime'],
+                'width' => $res['width'],
+                'height' => $res['height'],
+                'duration_ms_media' => $res['duration_ms'],
+                'variant_count' => count($res['variants']),
+                'source_kind' => $source?->kind ?? 'unknown',
+                'generation' => $this->generation,
+            ], (int) $media->event_id, (string) $media->public_id, $source?->whatsapp_inbox_id ? (int) $source->whatsapp_inbox_id : null, durationMs: $durationMs);
+
             // 4. Publish immediately on dedicated publish flow (do not wait for whole batch!)
             if ($shouldPublish) {
                 $publisher->publishIfEligible($this->mediaId);
@@ -224,6 +237,13 @@ class ProcessMediaJob implements ShouldQueue
 
             $code = str_contains($e->getMessage(), 'unknown_color_profile') ? 'unknown_color_profile' : 'processing_failed';
             $quarantine = $code === 'unknown_color_profile';
+
+            $audit->record('processing', 'failed', 'error', [
+                'error_code' => $code,
+                'quarantined' => $quarantine,
+                'source_kind' => $source?->kind ?? 'unknown',
+                'detail' => mb_substr($e->getMessage(), 0, 240),
+            ], (int) $media->event_id, (string) $media->public_id, $source?->whatsapp_inbox_id ? (int) $source->whatsapp_inbox_id : null, durationMs: (int) round((microtime(true) - $startedAt) * 1000));
 
             DB::transaction(function () use ($fencing, $source, $code, $quarantine, $e): void {
                 $run = DB::table('processing_runs')

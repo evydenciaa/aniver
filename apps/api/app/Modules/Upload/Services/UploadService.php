@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace App\Modules\Upload\Services;
 
 use App\Modules\Media\Services\StorageService;
+use App\Modules\Operations\Services\AuditLogService;
 use App\Modules\Processing\Jobs\ProcessMediaJob;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -13,6 +14,7 @@ class UploadService
 {
     public function __construct(
         private readonly StorageService $storage,
+        private readonly AuditLogService $audit,
     ) {}
 
     public function signToken(int $eventId, int $actorId, string $batchPublicId, string $filePublicId): string
@@ -191,6 +193,12 @@ class UploadService
         });
 
         if ($committed['created']) {
+            $this->audit->record('upload', 'finalized', 'info', [
+                'media_type' => $committed['kind'],
+                'mime' => $sniff['mime'],
+                'bytes' => $stored['bytes'],
+            ], (int) $file->event_id, $committed['media_public_id'], actorId: (int) $file->actor_id);
+
             $queue = $committed['kind'] === 'video' ? 'video' : 'manual-photo';
             ProcessMediaJob::dispatch($committed['media_db_id'], 1)->onQueue($queue);
         }
@@ -217,6 +225,11 @@ class UploadService
                 ]);
             if ($updated === 1) {
                 $this->storage->releaseQuota($eventId, $reservedBytes);
+                $this->audit->record('upload', 'failed', 'warning', [
+                    'error_code' => $code,
+                    'detail' => mb_substr($message, 0, 200),
+                    'declared_bytes' => $reservedBytes,
+                ], $eventId);
             }
         });
     }

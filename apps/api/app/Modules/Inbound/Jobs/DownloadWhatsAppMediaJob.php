@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace App\Modules\Inbound\Jobs;
 
 use App\Modules\Media\Services\StorageService;
+use App\Modules\Operations\Services\AuditLogService;
 use App\Modules\Processing\Jobs\ProcessMediaJob;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -29,8 +30,9 @@ class DownloadWhatsAppMediaJob implements ShouldQueue
         public readonly int $mediaId,
     ) {}
 
-    public function handle(StorageService $storage): void
+    public function handle(StorageService $storage, AuditLogService $audit): void
     {
+        $startedAt = microtime(true);
         $inbox = DB::table('inbox_messages')->where('id', $this->inboxId)->first();
         $media = DB::table('media')->where('id', $this->mediaId)->first();
 
@@ -58,14 +60,21 @@ class DownloadWhatsAppMediaJob implements ShouldQueue
 
         try {
             $downloaded = false;
+            $usedTransport = 'none';
             $ref = $descriptor['ref'] ?? [];
 
             if (($ref['kind'] ?? '') === 'storage_url' && is_string($ref['value'] ?? null)) {
                 $downloaded = $this->downloadAllowlistedUrl($ref['value'], $tmpAbs);
+                if ($downloaded) {
+                    $usedTransport = 'storage_url';
+                }
             }
 
             if (!$downloaded && is_array($descriptor['fallback'] ?? null)) {
                 $downloaded = $this->downloadViaProviderFallback($descriptor['fallback'], $tmpAbs);
+                if ($downloaded) {
+                    $usedTransport = 'provider_download';
+                }
             }
 
             if (!$downloaded || !is_file($tmpAbs) || filesize($tmpAbs) <= 0) {
@@ -109,6 +118,13 @@ class DownloadWhatsAppMediaJob implements ShouldQueue
                 ], ['media_id', 'stage', 'generation'], ['state', 'finished_at', 'updated_at']);
             });
 
+            $audit->record('download', 'succeeded', 'info', [
+                'transport' => $usedTransport,
+                'media_type' => $sniff['kind'],
+                'mime' => $sniff['mime'],
+                'bytes' => $stored['bytes'],
+            ], (int) $media->event_id, (string) $media->public_id, $this->inboxId, durationMs: (int) round((microtime(true) - $startedAt) * 1000));
+
             $queue = $sniff['kind'] === 'video' ? 'video' : 'whatsapp-photo';
             ProcessMediaJob::dispatch($this->mediaId, 1)->onQueue($queue);
         } catch (Throwable $e) {
@@ -118,6 +134,9 @@ class DownloadWhatsAppMediaJob implements ShouldQueue
                 'error_code' => 'download_failed',
                 'updated_at' => now(),
             ]);
+            $audit->record('download', 'failed', 'error', [
+                'error' => mb_substr($e->getMessage(), 0, 240),
+            ], (int) $media->event_id, (string) $media->public_id, $this->inboxId, durationMs: (int) round((microtime(true) - $startedAt) * 1000));
             throw $e;
         }
     }

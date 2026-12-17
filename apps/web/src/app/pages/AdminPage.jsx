@@ -202,6 +202,11 @@ export default function AdminPage() {
   const [waSettings, setWaSettings] = useState(null);
   const [waStatus, setWaStatus] = useState(null);
   const [waKindFilter, setWaKindFilter] = useState('all');
+  const [auditLogs, setAuditLogs] = useState([]);
+  const [auditSummary, setAuditSummary] = useState(null);
+  const [auditLevel, setAuditLevel] = useState('all');
+  const [auditCategory, setAuditCategory] = useState('all');
+  const [auditQuery, setAuditQuery] = useState('');
   const [replyDrafts, setReplyDrafts] = useState({});
   const [autoReplyDraft, setAutoReplyDraft] = useState('');
   const [notice, setNotice] = useState('');
@@ -253,6 +258,19 @@ export default function AdminPage() {
     } catch {}
   }, [user, waKindFilter]);
 
+  const loadAuditLogs = useCallback(async () => {
+    if (!user) return;
+    try {
+      const qs = new URLSearchParams({limit: '60'});
+      if (auditLevel !== 'all') qs.set('level', auditLevel);
+      if (auditCategory !== 'all') qs.set('category', auditCategory);
+      if (auditQuery.trim()) qs.set('q', auditQuery.trim());
+      const res = await apiFetch(`/api/admin/audit-logs?${qs.toString()}`);
+      setAuditLogs(res.logs ?? []);
+      setAuditSummary(res.summary ?? null);
+    } catch {}
+  }, [user, auditLevel, auditCategory, auditQuery]);
+
   useEffect(() => {
     if (!user) return;
     void loadAdminData();
@@ -263,10 +281,14 @@ export default function AdminPage() {
   useEffect(() => {
     if (user && section === 'ops') {
       void loadWhatsApp(false);
-      const id = setInterval(() => void loadWhatsApp(false), 6000);
+      void loadAuditLogs();
+      const id = setInterval(() => {
+        void loadWhatsApp(false);
+        void loadAuditLogs();
+      }, 6000);
       return () => clearInterval(id);
     }
-  }, [user, section, loadWhatsApp]);
+  }, [user, section, loadWhatsApp, loadAuditLogs]);
 
   const handleMediaAction = async (media, action) => {
     try {
@@ -633,6 +655,9 @@ export default function AdminPage() {
                 <span className="state-pill" data-s={diag?.evogo?.live_outbound ? 'published' : 'processing'}>
                   {diag?.evogo?.live_outbound ? 'Envio real ATIVO' : 'Modo DRY-RUN seguro'}
                 </span>
+                <span className="state-pill" data-s={diag?.evogo?.allow_from_me ? 'published' : 'processing'}>
+                  {diag?.evogo?.allow_from_me ? 'Celular conectado: fotos/vídeos ON' : 'Celular conectado: OFF'}
+                </span>
                 {Object.entries(diag?.reaction_intents ?? {}).map(([st, count]) => (
                   <span key={st} className="state-pill">intents {st}: {count}</span>
                 ))}
@@ -738,6 +763,9 @@ export default function AdminPage() {
                       <div style={{flex: 1, minWidth: 0}}>
                         <div className="admin-row-wrap">
                           <span className="state-pill">{m.kind}</span>
+                          {m.from_me && (
+                            <span className="state-pill" data-s="published">próprio celular</span>
+                          )}
                           {m.last_intent && (
                             <span
                               className="state-pill"
@@ -818,6 +846,146 @@ export default function AdminPage() {
                     ))}
                   </div>
                 </>
+              )}
+            </div>
+
+            <div className="admin-panel-card" data-testid="ops-audit-card">
+              <div className="admin-row-wrap" style={{justifyContent: 'space-between'}}>
+                <h2><Activity size={16} /> Logs de Auditoria &amp; Telemetria (24h)</h2>
+                <button type="button" className="mini-btn" onClick={() => void loadAuditLogs()}>
+                  <RefreshCw size={13} /> Atualizar
+                </button>
+              </div>
+
+              {auditSummary && (
+                <>
+                  <div className="admin-row-wrap">
+                    <span className="state-pill" data-s="published">info: {auditSummary.by_level?.info ?? 0}</span>
+                    <span className="state-pill" data-s={(auditSummary.by_level?.warning ?? 0) > 0 ? 'processing' : undefined}>
+                      alertas: {auditSummary.by_level?.warning ?? 0}
+                    </span>
+                    <span className="state-pill" data-s={(auditSummary.by_level?.error ?? 0) > 0 ? 'failed' : undefined}>
+                      erros: {auditSummary.by_level?.error ?? 0}
+                    </span>
+                  </div>
+
+                  <div className="audit-metrics-grid">
+                    {[
+                      ['Foto (libvips)', auditSummary.latency_ms?.photo_processing],
+                      ['Vídeo (FFmpeg)', auditSummary.latency_ms?.video_processing],
+                      ['Publicação E2E', auditSummary.latency_ms?.publication_e2e],
+                      ['WA Reação', auditSummary.latency_ms?.whatsapp_outbound],
+                    ].map(([label, st]) => (
+                      <div key={label} className="audit-metric-box">
+                        <span className="small muted">{label}</span>
+                        <strong>
+                          {st && st.samples > 0 ? `${st.avg_ms} ms` : '—'}
+                        </strong>
+                        <small className="muted">
+                          {st && st.samples > 0 ? `p95 ${st.p95_ms} ms · n=${st.samples}` : 'sem amostras 24h'}
+                        </small>
+                      </div>
+                    ))}
+                  </div>
+
+                  {Object.keys(auditSummary.ignored_by_reason ?? {}).length > 0 && (
+                    <div className="admin-row-wrap">
+                      <span className="small muted">Webhooks ignorados:</span>
+                      {Object.entries(auditSummary.ignored_by_reason).map(([reason, count]) => (
+                        <span key={reason} className="state-pill">
+                          {reason}: {count}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+
+              <div className="admin-row-wrap">
+                {[['all', 'Todos'], ['error', 'Erros'], ['warning', 'Alertas'], ['info', 'Info']].map(([lvl, lbl]) => (
+                  <button
+                    key={lvl}
+                    type="button"
+                    className={'mini-btn ' + (auditLevel === lvl ? 'gold' : '')}
+                    onClick={() => setAuditLevel(lvl)}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+
+              <div className="admin-row-wrap">
+                {[
+                  ['all', 'Tudo'],
+                  ['webhook', 'Webhook'],
+                  ['download', 'Download'],
+                  ['processing', 'Processamento'],
+                  ['publication', 'Publicação'],
+                  ['whatsapp_outbound', 'WA Saída'],
+                  ['upload', 'Upload'],
+                  ['auth', 'Auth'],
+                ].map(([cat, lbl]) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    className={'mini-btn ' + (auditCategory === cat ? 'gold' : '')}
+                    onClick={() => setAuditCategory(cat)}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+
+              <div className="wa-reply-row">
+                <input
+                  type="text"
+                  className="wa-input"
+                  placeholder="Filtrar por action, media_id ou correlation_id…"
+                  value={auditQuery}
+                  onChange={(e) => setAuditQuery(e.target.value)}
+                />
+                {auditQuery && (
+                  <button type="button" className="mini-btn" onClick={() => setAuditQuery('')}>
+                    Limpar
+                  </button>
+                )}
+              </div>
+
+              {auditLogs.length === 0 ? (
+                <p className="small muted">Nenhum evento de auditoria para este filtro.</p>
+              ) : (
+                <div className="audit-log-list" data-testid="audit-log-list">
+                  {auditLogs.map((log) => {
+                    const ctxEntries = Object.entries(log.context ?? {})
+                      .filter(([, v]) => v !== null && v !== '' && !(Array.isArray(v) && v.length === 0))
+                      .slice(0, 8)
+                      .map(([k, v]) => `${k}=${Array.isArray(v) ? v.join(',') : typeof v === 'object' ? JSON.stringify(v) : String(v)}`);
+                    return (
+                      <div key={log.id} className="audit-log-row" data-level={log.level}>
+                        <div className="admin-row-wrap" style={{justifyContent: 'space-between'}}>
+                          <div className="admin-row-wrap">
+                            <span
+                              className="state-pill"
+                              data-s={log.level === 'error' ? 'failed' : log.level === 'warning' ? 'processing' : 'published'}
+                            >
+                              {log.level}
+                            </span>
+                            <strong className="audit-action">{log.category}.{log.action}</strong>
+                            {log.duration_ms !== null && (
+                              <span className="state-pill">{log.duration_ms} ms</span>
+                            )}
+                          </div>
+                          <small className="muted">{String(log.created_at || '').slice(11, 19)}</small>
+                        </div>
+                        <div className="audit-meta small muted">
+                          {log.media_public_id && <span>media={log.media_public_id.slice(0, 10)} </span>}
+                          {log.inbox_id !== null && <span>inbox=#{log.inbox_id} </span>}
+                          {ctxEntries.join(' · ')}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               )}
             </div>
           </>

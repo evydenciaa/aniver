@@ -4,6 +4,7 @@ use App\Modules\Editorial\Http\Controllers\EditorialController;
 use App\Modules\Gallery\Http\Controllers\GalleryController;
 use App\Modules\Inbound\Http\Controllers\EvolutionWebhookController;
 use App\Modules\Inbound\Http\Controllers\WhatsAppAdminController;
+use App\Modules\Operations\Http\Controllers\AuditLogController;
 use App\Modules\Operations\Http\Controllers\AuthController;
 use App\Modules\Operations\Http\Controllers\DiagnosticsController;
 use App\Modules\Operations\Http\Controllers\HealthController;
@@ -51,6 +52,7 @@ Route::middleware(['web'])->group(function (): void {
     // Admin & Operator authenticated endpoints (strict RBAC + CSRF)
     Route::prefix('admin')->middleware(['role:admin,operator'])->group(function (): void {
         Route::get('/diagnostics', [DiagnosticsController::class, 'show']);
+        Route::get('/audit-logs', [AuditLogController::class, 'index']);
 
         // Bulk upload orchestration
         Route::get('/uploads/batches', [UploadController::class, 'listRecentBatches']);

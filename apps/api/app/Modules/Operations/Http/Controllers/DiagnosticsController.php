@@ -119,6 +119,7 @@ class DiagnosticsController
                 'dry_run' => (bool) config('aniver.evogo.dry_run'),
                 'configured' => $this->evogo->isConfigured(),
                 'live_outbound' => $this->evogo->isLiveOutboundAllowed(),
+                'allow_from_me' => (bool) config('aniver.evogo.allow_from_me', false),
                 'reaction_enabled' => $waSettings['reaction_enabled'],
                 'reaction_emoji' => $waSettings['reaction_emoji'],
                 'processing_reaction_enabled' => $waSettings['processing_reaction_enabled'],

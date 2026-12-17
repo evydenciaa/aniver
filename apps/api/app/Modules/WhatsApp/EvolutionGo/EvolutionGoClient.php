@@ -138,6 +138,7 @@ class EvolutionGoClient
             ];
         }
 
+        $startedAt = microtime(true);
         try {
             $resp = Http::timeout((int) config('aniver.evogo.outbound_timeout', 15))
                 ->withoutRedirecting()
@@ -151,6 +152,7 @@ class EvolutionGoClient
                 'http_status' => 0,
                 'provider_message_id' => null,
                 'retry_after' => null,
+                'duration_ms' => (int) round((microtime(true) - $startedAt) * 1000),
                 'error' => 'network_timeout_ambiguous',
             ];
         } catch (Throwable) {
@@ -159,10 +161,12 @@ class EvolutionGoClient
                 'http_status' => 0,
                 'provider_message_id' => null,
                 'retry_after' => null,
+                'duration_ms' => (int) round((microtime(true) - $startedAt) * 1000),
                 'error' => 'transport_exception_ambiguous',
             ];
         }
 
+        $durationMs = (int) round((microtime(true) - $startedAt) * 1000);
         $status = $resp->status();
         if ($status >= 200 && $status < 300) {
             $json = $resp->json();
@@ -177,9 +181,16 @@ class EvolutionGoClient
                 'http_status' => $status,
                 'provider_message_id' => is_string($msgId) && $msgId !== '' ? mb_substr($msgId, 0, 180) : null,
                 'retry_after' => null,
+                'duration_ms' => $durationMs,
                 'error' => null,
             ];
         }
+
+        $errJson = $resp->json();
+        $errHint = is_array($errJson)
+            ? (string) (data_get($errJson, 'error') ?? data_get($errJson, 'message') ?? '')
+            : '';
+        $errHint = $errHint !== '' ? ':'.mb_substr(preg_replace('/\s+/', ' ', trim($errHint)) ?? '', 0, 140) : '';
 
         if ($status === 429) {
             $retryAfter = max(2, min(60, (int) $resp->header('Retry-After', '5')));
@@ -189,6 +200,7 @@ class EvolutionGoClient
                 'http_status' => 429,
                 'provider_message_id' => null,
                 'retry_after' => $retryAfter,
+                'duration_ms' => $durationMs,
                 'error' => 'rate_limited_429',
             ];
         }
@@ -200,7 +212,8 @@ class EvolutionGoClient
                 'http_status' => $status,
                 'provider_message_id' => null,
                 'retry_after' => null,
-                'error' => 'provider_http_'.$status,
+                'duration_ms' => $durationMs,
+                'error' => 'provider_http_'.$status.$errHint,
             ];
         }
 
@@ -209,7 +222,8 @@ class EvolutionGoClient
             'http_status' => $status,
             'provider_message_id' => null,
             'retry_after' => null,
-            'error' => 'provider_http_'.$status,
+            'duration_ms' => $durationMs,
+            'error' => 'provider_http_'.$status.$errHint,
         ];
     }
 }

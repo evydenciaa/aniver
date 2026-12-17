@@ -5,6 +5,7 @@ namespace App\Modules\Publication\Services;
 
 use App\Modules\Inbound\Jobs\SendWhatsAppOutboundJob;
 use App\Modules\Media\Services\StorageService;
+use App\Modules\Operations\Services\AuditLogService;
 use App\Modules\Processing\Jobs\ProcessMediaJob;
 use App\Modules\Publication\Jobs\DispatchOutboxJob;
 use Illuminate\Support\Facades\Cache;
@@ -13,13 +14,14 @@ use Throwable;
 
 /**
  * Reconciles expired worker leases, committed-but-unpublished eligible media (E07),
- * stuck outbox dispatches, and expired uncompleted uploads.
+ * stuck outbox dispatches, expired uncompleted uploads, and audit log retention.
  */
 class ReconcilerService
 {
     public function __construct(
         private readonly PublisherService $publisher,
         private readonly StorageService $storage,
+        private readonly AuditLogService $audit,
     ) {}
 
     public function runOnce(): array
@@ -141,13 +143,38 @@ class ReconcilerService
             $dispatchedReactions++;
         }
 
-        return [
+        // 6. Keep system_audit_logs bounded (14 days max, cap at 10,000 rows)
+        $prunedAudit = 0;
+        try {
+            $prunedAudit += DB::table('system_audit_logs')
+                ->where('created_at', '<', now()->subDays(14))
+                ->delete();
+            $cutoffId = DB::table('system_audit_logs')
+                ->orderByDesc('id')
+                ->offset(10000)
+                ->limit(1)
+                ->value('id');
+            if ($cutoffId !== null) {
+                $prunedAudit += DB::table('system_audit_logs')->where('id', '<=', (int) $cutoffId)->delete();
+            }
+        } catch (Throwable) {
+            // Safe if migration hasn't run yet
+        }
+
+        $stats = [
             'recovered_runs' => $recoveredRuns,
             'published_stragglers' => $publishedStragglers,
             'dispatched_outbox' => $dispatchedOutbox,
             'expired_uploads' => $expiredUploads,
             'dispatched_reactions' => $dispatchedReactions,
             'ambiguous_reactions' => $ambiguousReactions,
+            'pruned_audit_logs' => $prunedAudit,
         ];
+
+        if (($recoveredRuns + $publishedStragglers + $dispatchedOutbox + $expiredUploads + $dispatchedReactions + $ambiguousReactions) > 0) {
+            $this->audit->record('reconciler', 'recovered', $ambiguousReactions > 0 ? 'warning' : 'info', $stats);
+        }
+
+        return $stats;
     }
 }

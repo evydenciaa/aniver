@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace App\Modules\Inbound\Jobs;
 
+use App\Modules\Operations\Services\AuditLogService;
 use App\Modules\WhatsApp\EvolutionGo\EvolutionGoClient;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -16,7 +17,7 @@ use Throwable;
 /**
  * Sends a single durable WhatsApp reaction or quoted reply intent via Evolution Go 0.7.3.
  * Enforces eligibility re-validation, dry-run guard, per-second rate limiting,
- * and ambiguous-failure classification (never blindly retries 5xx/timeouts).
+ * ambiguous-failure classification, and forensic audit telemetry.
  */
 class SendWhatsAppOutboundJob implements ShouldQueue
 {
@@ -29,7 +30,7 @@ class SendWhatsAppOutboundJob implements ShouldQueue
         public readonly int $intentId,
     ) {}
 
-    public function handle(EvolutionGoClient $client): void
+    public function handle(EvolutionGoClient $client, AuditLogService $audit): void
     {
         $claimed = DB::transaction(function () use ($client): ?array {
             $intent = DB::table('reaction_intents')
@@ -47,7 +48,7 @@ class SendWhatsAppOutboundJob implements ShouldQueue
                     ->join('media', 'media.source_id', '=', 'media_sources.id')
                     ->join('media_editorial', 'media_editorial.media_id', '=', 'media.id')
                     ->where('media_sources.whatsapp_inbox_id', (int) $intent->inbox_id)
-                    ->select(['media.safety_status', 'media_editorial.hidden'])
+                    ->select(['media.public_id', 'media.safety_status', 'media_editorial.hidden'])
                     ->first();
 
                 if ($mediaRow !== null && ((bool) $mediaRow->hidden || ($intent->purpose !== 'processing_reaction' && $mediaRow->safety_status !== 'approved'))) {
@@ -58,10 +59,10 @@ class SendWhatsAppOutboundJob implements ShouldQueue
                         'updated_at' => now(),
                     ]);
 
-                    return null;
+                    return ['cancelled' => 'media_ineligible_or_hidden', 'intent' => $intent];
                 }
 
-                // Coalesce processing ⏳ so it NEVER arrives after published ❤️
+                // Coalesce processing 🕒 so it NEVER arrives after published 📸
                 if ($intent->purpose === 'processing_reaction') {
                     $alreadyPublished = DB::table('reaction_intents')
                         ->where('inbox_id', (int) $intent->inbox_id)
@@ -75,7 +76,7 @@ class SendWhatsAppOutboundJob implements ShouldQueue
                             'updated_at' => now(),
                         ]);
 
-                        return null;
+                        return ['cancelled' => 'coalesced_by_published_reaction', 'intent' => $intent];
                     }
                 }
             }
@@ -87,7 +88,7 @@ class SendWhatsAppOutboundJob implements ShouldQueue
                     'updated_at' => now(),
                 ]);
 
-                return null;
+                return ['dry_run' => true, 'intent' => $intent];
             }
 
             $attempts = (int) $intent->attempts + 1;
@@ -100,12 +101,32 @@ class SendWhatsAppOutboundJob implements ShouldQueue
 
             return [
                 'id' => (int) $intent->id,
+                'event_id' => $intent->event_id ? (int) $intent->event_id : null,
+                'inbox_id' => (int) $intent->inbox_id,
+                'purpose' => (string) $intent->purpose,
+                'kind' => (string) ($intent->kind ?? 'reaction'),
+                'emoji' => $intent->emoji,
                 'attempts' => $attempts,
                 'envelope' => json_decode((string) $intent->payload_json, true),
             ];
         });
 
         if ($claimed === null) {
+            return;
+        }
+
+        if (!empty($claimed['cancelled'])) {
+            $i = $claimed['intent'];
+            $audit->record('whatsapp_outbound', 'cancelled', 'info', [
+                'purpose' => $i->purpose,
+                'emoji' => $i->emoji,
+                'reason' => $claimed['cancelled'],
+            ], $i->event_id ? (int) $i->event_id : null, inboxId: (int) $i->inbox_id);
+
+            return;
+        }
+
+        if (!empty($claimed['dry_run'])) {
             return;
         }
 
@@ -117,13 +138,17 @@ class SendWhatsAppOutboundJob implements ShouldQueue
                 'last_error' => 'malformed_envelope',
                 'updated_at' => now(),
             ]);
+            $audit->record('whatsapp_outbound', 'failed', 'error', [
+                'purpose' => $claimed['purpose'],
+                'error' => 'malformed_envelope',
+            ], $claimed['event_id'], inboxId: $claimed['inbox_id']);
 
             return;
         }
 
-        // Respect conservative outbound rate limit (default 1/s) outside DB lock
+        // Respect conservative outbound rate limit outside DB lock
         $rateKey = 'aniver:evogo:outbound';
-        $maxPerSec = max(1, (int) config('aniver.evogo.outbound_rate_per_second', 1));
+        $maxPerSec = max(1, (int) config('aniver.evogo.outbound_rate_per_second', 2));
         if (RateLimiter::tooManyAttempts($rateKey, $maxPerSec)) {
             $delay = max(1, RateLimiter::availableIn($rateKey));
             DB::table('reaction_intents')->where('id', $claimed['id'])->update([
@@ -149,9 +174,23 @@ class SendWhatsAppOutboundJob implements ShouldQueue
                 'last_error' => 'invalid_envelope_rejected',
                 'updated_at' => now(),
             ]);
+            $audit->record('whatsapp_outbound', 'failed', 'error', [
+                'purpose' => $claimed['purpose'],
+                'error' => 'invalid_envelope_rejected',
+            ], $claimed['event_id'], inboxId: $claimed['inbox_id']);
 
             return;
         }
+
+        $baseCtx = [
+            'purpose' => $claimed['purpose'],
+            'kind' => $claimed['kind'],
+            'emoji' => $claimed['emoji'],
+            'path' => $envelope['path'],
+            'from_me' => $envelope['body']['fromMe'] ?? null,
+            'http_status' => $result['http_status'] ?? 0,
+            'attempts' => $claimed['attempts'],
+        ];
 
         if ($result['outcome'] === 'sent') {
             DB::table('reaction_intents')->where('id', $claimed['id'])->update([
@@ -162,6 +201,9 @@ class SendWhatsAppOutboundJob implements ShouldQueue
                 'last_error' => null,
                 'updated_at' => now(),
             ]);
+            $audit->record('whatsapp_outbound', 'sent', 'info', array_merge($baseCtx, [
+                'provider_message_id' => $result['provider_message_id'],
+            ]), $claimed['event_id'], inboxId: $claimed['inbox_id'], durationMs: $result['duration_ms'] ?? null);
 
             return;
         }
@@ -174,6 +216,10 @@ class SendWhatsAppOutboundJob implements ShouldQueue
                 'last_error' => $result['error'],
                 'updated_at' => now(),
             ]);
+            $audit->record('whatsapp_outbound', 'rate_limited', 'warning', array_merge($baseCtx, [
+                'retry_after' => $wait,
+                'error' => $result['error'],
+            ]), $claimed['event_id'], inboxId: $claimed['inbox_id'], durationMs: $result['duration_ms'] ?? null);
             if ($this->job !== null && $this->job->getConnectionName() !== 'sync') {
                 $this->release($wait);
             }
@@ -188,5 +234,8 @@ class SendWhatsAppOutboundJob implements ShouldQueue
             'last_error' => $result['error'],
             'updated_at' => now(),
         ]);
+        $audit->record('whatsapp_outbound', $finalState, $finalState === 'unknown' ? 'warning' : 'error', array_merge($baseCtx, [
+            'error' => $result['error'],
+        ]), $claimed['event_id'], inboxId: $claimed['inbox_id'], durationMs: $result['duration_ms'] ?? null);
     }
 }

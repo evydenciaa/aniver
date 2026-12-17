@@ -423,6 +423,130 @@ final class PostgreSqlIntegrationTest extends TestCase
             ->assertJson(['ok' => true]);
     }
 
+    public function testConnectedPhoneFromMeMediaAntiLoopAndAuditLogs(): void
+    {
+        $this->event->update(['access_mode' => 'public_link']);
+        config([
+            'aniver.evogo.base_url' => 'https://evogo.test',
+            'aniver.evogo.enabled' => true,
+            'aniver.evogo.dry_run' => false,
+            'aniver.evogo.allow_from_me' => true,
+            'aniver.evogo.processing_reaction_enabled' => true,
+            'aniver.evogo.processing_reaction_emoji' => '🕒',
+            'aniver.evogo.reaction_enabled' => true,
+            'aniver.evogo.reaction_emoji' => '📸',
+            'aniver.evogo.outbound_rate_per_second' => 10,
+        ]);
+
+        $sentBodies = [];
+        Http::fake([
+            'https://evogo.test/message/react' => function ($request) use (&$sentBodies) {
+                $sentBodies[] = $request->data();
+                $id = count($sentBodies) === 1 ? 'SELF-REACT-PROC-01' : 'SELF-REACT-PUB-01';
+
+                return Http::response(['data' => ['Info' => ['ID' => $id]]], 200);
+            },
+        ]);
+
+        $jpegBytes = $this->createSyntheticJpegBytes(180, 120);
+        $b64 = base64_encode($jpegBytes);
+
+        // 1. Photo sent directly from the connected phone (IsFromMe=true, data.base64)
+        $resp = $this->postJson('/api/webhooks/evolution-go', [
+            'event' => 'Message',
+            'instanceId' => 'inst-e2e',
+            'instanceToken' => 'tok-e2e',
+            'data' => [
+                'base64' => $b64,
+                'Info' => [
+                    'ID' => 'WAMID-SELF-PHOTO-01',
+                    'Chat' => '120363000000000001@g.us',
+                    'Sender' => '5500000000001@s.whatsapp.net',
+                    'IsGroup' => true,
+                    'IsFromMe' => true,
+                ],
+                'Message' => [
+                    'imageMessage' => ['mimetype' => 'image/jpeg'],
+                ],
+            ],
+        ], ['X-Webhook-Secret' => 'wh-secret-e2e']);
+        $resp->assertOk()->assertHeader('X-Request-Id');
+
+        $inbox = DB::table('inbox_messages')->where('message_id', 'WAMID-SELF-PHOTO-01')->first();
+        self::assertNotNull($inbox);
+        self::assertTrue((bool) $inbox->from_me);
+        self::assertSame(1, DB::table('media')->count());
+        self::assertCount(2, $sentBodies);
+        self::assertSame('🕒', $sentBodies[0]['reaction'] ?? null);
+        self::assertTrue($sentBodies[0]['fromMe'] ?? false);
+        self::assertSame('📸', $sentBodies[1]['reaction'] ?? null);
+        self::assertTrue($sentBodies[1]['fromMe'] ?? false);
+
+        // 2. Text sent from connected phone (IsFromMe=true) is strictly ignored (anti-loop layer 1)
+        $this->postJson('/api/webhooks/evolution-go', [
+            'event' => 'Message',
+            'instanceId' => 'inst-e2e',
+            'instanceToken' => 'tok-e2e',
+            'data' => [
+                'Info' => [
+                    'ID' => 'WAMID-SELF-TEXT-01',
+                    'Chat' => '120363000000000001@g.us',
+                    'Sender' => '5500000000001@s.whatsapp.net',
+                    'IsGroup' => true,
+                    'IsFromMe' => true,
+                ],
+                'Message' => ['conversation' => 'Mensagem propria nao pode gerar loop'],
+            ],
+        ], ['X-Webhook-Secret' => 'wh-secret-e2e'])
+            ->assertOk()
+            ->assertJson(['ok' => true, 'decision' => 'ignored']);
+
+        // 3. Echo matching our own outbound provider_message_id is rejected (anti-loop layer 2)
+        $this->postJson('/api/webhooks/evolution-go', [
+            'event' => 'Message',
+            'instanceId' => 'inst-e2e',
+            'instanceToken' => 'tok-e2e',
+            'data' => [
+                'Info' => [
+                    'ID' => 'SELF-REACT-PUB-01',
+                    'Chat' => '120363000000000001@g.us',
+                    'Sender' => '5500000000001@s.whatsapp.net',
+                    'IsGroup' => true,
+                    'IsFromMe' => true,
+                ],
+                'Message' => [
+                    'imageMessage' => ['mimetype' => 'image/jpeg'],
+                    'base64' => $b64,
+                ],
+            ],
+        ], ['X-Webhook-Secret' => 'wh-secret-e2e'])
+            ->assertOk()
+            ->assertJson(['ok' => true, 'decision' => 'ignored']);
+
+        self::assertSame(1, DB::table('media')->count());
+
+        // 4. Audit logs API returns telemetry, ignore reasons, latency metrics, and ZERO leaked secrets
+        $auditResp = $this->actingAs($this->admin)
+            ->getJson('/api/admin/audit-logs?limit=50')
+            ->assertOk();
+        $auditJson = json_encode($auditResp->json());
+        self::assertStringNotContainsString('tok-e2e', $auditJson);
+        self::assertStringNotContainsString('wh-secret-e2e', $auditJson);
+        self::assertStringNotContainsString(substr($b64, 0, 24), $auditJson);
+
+        $summary = $auditResp->json('summary');
+        self::assertTrue((bool) ($summary['allow_from_me'] ?? false));
+        self::assertSame(1, (int) ($summary['ignored_by_reason']['own_text'] ?? 0));
+        self::assertSame(1, (int) ($summary['ignored_by_reason']['self_outbound_echo'] ?? 0));
+        self::assertGreaterThanOrEqual(1, (int) ($summary['latency_ms']['photo_processing']['samples'] ?? 0));
+        self::assertGreaterThanOrEqual(1, (int) ($summary['latency_ms']['publication_e2e']['samples'] ?? 0));
+        self::assertGreaterThanOrEqual(2, (int) ($summary['latency_ms']['whatsapp_outbound']['samples'] ?? 0));
+
+        // 5. WhatsApp inbox API exposes from_me flag for connected phone media
+        $inboxResp = $this->actingAs($this->admin)->getJson('/api/admin/whatsapp/messages')->assertOk();
+        self::assertTrue((bool) ($inboxResp->json('messages.0.from_me') ?? false));
+    }
+
     private function createSyntheticJpegBytes(int $w, int $h): string
     {
         $im = imagecreatetruecolor($w, $h);

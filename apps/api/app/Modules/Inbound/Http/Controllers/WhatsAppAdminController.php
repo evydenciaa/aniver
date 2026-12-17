@@ -51,6 +51,7 @@ class WhatsAppAdminController
             ->select([
                 'inbox_messages.id',
                 'inbox_messages.kind',
+                'inbox_messages.from_me',
                 'inbox_messages.text_body',
                 'inbox_messages.caption',
                 'inbox_messages.quoted_message_id',
@@ -89,6 +90,7 @@ class WhatsAppAdminController
             return [
                 'id' => (int) $r->id,
                 'kind' => (string) $r->kind,
+                'from_me' => (bool) ($r->from_me ?? false),
                 'text_body' => $r->text_body,
                 'caption' => $r->caption,
                 'quoted_message_id' => $r->quoted_message_id,
@@ -189,17 +191,18 @@ class WhatsAppAdminController
 
         $instance = (string) config('aniver.evogo.instance_id', '');
         $group = (string) config('aniver.evogo.allowed_group_jid', '');
+        $allowFromMe = (bool) config('aniver.evogo.allow_from_me', false);
         $key = [
             'instanceId' => (string) $inbox->instance_id,
             'groupJid' => (string) $inbox->group_id,
             'messageId' => (string) $inbox->message_id,
             'participant' => (string) $inbox->participant,
             'senderAlt' => (string) ($inbox->sender_alt ?? ''),
-            'fromMe' => false,
+            'fromMe' => (bool) ($inbox->from_me ?? false),
         ];
 
         try {
-            $envelope = Contract::reaction($key, $instance, $group, $data['emoji']);
+            $envelope = Contract::reaction($key, $instance, $group, $data['emoji'], $allowFromMe);
         } catch (InvalidArgumentException $e) {
             return response()->json(['error' => $e->getMessage()], 422);
         }
@@ -277,17 +280,18 @@ class WhatsAppAdminController
 
         $instance = (string) config('aniver.evogo.instance_id', '');
         $group = (string) config('aniver.evogo.allowed_group_jid', '');
+        $allowFromMe = (bool) config('aniver.evogo.allow_from_me', false);
         $key = [
             'instanceId' => (string) $inbox->instance_id,
             'groupJid' => (string) $inbox->group_id,
             'messageId' => (string) $inbox->message_id,
             'participant' => (string) $inbox->participant,
             'senderAlt' => (string) ($inbox->sender_alt ?? ''),
-            'fromMe' => false,
+            'fromMe' => (bool) ($inbox->from_me ?? false),
         ];
 
         try {
-            $envelope = Contract::replyText($key, $instance, $group, $data['text']);
+            $envelope = Contract::replyText($key, $instance, $group, $data['text'], $allowFromMe);
         } catch (InvalidArgumentException $e) {
             return response()->json(['error' => $e->getMessage()], 422);
         }

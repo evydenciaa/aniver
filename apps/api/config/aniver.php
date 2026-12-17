@@ -78,6 +78,6 @@ return [
         ],
         'media_url_allowed_hosts' => array_values(array_filter(array_map('trim', explode(',', (string) env('EVOGO_MEDIA_URL_ALLOWED_HOSTS', ''))))),
         'download_timeout' => (int) env('EVOGO_DOWNLOAD_TIMEOUT', 30),
-        'max_inline_base64_bytes' => (int) env('EVOGO_MAX_INLINE_BASE64_BYTES', 25 * 1024 * 1024),
+        'max_inline_base64_bytes' => (int) env('EVOGO_MAX_INLINE_BASE64_BYTES', 64 * 1024 * 1024),
     ],
 ];

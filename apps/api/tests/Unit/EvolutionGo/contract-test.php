@@ -18,7 +18,17 @@ check(Contract::normalize($p,$instance,$group)['mediaRef']['kind']==='provider_d
 check(Contract::normalize(fixture('T1','text'),$instance,$group)['decision']==='text','text private operator only');
 check(Contract::normalize(fixture('R1','reaction'),$instance,$group)['decision']==='ignore','reaction not ingested');
 $p=fixture('P3','image');$p['data']['Info']['IsFromMe']=true;
-check(Contract::normalize($p,$instance,$group)['decision']==='ignore','own message loop guard');
+check(Contract::normalize($p,$instance,$group)['decision']==='ignore','own message loop guard when disabled');
+$selfPhoto=Contract::normalize($p,$instance,$group,true);
+check($selfPhoto['decision']==='media'&&$selfPhoto['key']['fromMe']===true,'own photo allowed when allowFromMe=true');
+$selfReact=Contract::reaction($selfPhoto['key'],$instance,$group,'📸',true);
+check($selfReact['body']['fromMe']===true&&$selfReact['body']['reaction']==='📸','reaction propagates fromMe=true');
+$pSelfTxt=fixture('T-SELF','text');$pSelfTxt['data']['Info']['IsFromMe']=true;
+$resSelfTxt=Contract::normalize($pSelfTxt,$instance,$group,true);
+check($resSelfTxt['decision']==='ignore'&&($resSelfTxt['reason']??'')==='own_text','own text strictly ignored even when allowFromMe=true');
+$pDataB64=fixture('V-DATA-B64','video');unset($pDataB64['data']['Message']['base64']);$pDataB64['data']['base64']='AA==';$pDataB64['data']['Info']['IsFromMe']=true;
+$resDataB64=Contract::normalize($pDataB64,$instance,$group,true);
+check($resDataB64['decision']==='media'&&$resDataB64['type']==='video'&&$resDataB64['mediaRef']['kind']==='inline_base64','own video with data.base64');
 $p=fixture('P4','image');$p['data']['Info']['Chat']='200000000000000000@g.us';
 check(Contract::normalize($p,$instance,$group)['decision']==='ignore','wrong group');
 $p=fixture('P5','image');$p['data']['IsViewOnce']=true;

@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace App\Modules\Operations\Http\Controllers;
 
 use App\Modules\Operations\Models\User;
+use App\Modules\Operations\Services\AuditLogService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -11,6 +12,10 @@ use Illuminate\Support\Facades\Hash;
 
 class AuthController
 {
+    public function __construct(
+        private readonly AuditLogService $audit,
+    ) {}
+
     public function login(Request $request): JsonResponse
     {
         $data = $request->validate([
@@ -24,6 +29,11 @@ class AuthController
             ->first();
 
         if ($user === null || !Hash::check($data['password'], $user->password)) {
+            $this->audit->record('auth', 'login_failed', 'warning', [
+                'username' => mb_substr($data['username'], 0, 80),
+                'ip' => $request->ip(),
+            ]);
+
             return response()->json(['error' => 'invalid_credentials'], 401);
         }
 
@@ -31,6 +41,11 @@ class AuthController
         if ($request->hasSession()) {
             $request->session()->regenerate();
         }
+
+        $this->audit->record('auth', 'login_ok', 'info', [
+            'username' => $user->username,
+            'role' => $user->role,
+        ], actorId: (int) $user->id);
 
         return response()->json([
             'user' => [

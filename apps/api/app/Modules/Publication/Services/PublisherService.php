@@ -6,8 +6,10 @@ namespace App\Modules\Publication\Services;
 use App\Modules\Inbound\Jobs\SendWhatsAppOutboundJob;
 use App\Modules\Media\Services\ProjectionBuilder;
 use App\Modules\Operations\Models\Event;
+use App\Modules\Operations\Services\AuditLogService;
 use App\Modules\WhatsApp\EvolutionGo\Contract;
 use App\Modules\WhatsApp\EvolutionGo\EvolutionGoClient;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 use RuntimeException;
@@ -22,6 +24,7 @@ class PublisherService
     public function __construct(
         private readonly ProjectionBuilder $projections,
         private readonly EvolutionGoClient $evogo,
+        private readonly AuditLogService $audit,
     ) {}
 
     /**
@@ -120,20 +123,21 @@ class PublisherService
                 if ($inbox !== null) {
                     $instance = (string) config('aniver.evogo.instance_id', '');
                     $group = (string) config('aniver.evogo.allowed_group_jid', '');
+                    $allowFromMe = (bool) config('aniver.evogo.allow_from_me', false);
                     $key = [
                         'instanceId' => (string) $inbox->instance_id,
                         'groupJid' => (string) $inbox->group_id,
                         'messageId' => (string) $inbox->message_id,
                         'participant' => (string) $inbox->participant,
                         'senderAlt' => (string) ($inbox->sender_alt ?? ''),
-                        'fromMe' => false,
+                        'fromMe' => (bool) ($inbox->from_me ?? false),
                     ];
                     $initialState = $this->evogo->isLiveOutboundAllowed() ? 'pending' : 'dry_run';
 
                     if (!empty($waSettings['reaction_enabled'])) {
                         $emoji = (string) ($waSettings['reaction_emoji'] ?? '📸');
                         try {
-                            $envelope = Contract::reaction($key, $instance, $group, $emoji);
+                            $envelope = Contract::reaction($key, $instance, $group, $emoji, $allowFromMe);
                             $inserted = DB::table('reaction_intents')->insertOrIgnore([
                                 'event_id' => $eventId,
                                 'inbox_id' => (int) $inbox->id,
@@ -165,7 +169,7 @@ class PublisherService
                         $tpl = trim((string) ($waSettings['auto_reply_text_template'] ?? ''));
                         if ($tpl !== '') {
                             try {
-                                $replyEnvelope = Contract::replyText($key, $instance, $group, $tpl);
+                                $replyEnvelope = Contract::replyText($key, $instance, $group, $tpl, $allowFromMe);
                                 $insertedReply = DB::table('reaction_intents')->insertOrIgnore([
                                     'event_id' => $eventId,
                                     'inbox_id' => (int) $inbox->id,
@@ -225,20 +229,38 @@ class PublisherService
                 'created_at' => now(),
             ]);
 
+            $e2eMs = $media->created_at
+                ? max(0, (int) round(Carbon::parse((string) $media->created_at)->diffInMilliseconds(now())))
+                : null;
+
             return [
                 'event_id' => $eventId,
                 'media_id' => $mediaId,
                 'public_id' => (string) $media->public_id,
+                'media_type' => (string) $media->media_type,
+                'source_kind' => $source?->kind ?? 'unknown',
+                'inbox_id' => $source?->whatsapp_inbox_id ? (int) $source->whatsapp_inbox_id : null,
+                'is_first_publish' => $isFirstPublish,
                 'published_sequence' => $pubSeq,
                 'change_sequence' => $changeSeq,
                 'public_version' => $publicVersion,
                 'outbox_id' => $outboxId,
                 'outbound_intent_ids' => $outboundIntentIds,
+                'e2e_ms' => $e2eMs,
                 'projection' => $projection,
             ];
         }, 5);
 
         if ($result !== null) {
+            $this->audit->record('publication', 'published', 'info', [
+                'media_type' => $result['media_type'],
+                'source_kind' => $result['source_kind'],
+                'is_first_publish' => $result['is_first_publish'],
+                'published_sequence' => $result['published_sequence'],
+                'change_sequence' => $result['change_sequence'],
+                'outbound_intents_queued' => count($result['outbound_intent_ids'] ?? []),
+            ], $result['event_id'], $result['public_id'], $result['inbox_id'], durationMs: $result['e2e_ms']);
+
             \App\Modules\Publication\Jobs\DispatchOutboxJob::dispatch($result['outbox_id'])->onQueue('realtime');
             foreach ($result['outbound_intent_ids'] ?? [] as $intentId) {
                 SendWhatsAppOutboundJob::dispatch((int) $intentId)->onQueue('reaction');
