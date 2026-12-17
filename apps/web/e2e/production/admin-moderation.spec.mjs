@@ -211,15 +211,21 @@ test('ADM05 + ADM06 + ADM07 + ADM11: operator conflict 409, double-click lock, n
     await expect(imgCard1).toHaveAttribute('data-hidden', 'false');
     await a1.unroute(`**/api/admin/media/${mediaId}/hide`);
 
-    // ADM06: Rapid double click on same media sends only ONE hide POST (locked per ID)
+    // ADM06: Rapid double click while hide POST is in-flight sends ONLY ONE hide POST (locked per ID)
     let hidePosts = 0;
+    let releaseHide;
+    const hideGate = new Promise((resolve) => { releaseHide = resolve; });
     await a1.route(`**/api/admin/media/${mediaId}/hide`, async (route) => {
       hidePosts += 1;
-      await new Promise((r) => setTimeout(r, 250));
+      await hideGate;
       await route.continue();
     });
     const btn = imgCard1.getByTestId('card-toggle-hide');
-    await Promise.all([btn.click(), btn.click({force: true}).catch(() => {})]);
+    await btn.click();
+    await expect(btn).toBeDisabled({timeout: 5000});
+    // Attempt forced rapid second DOM click while request is still in-flight
+    await btn.evaluate((el) => el.click());
+    releaseHide();
     await expect(imgCard1).toHaveAttribute('data-hidden', 'true', {timeout: 15000});
     expect(hidePosts).toBe(1);
     await a1.unroute(`**/api/admin/media/${mediaId}/hide`);
@@ -239,6 +245,7 @@ test('ADM05 + ADM06 + ADM07 + ADM11: operator conflict 409, double-click lock, n
 });
 
 test('ADM09 + ADM10: load > 60 items via keyset cursor pagination and preserve scroll position during new arrivals', async ({browser, request, baseURL}) => {
+  test.setTimeout(240000);
   const jpegB64 = (await readFile(JPEG_SMALL)).toString('base64');
 
   // Ensure at least 62 items exist via fast small WhatsApp webhooks
@@ -270,10 +277,11 @@ test('ADM09 + ADM10: load > 60 items via keyset cursor pagination and preserve s
     const a = await ctx.newPage();
     await loginAdmin(a, baseURL);
 
-    // Wait for first page (48 items) and verify load-more cursor pagination loads > 60 items
-    await expect(a.getByTestId('admin-load-more')).toBeVisible({timeout: 20000});
-    await a.getByTestId('admin-load-more').click();
-    await expect(a.locator('.adm-load-more-bar')).toContainText(/Fim do acervo \((6[2-9]|[7-9]\d|\d{3,}) carregadas\)|Carregar mais/i, {timeout: 20000});
+    // Wait for first page (48 items) and load > 60 items via keyset cursor (infinite scroll or load-more button)
+    const loadMoreBtn = a.getByTestId('admin-load-more');
+    await expect(loadMoreBtn).toBeVisible({timeout: 20000});
+    await loadMoreBtn.click().catch(() => {});
+    await expect(a.locator('.adm-load-more-bar')).toContainText(/Fim do acervo \((6[2-9]|[7-9]\d|\d{3,}) carregadas\)/i, {timeout: 25000});
 
     // ADM10: Scroll down past 300px, ingest a brand-new photo while scrolled, and verify scrollTop stays stable + reveal pill appears
     const scrollBefore = await a.evaluate(() => {

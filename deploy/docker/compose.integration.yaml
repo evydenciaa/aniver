@@ -180,7 +180,7 @@ services:
 
   worker-photo-manual:
     image: ${ANIVER_API_IMAGE:-aniver-api:integration}
-    command: ["php", "artisan", "queue:work", "redis", "--queue=manual-photo", "--tries=3", "--timeout=90", "--sleep=1"]
+    command: ["php", "artisan", "queue:work", "redis", "--queue=manual-photo", "--tries=3", "--timeout=90", "--sleep=0.25"]
     environment: *api-env
     volumes:
       - mediadata:/var/aniver-media
@@ -190,11 +190,11 @@ services:
       redis: { condition: service_healthy }
     networks: [internal]
     mem_limit: 320m
-    cpus: 0.5
+    cpus: 0.75
 
   worker-photo-whatsapp:
     image: ${ANIVER_API_IMAGE:-aniver-api:integration}
-    command: ["php", "artisan", "queue:work", "redis", "--queue=whatsapp-photo", "--tries=3", "--timeout=90", "--sleep=1"]
+    command: ["php", "artisan", "queue:work", "redis", "--queue=whatsapp-photo", "--tries=3", "--timeout=90", "--sleep=0.25"]
     environment: *api-env
     volumes:
       - mediadata:/var/aniver-media
@@ -204,11 +204,11 @@ services:
       redis: { condition: service_healthy }
     networks: [internal]
     mem_limit: 320m
-    cpus: 0.5
+    cpus: 1.0
 
   worker-video:
     image: ${ANIVER_API_IMAGE:-aniver-api:integration}
-    command: ["php", "artisan", "queue:work", "redis", "--queue=video", "--tries=2", "--timeout=360", "--sleep=1"]
+    command: ["php", "artisan", "queue:work", "redis", "--queue=video", "--tries=2", "--timeout=360", "--sleep=0.25"]
     environment: *api-env
     volumes:
       - mediadata:/var/aniver-media
