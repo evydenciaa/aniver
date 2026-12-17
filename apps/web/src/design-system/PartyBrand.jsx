@@ -73,9 +73,9 @@ export function PartyBrand({
             honorees.map((h, i) => (
               <React.Fragment key={i}>
                 {i > 0 && <span className="brand-amp-inline" aria-hidden>&amp;</span>}
-                <div className={`honoree honoree-${h.accent || (i === 0 ? 'navy' : 'wine')}`}>
+                <div className={`honoree accent-${h.accent || (i === 0 ? 'navy' : 'wine')}`}>
                   <strong>{h.name}</strong>
-                  {h.age !== null && h.age !== undefined && <span>{h.age} anos</span>}
+                  {h.age !== null && h.age !== undefined && <span className="honoree-age">{h.age} anos</span>}
                 </div>
               </React.Fragment>
             ))

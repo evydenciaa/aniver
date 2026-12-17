@@ -218,7 +218,9 @@ export default function WallPage() {
   };
 
   const mode = settings.mode || 'live';
-  const showMedia = mode === 'live' && status.current && wallItems.some((x) => x.id === status.current && !x.hidden);
+  const currentItem = wallItems.find((x) => x.id === status.current && !x.hidden) || null;
+  const showMedia = mode === 'live' && Boolean(currentItem);
+  const isFeatured = Boolean(showMedia && (status.featured || currentItem?.featured));
   const eventInfo = manifest?.event ?? {title: 'Nossa celebração', honorees: []};
   const wallShowDate = eventInfo?.presentation?.wallShowDate !== false;
   const wallShowVenue = Boolean(eventInfo?.presentation?.wallShowVenue);
@@ -236,8 +238,23 @@ export default function WallPage() {
   return (
     <main className="wall-live-page" data-theme="royal-duo">
       <div className="wall-stage wall-live-stage" ref={stageRef}>
-        <div className="wall-canvas">
+        <div className={'wall-canvas' + (showMedia ? ' is-playing' : '') + (isFeatured ? ' is-featured-slide' : '')}>
           <Ornaments />
+          {showMedia && (
+            <>
+              <div className="wall-side-accent left" aria-hidden="true" />
+              <div className="wall-side-accent right" aria-hidden="true" />
+            </>
+          )}
+          {isFeatured && (
+            <div className="wall-featured-crown" data-testid="wall-featured-badge" aria-hidden="true">
+              <span className="wall-crown-wing" />
+              <span className="wall-crown-pill">
+                <Star size={14} fill="currentColor" /> Momento especial
+              </span>
+              <span className="wall-crown-wing" />
+            </div>
+          )}
           <div ref={hostRef} className={'wall-buffer ' + (mode === 'live' ? '' : 'wall-buffer-off')} aria-label="Reprodução ao vivo" />
           {!showMedia && (
             <div className={'wall-idle wall-idle-overlay wall-idle-structured' + (wallShowQr && galleryUrl ? ' has-qr' : '')}>
@@ -265,11 +282,12 @@ export default function WallPage() {
             </div>
           )}
           {showMedia && (
-            <div className="wall-live-ribbon" aria-hidden="true">
-              <PartyBrand event={eventInfo} compact />
-              {status.featured && (
-                <span className="wall-star wall-star-pill"><Star size={14} fill="currentColor" /> Momento especial</span>
-              )}
+            <div className={'wall-live-ribbon-wrap' + (isFeatured ? ' is-featured' : '')} aria-hidden="true">
+              <span className="wall-ribbon-wing" />
+              <div className="wall-live-ribbon" data-testid="wall-live-ribbon">
+                <PartyBrand event={eventInfo} compact />
+              </div>
+              <span className="wall-ribbon-wing" />
             </div>
           )}
           <button type="button" className="wall-fs-btn" aria-label="Tela cheia" onClick={toggleFullscreen}>
