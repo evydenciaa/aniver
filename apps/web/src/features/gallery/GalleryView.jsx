@@ -67,10 +67,13 @@ export default function GalleryView({
   const list = useMemo(() => visibleMedia(items, tab), [items, tab]);
   const maxSeq = list[0]?.seq ?? 0;
   const [boundary, setBoundary] = useState(maxSeq);
-  const effective = nearTop && !snapshot ? maxSeq : boundary;
+  const domNearTop = (sc.current?.scrollTop ?? 0) < 80;
+  const effective = nearTop && domNearTop && !snapshot ? maxSeq : boundary;
 
   useEffect(() => {
-    if (nearTop && !snapshot) setBoundary(maxSeq);
+    if (nearTop && !snapshot && (sc.current?.scrollTop ?? 0) < 80) {
+      setBoundary(maxSeq);
+    }
   }, [maxSeq, nearTop, snapshot]);
 
   useEffect(() => {
