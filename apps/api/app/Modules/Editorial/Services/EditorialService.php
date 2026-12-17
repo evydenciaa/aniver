@@ -37,7 +37,8 @@ class EditorialService
             'expected_revision' => $expectedRevision,
         ], JSON_THROW_ON_ERROR));
 
-        $result = DB::transaction(function () use ($eventId, $mediaPublicId, $actorId, $operationId, $action, $expectedRevision, $requestHash): array {
+        try {
+            $result = DB::transaction(function () use ($eventId, $mediaPublicId, $actorId, $operationId, $action, $expectedRevision, $requestHash): array {
             // 1. Check idempotent receipt first
             $receipt = DB::table('operation_receipts')
                 ->where('actor_id', $actorId)
@@ -86,12 +87,6 @@ class EditorialService
             }
 
             if ($expectedRevision !== null && (int) $editorial->revision !== $expectedRevision) {
-                $this->audit->record('editorial', 'conflict_409', 'warning', [
-                    'action' => $action,
-                    'expected_revision' => $expectedRevision,
-                    'current_revision' => (int) $editorial->revision,
-                ], $eventId, $mediaPublicId, actorId: $actorId);
-
                 throw new RuntimeException('revision_conflict:'.((int) $editorial->revision), 409);
             }
 
@@ -350,6 +345,17 @@ class EditorialService
                 'payload' => $payload,
             ];
         }, 5);
+        } catch (RuntimeException $e) {
+            if ($e->getCode() === 409 && str_starts_with($e->getMessage(), 'revision_conflict:')) {
+                $currentRev = (int) substr($e->getMessage(), strlen('revision_conflict:'));
+                $this->audit->record('editorial', 'conflict_409', 'warning', [
+                    'action' => $action,
+                    'expected_revision' => $expectedRevision,
+                    'current_revision' => $currentRev,
+                ], $eventId, $mediaPublicId, actorId: $actorId);
+            }
+            throw $e;
+        }
 
         if (!$result['replayed']) {
             $this->eventCache->invalidate($eventId);

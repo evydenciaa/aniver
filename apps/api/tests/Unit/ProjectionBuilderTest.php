@@ -43,8 +43,8 @@ final class ProjectionBuilderTest extends TestCase
         $proj = $builder->assemble($row, $variants);
         $json = json_encode($proj);
 
-        self::assertSame('/media/01jf8xabc1234567890abcdef/gallery_1600/1', $proj['src']);
-        self::assertSame('/media/01jf8xabc1234567890abcdef/wall_1920/1', $proj['wallSrc']);
+        self::assertSame('/media/01jf8xabc1234567890abcdef/gallery_1600/1?v=2', $proj['src']);
+        self::assertSame('/media/01jf8xabc1234567890abcdef/wall_1920/1?v=2', $proj['wallSrc']);
         self::assertSame(1067, $proj['variants']['gallery']['width']);
         self::assertSame(640, $proj['variants']['feed960']['width']);
         self::assertSame(3, $proj['featureSeq']);
