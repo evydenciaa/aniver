@@ -30,7 +30,9 @@ export default function LiveBulkUpload({eventAutoPublish = false, onMediaMutated
   const [errors, setErrors] = useState([]);
   const [drag, setDrag] = useState(false);
   const [paused, setPaused] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const [notice, setNotice] = useState('');
+  const prevPublishedRef = useRef(0);
 
   const refreshBatch = useCallback(async (id) => {
     const target = id || batchIdRef.current;
@@ -377,15 +379,26 @@ export default function LiveBulkUpload({eventAutoPublish = false, onMediaMutated
     let uploadedBytes = 0;
     let published = 0;
     let failed = 0;
+    let active = 0;
     for (const r of rows) {
       if (r.state === 'canceled') continue;
       totalBytes += Number(r.declared_bytes) || 0;
       uploadedBytes += Math.min(Number(r.declared_bytes) || 0, Number(r.received_bytes) || 0);
       if (r.state === 'published') published += 1;
       if (r.state === 'failed') failed += 1;
+      if (['selected', 'uploading', 'received', 'processing'].includes(r.state)) active += 1;
     }
-    return {count: rows.length, totalBytes, uploadedBytes, published, failed};
+    return {count: rows.length, totalBytes, uploadedBytes, published, failed, active};
   }, [rows]);
+
+  useEffect(() => {
+    if (totals.published > prevPublishedRef.current) {
+      onMediaMutated?.();
+    }
+    prevPublishedRef.current = totals.published;
+  }, [totals.published, onMediaMutated]);
+
+  const showDetails = expanded || drag || rows.length > 0 || errors.length > 0;
 
   const virtualizer = useVirtualizer({
     count: rows.length,
@@ -395,37 +408,49 @@ export default function LiveBulkUpload({eventAutoPublish = false, onMediaMutated
   });
 
   return (
-    <section className="bulk-upload" data-testid="admin-upload" aria-label="Upload profissional em lote">
-      <div className="section-head" style={{padding: 0}}>
-        <h2>Enviar fotos e vídeos (Tus retomável)</h2>
-        {rows.length > 0 && (
-          <div className="admin-row-wrap">
-            <button type="button" className="mini-btn" onClick={togglePause}>
-              {paused ? <Play size={14} /> : <Pause size={14} />} {paused ? 'Retomar' : 'Pausar'}
-            </button>
-            <button type="button" className="mini-btn" onClick={startNewBatch}>Novo lote</button>
-          </div>
-        )}
-      </div>
+    <section
+      className={'bulk-upload adm-upload-bar' + (showDetails ? ' is-expanded' : ' is-compact') + (drag ? ' is-dragging' : '')}
+      data-testid="admin-upload"
+      aria-label="Upload profissional em lote"
+      onDragOver={(e) => { e.preventDefault(); setDrag(true); }}
+      onDragLeave={(e) => { if (e.currentTarget === e.target) setDrag(false); }}
+      onDrop={(e) => { e.preventDefault(); setDrag(false); setExpanded(true); void handleFiles(e.dataTransfer.files); }}
+    >
+      <div className="adm-upload-strip">
+        <button
+          type="button"
+          className="adm-upload-trigger"
+          onClick={() => inputRef.current?.click()}
+        >
+          <Upload size={16} />
+          <span>
+            <strong>Enviar fotos ou vídeos</strong>
+            <small className="muted"> · Arraste aqui ou clique (até 500 arquivos · auto-publicação ativa)</small>
+          </span>
+        </button>
 
-      <div className="policy-box">
-        <span className="state-pill" data-s="published">Publicação automática ativa</span>
-        <span>Sem fila de revisão — cada foto ou vídeo entra na galeria e no telão assim que processado.</span>
+        <div className="admin-row-wrap">
+          {rows.length > 0 && (
+            <>
+              <span className="state-pill" data-s={totals.active > 0 ? 'processing' : 'published'}>
+                {totals.published}/{totals.count} publicados
+              </span>
+              <button type="button" className="mini-btn" onClick={togglePause}>
+                {paused ? <Play size={13} /> : <Pause size={13} />} {paused ? 'Retomar' : 'Pausar'}
+              </button>
+              <button type="button" className="mini-btn" onClick={startNewBatch}>Limpar lote</button>
+            </>
+          )}
+          <button
+            type="button"
+            className="mini-btn"
+            onClick={() => setExpanded((v) => !v)}
+            aria-expanded={showDetails}
+          >
+            {showDetails ? 'Compactar' : 'Detalhes'}
+          </button>
+        </div>
       </div>
-
-      <button
-        type="button"
-        className={'bulk-drop ' + (drag ? 'is-dragging' : '')}
-        onClick={() => inputRef.current?.click()}
-        onDragOver={(e) => { e.preventDefault(); setDrag(true); }}
-        onDragLeave={() => setDrag(false)}
-        onDrop={(e) => { e.preventDefault(); setDrag(false); void handleFiles(e.dataTransfer.files); }}
-      >
-        <Upload size={24} />
-        <strong>Arraste fotos da câmera ou vídeos aqui</strong>
-        <span>ou clique para selecionar até 500 arquivos por lote</span>
-        <small>Canon EOS R6 Mark II 24MP JPEG/MPF, PNG, WebP, MP4, MOV · chunks retomáveis 8 MiB</small>
-      </button>
 
       <input
         ref={inputRef}
@@ -433,8 +458,20 @@ export default function LiveBulkUpload({eventAutoPublish = false, onMediaMutated
         hidden
         multiple
         accept=".jpg,.jpeg,.png,.webp,.mp4,.mov"
-        onChange={(e) => { void handleFiles(e.target.files); e.target.value = ''; }}
+        onChange={(e) => { setExpanded(true); void handleFiles(e.target.files); e.target.value = ''; }}
       />
+
+      {showDetails && rows.length === 0 && (
+        <button
+          type="button"
+          className={'bulk-drop adm-upload-drop-compact ' + (drag ? 'is-dragging' : '')}
+          onClick={() => inputRef.current?.click()}
+        >
+          <Upload size={20} />
+          <strong>Solte arquivos da câmera (Canon EOS R6 Mark II 24MP, MP4, MOV)</strong>
+          <small>Chunks retomáveis 8 MiB · processamento imediato sem fila de revisão</small>
+        </button>
+      )}
 
       {rows.length > 0 && (
         <>

@@ -10,6 +10,7 @@ use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\RateLimiter;
 use Throwable;
@@ -99,10 +100,21 @@ class SendWhatsAppOutboundJob implements ShouldQueue
                 'updated_at' => now(),
             ]);
 
+            $mediaPublicId = DB::table('media_sources')
+                ->join('media', 'media.source_id', '=', 'media_sources.id')
+                ->where('media_sources.whatsapp_inbox_id', (int) $intent->inbox_id)
+                ->value('media.public_id');
+
+            $queueWaitMs = $intent->created_at
+                ? max(0, (int) round(Carbon::parse((string) $intent->created_at)->diffInMilliseconds(now())))
+                : null;
+
             return [
                 'id' => (int) $intent->id,
                 'event_id' => $intent->event_id ? (int) $intent->event_id : null,
                 'inbox_id' => (int) $intent->inbox_id,
+                'media_public_id' => is_string($mediaPublicId) ? $mediaPublicId : null,
+                'queue_wait_ms' => $queueWaitMs,
                 'purpose' => (string) $intent->purpose,
                 'kind' => (string) ($intent->kind ?? 'reaction'),
                 'emoji' => $intent->emoji,
@@ -141,7 +153,7 @@ class SendWhatsAppOutboundJob implements ShouldQueue
             $audit->record('whatsapp_outbound', 'failed', 'error', [
                 'purpose' => $claimed['purpose'],
                 'error' => 'malformed_envelope',
-            ], $claimed['event_id'], inboxId: $claimed['inbox_id']);
+            ], $claimed['event_id'], $claimed['media_public_id'] ?? null, inboxId: $claimed['inbox_id']);
 
             return;
         }
@@ -177,7 +189,7 @@ class SendWhatsAppOutboundJob implements ShouldQueue
             $audit->record('whatsapp_outbound', 'failed', 'error', [
                 'purpose' => $claimed['purpose'],
                 'error' => 'invalid_envelope_rejected',
-            ], $claimed['event_id'], inboxId: $claimed['inbox_id']);
+            ], $claimed['event_id'], $claimed['media_public_id'] ?? null, inboxId: $claimed['inbox_id']);
 
             return;
         }
@@ -190,6 +202,7 @@ class SendWhatsAppOutboundJob implements ShouldQueue
             'from_me' => $envelope['body']['fromMe'] ?? null,
             'http_status' => $result['http_status'] ?? 0,
             'attempts' => $claimed['attempts'],
+            'queue_wait_ms' => $claimed['queue_wait_ms'] ?? null,
         ];
 
         if ($result['outcome'] === 'sent') {
@@ -203,7 +216,7 @@ class SendWhatsAppOutboundJob implements ShouldQueue
             ]);
             $audit->record('whatsapp_outbound', 'sent', 'info', array_merge($baseCtx, [
                 'provider_message_id' => $result['provider_message_id'],
-            ]), $claimed['event_id'], inboxId: $claimed['inbox_id'], durationMs: $result['duration_ms'] ?? null);
+            ]), $claimed['event_id'], $claimed['media_public_id'] ?? null, inboxId: $claimed['inbox_id'], durationMs: $result['duration_ms'] ?? null);
 
             return;
         }
@@ -219,7 +232,7 @@ class SendWhatsAppOutboundJob implements ShouldQueue
             $audit->record('whatsapp_outbound', 'rate_limited', 'warning', array_merge($baseCtx, [
                 'retry_after' => $wait,
                 'error' => $result['error'],
-            ]), $claimed['event_id'], inboxId: $claimed['inbox_id'], durationMs: $result['duration_ms'] ?? null);
+            ]), $claimed['event_id'], $claimed['media_public_id'] ?? null, inboxId: $claimed['inbox_id'], durationMs: $result['duration_ms'] ?? null);
             if ($this->job !== null && $this->job->getConnectionName() !== 'sync') {
                 $this->release($wait);
             }
@@ -236,6 +249,6 @@ class SendWhatsAppOutboundJob implements ShouldQueue
         ]);
         $audit->record('whatsapp_outbound', $finalState, $finalState === 'unknown' ? 'warning' : 'error', array_merge($baseCtx, [
             'error' => $result['error'],
-        ]), $claimed['event_id'], inboxId: $claimed['inbox_id'], durationMs: $result['duration_ms'] ?? null);
+        ]), $claimed['event_id'], $claimed['media_public_id'] ?? null, inboxId: $claimed['inbox_id'], durationMs: $result['duration_ms'] ?? null);
     }
 }

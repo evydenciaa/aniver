@@ -63,6 +63,7 @@ Route::middleware(['web'])->group(function (): void {
 
         // Editorial moderation
         Route::get('/media', [EditorialController::class, 'index']);
+        Route::get('/media/{publicId}', [EditorialController::class, 'show']);
         Route::post('/media/{publicId}/{action}', [EditorialController::class, 'action'])
             ->whereIn('action', ['hide', 'restore', 'feature', 'unfeature', 'approve', 'reprocess']);
 

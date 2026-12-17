@@ -4,12 +4,16 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use App\Modules\Editorial\Services\EditorialService;
+use App\Modules\Inbound\Jobs\DownloadWhatsAppMediaJob;
 use App\Modules\Inbound\Jobs\SendWhatsAppOutboundJob;
+use App\Modules\Media\Services\StorageService;
 use App\Modules\Operations\Models\Event;
 use App\Modules\Operations\Models\User;
+use App\Modules\Operations\Services\AuditLogService;
 use App\Modules\Publication\Services\ReconcilerService;
 use App\Modules\WhatsApp\EvolutionGo\EvolutionGoClient;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Http;
@@ -548,6 +552,316 @@ final class PostgreSqlIntegrationTest extends TestCase
         // 5. WhatsApp inbox API exposes from_me flag for connected phone media
         $inboxResp = $this->actingAs($this->admin)->getJson('/api/admin/whatsapp/messages')->assertOk();
         self::assertTrue((bool) ($inboxResp->json('messages.0.from_me') ?? false));
+    }
+
+    public function testAdm05Adm06Adm08Adm12Adm13EditorialMetadataSearchCacheAndRevocation(): void
+    {
+        $this->event->update(['access_mode' => 'public_link']);
+        $jpegBytes = $this->createSyntheticJpegBytes(180, 120);
+        $b64 = base64_encode($jpegBytes);
+
+        // 1. Ingest WhatsApp photo with PushName + Timestamp (ADM08)
+        $this->postJson('/api/webhooks/evolution-go', [
+            'event' => 'Message',
+            'instanceId' => 'inst-e2e',
+            'instanceToken' => 'tok-e2e',
+            'data' => [
+                'Info' => [
+                    'ID' => 'WAMID-ADM08-01',
+                    'Chat' => '120363000000000001@g.us',
+                    'Sender' => '5548999998888@s.whatsapp.net',
+                    'PushName' => 'Camila Convite',
+                    'Timestamp' => '2026-12-17T14:30:00Z',
+                    'IsGroup' => true,
+                    'IsFromMe' => false,
+                ],
+                'Message' => [
+                    'imageMessage' => ['mimetype' => 'image/jpeg', 'caption' => 'legenda-privada-adm08'],
+                    'base64' => $b64,
+                ],
+            ],
+        ], ['X-Webhook-Secret' => 'wh-secret-e2e'])->assertOk();
+
+        $media = DB::table('media')->first();
+        self::assertNotNull($media);
+        $pubId = (string) $media->public_id;
+
+        // 2. ADM12: Anonymous access to admin media endpoints & mutations rejected 401
+        $this->getJson('/api/admin/media')->assertStatus(401);
+        $this->getJson('/api/admin/media/'.$pubId)->assertStatus(401);
+        $this->postJson('/api/admin/media/'.$pubId.'/hide', ['expected_revision' => 0])->assertStatus(401);
+
+        // 3. ADM08: Authenticated admin sees PushName, ISO timestamps, search q, and single-item endpoint
+        $adminList = $this->actingAs($this->admin)
+            ->getJson('/api/admin/media?source=whatsapp&q=Camila')
+            ->assertOk()
+            ->json();
+        self::assertCount(1, $adminList['items']);
+        self::assertSame('Camila Convite', $adminList['items'][0]['senderName']);
+        self::assertSame('2026-12-17T14:30:00+00:00', $adminList['items'][0]['timestamps']['sentAt']);
+        self::assertNotEmpty($adminList['items'][0]['timestamps']['receivedAt']);
+        self::assertNotEmpty($adminList['items'][0]['timestamps']['publishedAt']);
+
+        $single = $this->actingAs($this->admin)->getJson('/api/admin/media/'.$pubId)->assertOk()->json('item');
+        self::assertSame($pubId, $single['id']);
+        self::assertSame('Camila Convite', $single['senderName']);
+
+        // Public endpoints + ETag/304 MUST NEVER expose senderName, phone, or caption
+        $pubGal = $this->getJson('/api/public/gallery/media?limit=24')->assertOk();
+        $galEtag = (string) $pubGal->headers->get('ETag');
+        self::assertNotSame('', $galEtag);
+        $this->withHeader('If-None-Match', $galEtag)
+            ->get('/api/public/gallery/media?limit=24')
+            ->assertStatus(304);
+
+        $pubWall = $this->getJson('/api/public/wall/state')->assertOk();
+        $wallEtag = (string) $pubWall->headers->get('ETag');
+        self::assertNotSame('', $wallEtag);
+        $this->withHeader('If-None-Match', $wallEtag)
+            ->get('/api/public/wall/state')
+            ->assertStatus(304);
+
+        $pubCombined = json_encode($pubGal->json()).json_encode($pubWall->json());
+        self::assertStringNotContainsString('Camila Convite', $pubCombined);
+        self::assertStringNotContainsString('5548999998888', $pubCombined);
+        self::assertStringNotContainsString('legenda-privada-adm08', $pubCombined);
+
+        // 4. ADM13: Revocable media Cache-Control MUST NOT be immutable; ETag 304 works; hide immediately revokes 404
+        $variantResp = $this->get('/media/'.$pubId.'/wall_1920/1')->assertOk();
+        $cc = (string) $variantResp->headers->get('Cache-Control');
+        self::assertStringNotContainsString('immutable', strtolower($cc));
+        self::assertStringContainsString('must-revalidate', strtolower($cc));
+        $varEtag = (string) $variantResp->headers->get('ETag');
+        $this->withHeader('If-None-Match', $varEtag)
+            ->get('/media/'.$pubId.'/wall_1920/1')
+            ->assertStatus(304);
+
+        // 5. ADM05 & ADM06: Operator 1 hides with rev 0 (idempotent replay OK); Operator 2 stale rev 0 -> 409 with current_revision
+        $hide1 = $this->actingAs($this->admin)
+            ->withHeader('Idempotency-Key', 'adm06-op-1')
+            ->postJson('/api/admin/media/'.$pubId.'/hide', ['expected_revision' => 0])
+            ->assertOk()
+            ->json();
+        self::assertTrue($hide1['hidden']);
+        self::assertSame(1, $hide1['revision']);
+
+        // Replay same Idempotency-Key -> identical receipt, no duplicate change_sequence
+        $hideReplay = $this->actingAs($this->admin)
+            ->withHeader('Idempotency-Key', 'adm06-op-1')
+            ->postJson('/api/admin/media/'.$pubId.'/hide', ['expected_revision' => 0])
+            ->assertOk()
+            ->json();
+        self::assertSame($hide1['change_sequence'], $hideReplay['change_sequence']);
+
+        // Second operator uses stale expected_revision=0 -> 409 conflict + audit log
+        $this->actingAs($this->operator)
+            ->withHeader('Idempotency-Key', 'adm05-stale-op')
+            ->postJson('/api/admin/media/'.$pubId.'/feature', ['expected_revision' => 0])
+            ->assertStatus(409)
+            ->assertJson(['error' => 'revision_conflict', 'current_revision' => 1]);
+
+        self::assertTrue(DB::table('system_audit_logs')->where('category', 'editorial')->where('action', 'conflict_409')->exists());
+
+        // Public media & gallery immediately reflect hidden state (cache invalidated!)
+        auth()->guard('web')->logout();
+        $this->app['auth']->forgetGuards();
+        $this->get('/media/'.$pubId.'/wall_1920/1')->assertStatus(404);
+        $afterHideGal = $this->getJson('/api/public/gallery/media?limit=24')->assertOk();
+        self::assertNotSame($galEtag, (string) $afterHideGal->headers->get('ETag'));
+        self::assertSame(0, (int) $afterHideGal->json('total'));
+    }
+
+    public function testAdm14WhatsAppDownloadRetryNeverDoubleCountsUsedBytes(): void
+    {
+        config([
+            'aniver.evogo.base_url' => 'https://evogo.test',
+            'aniver.evogo.instance_token' => 'tok-e2e',
+        ]);
+        $jpegBytes = $this->createSyntheticJpegBytes(140, 100);
+        $expectedSize = strlen($jpegBytes);
+
+        Http::fake([
+            'https://evogo.test/message/downloadmedia' => Http::response([
+                'data' => ['base64' => base64_encode($jpegBytes)],
+            ], 200),
+        ]);
+
+        $encryptedRef = Crypt::encryptString(json_encode([
+            'ref' => ['kind' => 'provider_download', 'value' => ['message' => ['imageMessage' => ['mimetype' => 'image/jpeg']]]],
+            'fallback' => ['message' => ['imageMessage' => ['mimetype' => 'image/jpeg']]],
+        ], JSON_THROW_ON_ERROR));
+
+        $inboxId = DB::table('inbox_messages')->insertGetId([
+            'event_id' => $this->event->id,
+            'provider' => 'evolution_go',
+            'instance_id' => 'inst-e2e',
+            'group_id' => '120363000000000001@g.us',
+            'message_id' => 'WAMID-ADM14-RETRY',
+            'participant' => '5500000000002@s.whatsapp.net',
+            'kind' => 'image',
+            'media_ref_encrypted' => $encryptedRef,
+            'media_ref_expires_at' => now()->addHours(6),
+            'received_at' => now(),
+            'status' => 'queued',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $sourceId = DB::table('media_sources')->insertGetId([
+            'event_id' => $this->event->id,
+            'kind' => 'whatsapp',
+            'whatsapp_inbox_id' => $inboxId,
+            'created_at' => now(),
+        ]);
+        $mediaId = DB::table('media')->insertGetId([
+            'public_id' => '01jfadm14retry000000000001',
+            'event_id' => $this->event->id,
+            'source_id' => $sourceId,
+            'media_type' => 'image',
+            'bytes' => 0,
+            'storage_key' => 'pending/adm14',
+            'processing_status' => 'received',
+            'safety_status' => 'pending',
+            'active_generation' => 1,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        DB::table('media_editorial')->insert(['media_id' => $mediaId, 'hidden' => false, 'featured' => false, 'revision' => 0, 'updated_at' => now()]);
+        DB::table('processing_runs')->insert(['media_id' => $mediaId, 'stage' => 'download', 'generation' => 1, 'state' => 'pending', 'created_at' => now(), 'updated_at' => now()]);
+
+        $job = new DownloadWhatsAppMediaJob($inboxId, $mediaId);
+        $job->handle(app(StorageService::class), app(AuditLogService::class));
+
+        self::assertSame($expectedSize, (int) DB::table('events')->where('id', $this->event->id)->value('used_bytes'));
+
+        // Simulate duplicate/retried execution even if media_ref_encrypted was restored and processing_status reverted to queued
+        DB::table('inbox_messages')->where('id', $inboxId)->update(['media_ref_encrypted' => $encryptedRef]);
+        DB::table('media')->where('id', $mediaId)->update(['processing_status' => 'queued']);
+        $job->handle(app(StorageService::class), app(AuditLogService::class));
+
+        // Exact byte accounting preserved — zero double counting!
+        self::assertSame($expectedSize, (int) DB::table('events')->where('id', $this->event->id)->value('used_bytes'));
+    }
+
+    public function testAdm09Adm15Scale3000ItemsKeysetPaginationAndCache(): void
+    {
+        $this->event->update(['access_mode' => 'public_link']);
+        $now = now();
+        $totalItems = 3000;
+
+        // Bulk seed 3,000 published items cleanly in chunks
+        for ($offset = 0; $offset < $totalItems; $offset += 500) {
+            $inboxRows = [];
+            for ($i = 1; $i <= 500; $i++) {
+                $n = $offset + $i;
+                $inboxRows[] = [
+                    'event_id' => $this->event->id,
+                    'provider' => 'evolution_go',
+                    'instance_id' => 'inst-e2e',
+                    'group_id' => '120363000000000001@g.us',
+                    'message_id' => 'SCALE-'.$n,
+                    'participant' => '5500000000003@s.whatsapp.net',
+                    'sender_name' => 'Convidado '.$n,
+                    'kind' => 'image',
+                    'received_at' => $now,
+                    'status' => 'processed',
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ];
+            }
+            DB::table('inbox_messages')->insert($inboxRows);
+        }
+
+        $inboxIds = DB::table('inbox_messages')->where('event_id', $this->event->id)->orderBy('id')->pluck('id')->all();
+        foreach (array_chunk($inboxIds, 500) as $chunk) {
+            $srcRows = array_map(fn ($iid) => [
+                'event_id' => $this->event->id,
+                'kind' => 'whatsapp',
+                'whatsapp_inbox_id' => $iid,
+                'created_at' => $now,
+            ], $chunk);
+            DB::table('media_sources')->insert($srcRows);
+        }
+
+        $srcIds = DB::table('media_sources')->where('event_id', $this->event->id)->orderBy('id')->pluck('id')->all();
+        $seq = 0;
+        foreach (array_chunk($srcIds, 500) as $chunk) {
+            $mediaRows = [];
+            foreach ($chunk as $sid) {
+                $seq++;
+                $mediaRows[] = [
+                    'public_id' => sprintf('01scale%019d', $seq),
+                    'event_id' => $this->event->id,
+                    'source_id' => $sid,
+                    'media_type' => 'image',
+                    'mime' => 'image/jpeg',
+                    'width' => 1600,
+                    'height' => 1067,
+                    'bytes' => 100000,
+                    'storage_key' => 'originals/scale/'.$seq.'.jpg',
+                    'processing_status' => 'ready',
+                    'safety_status' => 'approved',
+                    'first_published_at' => $now,
+                    'published_sequence' => $seq,
+                    'public_version' => 1,
+                    'active_generation' => 1,
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ];
+            }
+            DB::table('media')->insert($mediaRows);
+        }
+
+        $mediaIds = DB::table('media')->where('event_id', $this->event->id)->orderBy('id')->pluck('id')->all();
+        foreach (array_chunk($mediaIds, 500) as $chunk) {
+            $edRows = [];
+            $varRows = [];
+            foreach ($chunk as $mid) {
+                $edRows[] = ['media_id' => $mid, 'hidden' => false, 'featured' => false, 'revision' => 0, 'updated_at' => $now];
+                $varRows[] = [
+                    'media_id' => $mid,
+                    'variant_key' => 'thumb_320',
+                    'generation' => 1,
+                    'storage_key' => 'variants/scale/'.$mid.'/thumb_320.jpg',
+                    'mime' => 'image/jpeg',
+                    'width' => 320,
+                    'height' => 213,
+                    'bytes' => 12000,
+                    'checksum_sha256' => str_repeat('a', 64),
+                    'confirmed' => true,
+                    'created_at' => $now,
+                ];
+            }
+            DB::table('media_editorial')->insert($edRows);
+            DB::table('media_variants')->insert($varRows);
+        }
+
+        DB::table('event_counters')->where('event_id', $this->event->id)->update([
+            'last_published_seq' => $totalItems,
+            'last_change_seq' => $totalItems,
+        ]);
+
+        // ADM09: Admin keyset pagination loads > 60 items across 2 pages of 48 with zero overlap
+        $p1 = $this->actingAs($this->admin)->getJson('/api/admin/media?limit=48')->assertOk()->json();
+        self::assertCount(48, $p1['items']);
+        self::assertTrue($p1['has_more']);
+        self::assertNotNull($p1['next_cursor_id']);
+
+        $p2 = $this->actingAs($this->admin)->getJson('/api/admin/media?limit=48&cursor_id='.$p1['next_cursor_id'])->assertOk()->json();
+        self::assertCount(48, $p2['items']);
+        self::assertEmpty(array_intersect(array_column($p1['items'], 'id'), array_column($p2['items'], 'id')));
+
+        // Admin search hits specific guest out of 3,000 items
+        $search = $this->actingAs($this->admin)->getJson('/api/admin/media?q=Convidado%202999')->assertOk()->json();
+        self::assertCount(1, $search['items']);
+        self::assertSame('Convidado 2999', $search['items'][0]['senderName']);
+
+        // ADM15: Public gallery over 3,000 items returns total=3000, ETag, and 304 conditional hit
+        $gal = $this->getJson('/api/public/gallery/media?limit=24')->assertOk();
+        self::assertSame(3000, (int) $gal->json('total'));
+        self::assertCount(24, $gal->json('items'));
+        $this->withHeader('If-None-Match', (string) $gal->headers->get('ETag'))
+            ->get('/api/public/gallery/media?limit=24')
+            ->assertStatus(304);
     }
 
     private function createSyntheticJpegBytes(int $w, int $h): string

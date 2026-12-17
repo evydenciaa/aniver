@@ -4,6 +4,8 @@ declare(strict_types=1);
 namespace App\Modules\Processing\Services;
 
 use App\Modules\Media\Services\StorageService;
+use DateTimeImmutable;
+use DateTimeZone;
 use RuntimeException;
 use Symfony\Component\Process\Process;
 
@@ -75,13 +77,47 @@ class ImageProcessor
             [$width, $height] = [$height, $width];
         }
 
+        $capturedAt = $this->extractExifCapturedAt($out);
+
         return [
             'width' => $width,
             'height' => $height,
             'orientation' => $orientation,
             'has_icc' => $hasIcc,
             'color_space' => $colorSpace,
+            'captured_at' => $capturedAt,
         ];
+    }
+
+    private function extractExifCapturedAt(string $vipsHeaderOut): ?string
+    {
+        $raw = null;
+        if (preg_match('/^exif-ifd2-DateTimeOriginal:\s*([0-9]{4}:[0-9]{2}:[0-9]{2}\s+[0-9]{2}:[0-9]{2}:[0-9]{2})/m', $vipsHeaderOut, $m)) {
+            $raw = $m[1];
+        } elseif (preg_match('/^exif-ifd0-DateTime:\s*([0-9]{4}:[0-9]{2}:[0-9]{2}\s+[0-9]{2}:[0-9]{2}:[0-9]{2})/m', $vipsHeaderOut, $m)) {
+            $raw = $m[1];
+        }
+        if ($raw === null || str_starts_with($raw, '0000:')) {
+            return null;
+        }
+        $tz = new DateTimeZone('America/Sao_Paulo');
+        if (preg_match('/^exif-ifd2-OffsetTimeOriginal:\s*([+-][0-9]{2}:[0-9]{2}|Z)/m', $vipsHeaderOut, $om)) {
+            try {
+                $tz = new DateTimeZone($om[1]);
+            } catch (\Throwable) {
+                $tz = new DateTimeZone('America/Sao_Paulo');
+            }
+        }
+        $dt = DateTimeImmutable::createFromFormat('Y:m:d H:i:s', $raw, $tz);
+        if ($dt === false) {
+            return null;
+        }
+        $year = (int) $dt->format('Y');
+        if ($year < 2000 || $year > 2100) {
+            return null;
+        }
+
+        return $dt->setTimezone(new DateTimeZone('UTC'))->format(DATE_ATOM);
     }
 
     /**
@@ -176,6 +212,7 @@ class ImageProcessor
         return [
             'width' => $meta['width'],
             'height' => $meta['height'],
+            'captured_at' => $meta['captured_at'],
             'variants' => $variants,
         ];
     }

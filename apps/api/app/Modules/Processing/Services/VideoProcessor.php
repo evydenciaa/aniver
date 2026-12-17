@@ -4,6 +4,8 @@ declare(strict_types=1);
 namespace App\Modules\Processing\Services;
 
 use App\Modules\Media\Services\StorageService;
+use DateTimeImmutable;
+use DateTimeZone;
 use RuntimeException;
 use Symfony\Component\Process\Process;
 
@@ -96,10 +98,25 @@ class VideoProcessor
             && max($width, $height) <= 1920
             && ($aCodec === null || $aCodec === 'aac');
 
+        $capturedAt = null;
+        $rawCreated = $json['format']['tags']['creation_time'] ?? $video['tags']['creation_time'] ?? null;
+        if (is_string($rawCreated) && trim($rawCreated) !== '') {
+            try {
+                $dt = new DateTimeImmutable(trim($rawCreated));
+                $yr = (int) $dt->format('Y');
+                if ($yr >= 2000 && $yr <= 2100) {
+                    $capturedAt = $dt->setTimezone(new DateTimeZone('UTC'))->format(DATE_ATOM);
+                }
+            } catch (\Throwable) {
+                $capturedAt = null;
+            }
+        }
+
         return [
             'width' => $width,
             'height' => $height,
             'duration_ms' => $durationMs,
+            'captured_at' => $capturedAt,
             'video_codec' => $vCodec,
             'pix_fmt' => $pixFmt,
             'audio_codec' => $aCodec,
@@ -200,6 +217,7 @@ class VideoProcessor
                 'width' => $outInfo['width'],
                 'height' => $outInfo['height'],
                 'duration_ms' => $outInfo['duration_ms'],
+                'captured_at' => $info['captured_at'],
                 'variants' => $variants,
             ];
         } finally {

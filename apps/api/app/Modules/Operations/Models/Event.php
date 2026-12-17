@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace App\Modules\Operations\Models;
 
+use App\Modules\Operations\Services\EventCacheService;
 use Illuminate\Database\Eloquent\Model;
 
 class Event extends Model
@@ -32,6 +33,15 @@ class Event extends Model
             'quota_bytes' => 'integer',
             'used_bytes' => 'integer',
         ];
+    }
+
+    protected static function booted(): void
+    {
+        $flush = static function (self $event): void {
+            app(EventCacheService::class)->invalidate((int) $event->id, (string) $event->slug);
+        };
+        static::saved($flush);
+        static::deleted($flush);
     }
 
     public static function current(): ?self

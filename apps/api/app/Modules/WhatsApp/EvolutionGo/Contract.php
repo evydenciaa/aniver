@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace App\Modules\WhatsApp\EvolutionGo;
 
+use DateTimeImmutable;
+use DateTimeZone;
 use InvalidArgumentException;
 
 /**
@@ -43,6 +45,7 @@ final class Contract
         if (!is_string($p['event'] ?? null) || strtolower($p['event']) !== 'message') return $ignore('event');
         $d = $p['data'] ?? null;
         if (!is_array($d)) return $ignore('shape');
+        if (self::field($d, 'IsUnavailable') === true) return $ignore('unavailable_message');
         $i = self::field($d, 'Info');
         $m = self::field($d, 'Message');
         if (!is_array($i) || !is_array($m)) return $ignore('shape');
@@ -71,16 +74,54 @@ final class Contract
         $text = $kind === 'text' ? ($m['conversation'] ?? $m['extendedTextMessage']['text'] ?? null) : ($media['caption'] ?? null);
         if ($kind === 'text' && !is_string($text)) return $ignore('unsupported');
         $text = is_string($text) ? substr($text,0,4096) : null;
+        $senderName = self::extractSenderName($i);
+        $providerSentAt = self::extractTimestamp($i);
         $key = ['instanceId'=>$instance,'groupJid'=>$group,'messageId'=>$id,'participant'=>$sender,'senderAlt'=>self::jid(self::field($i,'SenderAlt')),'fromMe'=>$fromMe];
-        if ($kind === 'text') return ['decision'=>'text','key'=>$key,'text'=>$text,'quotedId'=>is_string($d['quoted']['stanzaID'] ?? null)?$d['quoted']['stanzaID']:null];
+        if ($kind === 'text') return ['decision'=>'text','key'=>$key,'text'=>$text,'senderName'=>$senderName,'providerSentAt'=>$providerSentAt,'quotedId'=>is_string($d['quoted']['stanzaID'] ?? null)?$d['quoted']['stanzaID']:null];
         // Support provider storage URL or inline base64 across Evolution Go 0.7.3 nesting levels; NEVER use encrypted imageMessage.url directly
         $url = $m['mediaUrl'] ?? $d['mediaUrl'] ?? null;
         $inline = $m['base64'] ?? $d['base64'] ?? $p['base64'] ?? null;
         $ref = is_string($url)&&$url!=='' ? ['kind'=>'storage_url','value'=>$url] :
             (is_string($inline)&&$inline!=='' ? ['kind'=>'inline_base64','value'=>$inline] :
                 ['kind'=>'provider_download','value'=>['message'=>[$kind.'Message'=>$media]]]);
-        return ['decision'=>'media','key'=>$key,'type'=>$kind,'caption'=>$text,'mediaRef'=>$ref,
+        return ['decision'=>'media','key'=>$key,'type'=>$kind,'caption'=>$text,'senderName'=>$senderName,'providerSentAt'=>$providerSentAt,'mediaRef'=>$ref,
             'fallback'=>['message'=>[$kind.'Message'=>$media]]];
+    }
+
+    private static function extractSenderName(array $info): ?string
+    {
+        $raw = self::field($info, 'PushName');
+        if (!is_string($raw)) return null;
+        $clean = trim((string) preg_replace('/[\x00-\x1F\x7F]+/u', ' ', $raw));
+        if ($clean === '') return null;
+        return function_exists('mb_substr') ? mb_substr($clean, 0, 120) : substr($clean, 0, 120);
+    }
+
+    private static function extractTimestamp(array $info): ?string
+    {
+        $raw = self::field($info, 'Timestamp');
+        if (is_int($raw) || (is_string($raw) && ctype_digit($raw))) {
+            $ts = (int) $raw;
+            if ($ts > 1_000_000_000_000) {
+                $ts = (int) floor($ts / 1000);
+            }
+            if ($ts >= 946_684_800 && $ts <= 4_102_444_800) {
+                return (new DateTimeImmutable('@'.$ts))->setTimezone(new DateTimeZone('UTC'))->format(DATE_ATOM);
+            }
+            return null;
+        }
+        if (is_string($raw) && trim($raw) !== '') {
+            try {
+                $dt = new DateTimeImmutable(trim($raw));
+                $year = (int) $dt->format('Y');
+                if ($year >= 2000 && $year <= 2100) {
+                    return $dt->setTimezone(new DateTimeZone('UTC'))->format(DATE_ATOM);
+                }
+            } catch (\Throwable) {
+                return null;
+            }
+        }
+        return null;
     }
 
     private static function target(array $k, string $instance, string $group, bool $allowFromMe = false): array

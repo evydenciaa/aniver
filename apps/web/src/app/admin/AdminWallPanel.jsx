@@ -1,0 +1,118 @@
+import React from 'react';
+import {Monitor, Pause, Play, SkipForward, SlidersHorizontal, Trash2, Tv} from 'lucide-react';
+
+export function AdminWallPanel({wallSnap, onPatchWall, onSendCommand, onPairWall}) {
+  const desired = wallSnap?.desired ?? {};
+
+  return (
+    <div className="admin-panel-card" style={{marginTop: 12}} data-testid="admin-wall-panel">
+      <h2><Tv size={16} /> Controle remoto do telão</h2>
+      <div className="admin-row-wrap">
+        {[['waiting', 'Boas-vindas'], ['live', 'Reproduzir'], ['ended', 'Encerramento']].map(([m, label]) => (
+          <button
+            key={m}
+            type="button"
+            className={'mini-btn ' + (desired.mode === m ? 'gold' : '')}
+            onClick={() => void onPatchWall({mode: m})}
+          >
+            {label}
+          </button>
+        ))}
+        <button type="button" className="mini-btn" onClick={() => void onPatchWall({paused: !desired.paused})}>
+          {desired.paused ? <Play size={14} /> : <Pause size={14} />} {desired.paused ? 'Continuar' : 'Pausar'}
+        </button>
+        <button type="button" className="mini-btn" onClick={() => void onSendCommand('skip')}>
+          <SkipForward size={14} /> Avançar agora
+        </button>
+        <button type="button" className="mini-btn" onClick={() => void onSendCommand('clear_cache')}>
+          <Trash2 size={14} /> Limpar cache TV
+        </button>
+      </div>
+
+      <div className="setting" style={{margin: 0}}>
+        <SlidersHorizontal size={20} />
+        <div>
+          <strong>Frequência dos destaques</strong>
+          <p>1 destaque extra a cada N mídias</p>
+        </div>
+        <div className="admin-row-wrap">
+          {[3, 5, 10, 15].map((n) => (
+            <button
+              key={n}
+              type="button"
+              className={'mini-btn ' + ((desired.feature_interval ?? 5) === n ? 'gold' : '')}
+              onClick={() => void onPatchWall({feature_interval: n})}
+            >
+              {n}
+            </button>
+          ))}
+          <select
+            aria-label="Intervalo dos destaques"
+            value={desired.feature_interval ?? 5}
+            onChange={(e) => void onPatchWall({feature_interval: Number(e.target.value)})}
+          >
+            {Array.from({length: 30}, (_, i) => <option key={i + 1} value={i + 1}>{i + 1}</option>)}
+          </select>
+        </div>
+      </div>
+
+      <div className="setting" style={{margin: 0}}>
+        <Monitor size={20} />
+        <div>
+          <strong>Tempo por foto e vídeos</strong>
+          <p>Duração de exibição na TV Full HD</p>
+        </div>
+        <div className="admin-row-wrap">
+          <select
+            aria-label="Segundos por foto"
+            value={desired.photo_seconds ?? 6}
+            onChange={(e) => void onPatchWall({photo_seconds: Number(e.target.value)})}
+          >
+            {[4, 5, 6, 8, 10, 12, 15, 20].map((s) => <option key={s} value={s}>{s}s/foto</option>)}
+          </select>
+          <select
+            aria-label="Política de vídeo"
+            value={desired.video_policy ?? 'muted'}
+            onChange={(e) => void onPatchWall({video_policy: e.target.value})}
+          >
+            <option value="muted">Vídeo mudo</option>
+            <option value="auto">Vídeo com som</option>
+            <option value="skip">Pular vídeos</option>
+          </select>
+        </div>
+      </div>
+
+      <div className="admin-row-wrap">
+        <button type="button" className="mini-btn gold" onClick={onPairWall}>
+          Parear este navegador como TV oficial
+        </button>
+      </div>
+
+      <h3>TVs reportadas (heartbeat real)</h3>
+      {(wallSnap?.reported_sessions ?? []).length === 0 ? (
+        <p className="small muted">Nenhuma TV pareada reportando heartbeat ainda.</p>
+      ) : (
+        wallSnap.reported_sessions.map((s) => (
+          <div key={s.session_id} className="policy-box" style={{justifyContent: 'space-between'}}>
+            <span>{s.player_id} · seq #{s.heartbeat_seq} · {s.age_seconds}s atrás</span>
+            <span className="state-pill" data-s={s.health === 'online' ? 'published' : 'failed'}>{s.health}</span>
+          </div>
+        ))
+      )}
+
+      {(wallSnap?.commands ?? []).length > 0 && (
+        <>
+          <h3>Últimos comandos remotos</h3>
+          {wallSnap.commands.slice(0, 5).map((c) => (
+            <div key={c.command_id} className="policy-box" style={{justifyContent: 'space-between'}}>
+              <span>{c.player_id} · {c.action}</span>
+              <span className="state-pill" data-s={c.status === 'acknowledged' ? 'published' : c.status === 'failed' ? 'failed' : 'processing'}>
+                {c.status}
+              </span>
+            </div>
+          ))}
+        </>
+      )}
+    </div>
+  );
+}

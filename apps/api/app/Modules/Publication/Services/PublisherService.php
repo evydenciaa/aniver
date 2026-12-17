@@ -7,6 +7,7 @@ use App\Modules\Inbound\Jobs\SendWhatsAppOutboundJob;
 use App\Modules\Media\Services\ProjectionBuilder;
 use App\Modules\Operations\Models\Event;
 use App\Modules\Operations\Services\AuditLogService;
+use App\Modules\Operations\Services\EventCacheService;
 use App\Modules\WhatsApp\EvolutionGo\Contract;
 use App\Modules\WhatsApp\EvolutionGo\EvolutionGoClient;
 use Illuminate\Support\Carbon;
@@ -25,6 +26,7 @@ class PublisherService
         private readonly ProjectionBuilder $projections,
         private readonly EvolutionGoClient $evogo,
         private readonly AuditLogService $audit,
+        private readonly EventCacheService $eventCache,
     ) {}
 
     /**
@@ -252,6 +254,7 @@ class PublisherService
         }, 5);
 
         if ($result !== null) {
+            $this->eventCache->invalidate((int) $result['event_id']);
             $this->audit->record('publication', 'published', 'info', [
                 'media_type' => $result['media_type'],
                 'source_kind' => $result['source_kind'],

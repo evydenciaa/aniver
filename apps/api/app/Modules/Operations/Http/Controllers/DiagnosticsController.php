@@ -86,6 +86,27 @@ class DiagnosticsController
             $schedulerLastRun = null;
         }
 
+        $processing = (int) ($counts['received'] ?? 0)
+            + (int) ($counts['downloading'] ?? 0)
+            + (int) ($counts['queued'] ?? 0)
+            + (int) ($counts['processing'] ?? 0)
+            + (int) ($counts['retrying'] ?? 0);
+
+        $failed = (int) DB::table('media')
+            ->where('event_id', $event->id)
+            ->where(function ($q): void {
+                $q->where('processing_status', 'failed')
+                    ->orWhere('safety_status', 'quarantined');
+            })
+            ->count();
+
+        $wallSetting = DB::table('wall_settings')->where('event_id', $event->id)->first(['mode', 'paused', 'revision']);
+        $wallOnline = (int) DB::table('wall_player_sessions')
+            ->where('event_id', $event->id)
+            ->where('status', '!=', 'replaced')
+            ->where('last_seen_at', '>=', now()->subSeconds((int) config('aniver.wall.heartbeat_degraded_seconds', 45)))
+            ->count();
+
         $waSettings = $event->whatsappSettings();
 
         return response()->json([
@@ -102,7 +123,14 @@ class DiagnosticsController
                 'published' => $published,
                 'featured' => $featured,
                 'hidden' => $hidden,
+                'processing' => $processing,
+                'failed' => $failed,
                 'by_status' => $counts,
+            ],
+            'wall' => [
+                'mode' => (string) ($wallSetting->mode ?? 'live'),
+                'paused' => (bool) ($wallSetting->paused ?? false),
+                'online_sessions' => $wallOnline,
             ],
             'counters' => [
                 'last_published_seq' => (int) ($counters->last_published_seq ?? 0),

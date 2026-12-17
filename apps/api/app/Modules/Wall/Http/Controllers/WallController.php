@@ -5,82 +5,103 @@ namespace App\Modules\Wall\Http\Controllers;
 
 use App\Modules\Media\Services\ProjectionBuilder;
 use App\Modules\Operations\Models\Event;
+use App\Modules\Operations\Services\EventCacheService;
 use App\Modules\Publication\Jobs\DispatchOutboxJob;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Symfony\Component\HttpFoundation\Response;
 
 class WallController
 {
     public function __construct(
         private readonly ProjectionBuilder $projections,
+        private readonly EventCacheService $eventCache,
     ) {}
 
-    public function publicState(): JsonResponse
+    public function publicState(Request $request): Response
     {
-        $event = Event::current();
+        $event = $this->eventCache->currentMeta();
         if ($event === null) {
             return response()->json(['error' => 'event_unavailable'], 503);
         }
 
-        $wm = (int) (DB::table('event_counters')->where('event_id', $event->id)->value('last_change_seq') ?? 0);
-        $rev = (int) (DB::table('wall_settings')->where('event_id', $event->id)->value('revision') ?? 1);
+        $eventId = $event['id'];
+        $ver = $this->eventCache->versions($eventId);
+        $wm = $ver['wm'];
+        $rev = $ver['wall_rev'];
+        $etag = "W/\"ws-{$eventId}-{$wm}-{$rev}\"";
 
-        $state = Cache::remember("wall_state:{$event->id}:{$wm}:{$rev}", 15, fn (): array => DB::transaction(function () use ($event): array {
-            $watermark = (int) (DB::table('event_counters')->where('event_id', $event->id)->value('last_change_seq') ?? 0);
-            $settings = DB::table('wall_settings')->where('event_id', $event->id)->first();
+        if ($request->headers->get('If-None-Match') === $etag) {
+            return response('', 304, [
+                'ETag' => $etag,
+                'Cache-Control' => 'private, no-cache',
+            ]);
+        }
 
-            $rows = DB::table('media')
-                ->join('media_editorial', 'media_editorial.media_id', '=', 'media.id')
-                ->where('media.event_id', $event->id)
-                ->whereNotNull('media.published_sequence')
-                ->whereNotNull('media.first_published_at')
-                ->where('media.processing_status', 'ready')
-                ->where('media.safety_status', 'approved')
-                ->where('media_editorial.hidden', false)
-                ->orderByDesc('media.published_sequence')
-                ->limit(500)
-                ->select([
-                    'media.id',
-                    'media.public_id',
-                    'media.media_type',
-                    'media.mime',
-                    'media.width',
-                    'media.height',
-                    'media.duration_ms',
-                    'media.published_sequence',
-                    'media.public_version',
-                    'media.active_generation',
-                    'media.first_published_at',
-                    'media.processing_status',
-                    'media.safety_status',
-                    'media_editorial.hidden',
-                    'media_editorial.featured',
-                    'media_editorial.feature_sequence',
-                    'media_editorial.revision as editorial_revision',
-                ])
-                ->get();
+        $jsonBody = Cache::remember("wall_state_json:{$eventId}:{$wm}:{$rev}", 20, function () use ($eventId): string {
+            $state = DB::transaction(function () use ($eventId): array {
+                $watermark = (int) (DB::table('event_counters')->where('event_id', $eventId)->value('last_change_seq') ?? 0);
+                $settings = DB::table('wall_settings')->where('event_id', $eventId)->first();
 
-            return [
-                'watermark' => $watermark,
-                'server_time' => now()->toIso8601String(),
-                'settings' => [
-                    'revision' => (int) ($settings->revision ?? 1),
-                    'mode' => (string) ($settings->mode ?? 'live'),
-                    'paused' => (bool) ($settings->paused ?? false),
-                    'feature_enabled' => (bool) ($settings->feature_enabled ?? true),
-                    'feature_interval' => (int) ($settings->feature_interval ?? 5),
-                    'feature_unit' => (string) ($settings->feature_unit ?? 'media'),
-                    'photo_seconds' => (int) ($settings->photo_seconds ?? 6),
-                    'video_policy' => (string) ($settings->video_policy ?? 'muted'),
-                ],
-                'items' => $this->projections->buildMany($rows),
-            ];
-        }));
+                $rows = DB::table('media')
+                    ->join('media_editorial', 'media_editorial.media_id', '=', 'media.id')
+                    ->where('media.event_id', $eventId)
+                    ->whereNotNull('media.published_sequence')
+                    ->whereNotNull('media.first_published_at')
+                    ->where('media.processing_status', 'ready')
+                    ->where('media.safety_status', 'approved')
+                    ->where('media_editorial.hidden', false)
+                    ->orderByDesc('media.published_sequence')
+                    ->limit(500)
+                    ->select([
+                        'media.id',
+                        'media.public_id',
+                        'media.media_type',
+                        'media.mime',
+                        'media.width',
+                        'media.height',
+                        'media.duration_ms',
+                        'media.published_sequence',
+                        'media.public_version',
+                        'media.active_generation',
+                        'media.first_published_at',
+                        'media.processing_status',
+                        'media.safety_status',
+                        'media_editorial.hidden',
+                        'media_editorial.featured',
+                        'media_editorial.feature_sequence',
+                        'media_editorial.revision as editorial_revision',
+                    ])
+                    ->get();
 
-        return response()->json($state);
+                return [
+                    'watermark' => $watermark,
+                    'server_time' => now()->toIso8601String(),
+                    'settings' => [
+                        'revision' => (int) ($settings->revision ?? 1),
+                        'mode' => (string) ($settings->mode ?? 'live'),
+                        'paused' => (bool) ($settings->paused ?? false),
+                        'feature_enabled' => (bool) ($settings->feature_enabled ?? true),
+                        'feature_interval' => (int) ($settings->feature_interval ?? 5),
+                        'feature_unit' => (string) ($settings->feature_unit ?? 'media'),
+                        'photo_seconds' => (int) ($settings->photo_seconds ?? 6),
+                        'video_policy' => (string) ($settings->video_policy ?? 'muted'),
+                    ],
+                    'items' => $this->projections->buildMany($rows),
+                ];
+            });
+
+            return (string) json_encode($state, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        });
+
+        return response($jsonBody, 200, [
+            'Content-Type' => 'application/json',
+            'ETag' => $etag,
+            'Cache-Control' => 'private, no-cache',
+        ]);
     }
 
     /**
@@ -346,6 +367,8 @@ class WallController
         if (!empty($res['conflict'])) {
             return response()->json(['error' => 'revision_conflict', 'current' => $res['current']], 409);
         }
+
+        $this->eventCache->invalidate((int) $event->id, (string) $event->slug);
 
         if (!empty($res['outbox_id'])) {
             DispatchOutboxJob::dispatch((int) $res['outbox_id'])->onQueue('realtime');

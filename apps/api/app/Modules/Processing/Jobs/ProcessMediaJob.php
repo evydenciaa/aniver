@@ -13,6 +13,7 @@ use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use RuntimeException;
 use Throwable;
@@ -101,10 +102,15 @@ class ProcessMediaJob implements ShouldQueue
                     ->update(['state' => 'processing', 'updated_at' => now()]);
             }
 
+            $queueWaitMs = ($run !== null && $run->created_at)
+                ? max(0, (int) round(Carbon::parse((string) $run->created_at)->diffInMilliseconds(now())))
+                : ($media->created_at ? max(0, (int) round(Carbon::parse((string) $media->created_at)->diffInMilliseconds(now()))) : null);
+
             return [
                 'media' => $media,
                 'source' => $source,
                 'fencing_token' => $fencing,
+                'queue_wait_ms' => $queueWaitMs,
             ];
         });
 
@@ -115,6 +121,7 @@ class ProcessMediaJob implements ShouldQueue
         $media = $claimed['media'];
         $source = $claimed['source'];
         $fencing = $claimed['fencing_token'];
+        $queueWaitMs = $claimed['queue_wait_ms'] ?? null;
         $startedAt = microtime(true);
 
         try {
@@ -190,6 +197,7 @@ class ProcessMediaJob implements ShouldQueue
                     'width' => $res['width'],
                     'height' => $res['height'],
                     'duration_ms' => $res['duration_ms'],
+                    'captured_at' => $res['captured_at'] ?? $currentMedia->captured_at,
                     'processing_status' => 'ready',
                     'safety_status' => $nextSafety,
                     'active_generation' => $this->generation,
@@ -227,9 +235,11 @@ class ProcessMediaJob implements ShouldQueue
                 'width' => $res['width'],
                 'height' => $res['height'],
                 'duration_ms_media' => $res['duration_ms'],
+                'has_captured_at' => !empty($res['captured_at']),
                 'variant_count' => count($res['variants']),
                 'source_kind' => $source?->kind ?? 'unknown',
                 'generation' => $this->generation,
+                'queue_wait_ms' => $queueWaitMs,
             ], (int) $media->event_id, (string) $media->public_id, $source?->whatsapp_inbox_id ? (int) $source->whatsapp_inbox_id : null, durationMs: $durationMs);
 
             // 4. Publish immediately on dedicated publish flow (do not wait for whole batch!)

@@ -4,6 +4,8 @@ declare(strict_types=1);
 namespace App\Modules\Editorial\Services;
 
 use App\Modules\Media\Services\ProjectionBuilder;
+use App\Modules\Operations\Services\AuditLogService;
+use App\Modules\Operations\Services\EventCacheService;
 use App\Modules\Processing\Jobs\ProcessMediaJob;
 use App\Modules\Publication\Jobs\DispatchOutboxJob;
 use Illuminate\Support\Facades\DB;
@@ -17,6 +19,8 @@ class EditorialService
 {
     public function __construct(
         private readonly ProjectionBuilder $projections,
+        private readonly AuditLogService $audit,
+        private readonly EventCacheService $eventCache,
     ) {}
 
     public function mutate(
@@ -82,6 +86,12 @@ class EditorialService
             }
 
             if ($expectedRevision !== null && (int) $editorial->revision !== $expectedRevision) {
+                $this->audit->record('editorial', 'conflict_409', 'warning', [
+                    'action' => $action,
+                    'expected_revision' => $expectedRevision,
+                    'current_revision' => (int) $editorial->revision,
+                ], $eventId, $mediaPublicId, actorId: $actorId);
+
                 throw new RuntimeException('revision_conflict:'.((int) $editorial->revision), 409);
             }
 
@@ -340,6 +350,18 @@ class EditorialService
                 'payload' => $payload,
             ];
         }, 5);
+
+        if (!$result['replayed']) {
+            $this->eventCache->invalidate($eventId);
+            $p = $result['payload'];
+            $this->audit->record('editorial', $action, 'info', [
+                'hidden' => $p['hidden'],
+                'featured' => $p['featured'],
+                'revision' => $p['revision'],
+                'public_version' => $p['public_version'],
+                'change_sequence' => $p['change_sequence'],
+            ], $eventId, $mediaPublicId, actorId: $actorId);
+        }
 
         if ($result['outbox_id'] !== null) {
             DispatchOutboxJob::dispatch($result['outbox_id'])->onQueue('realtime');

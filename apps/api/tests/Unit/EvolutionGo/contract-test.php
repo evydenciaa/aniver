@@ -29,6 +29,11 @@ check($resSelfTxt['decision']==='ignore'&&($resSelfTxt['reason']??'')==='own_tex
 $pDataB64=fixture('V-DATA-B64','video');unset($pDataB64['data']['Message']['base64']);$pDataB64['data']['base64']='AA==';$pDataB64['data']['Info']['IsFromMe']=true;
 $resDataB64=Contract::normalize($pDataB64,$instance,$group,true);
 check($resDataB64['decision']==='media'&&$resDataB64['type']==='video'&&$resDataB64['mediaRef']['kind']==='inline_base64','own video with data.base64');
+$pMeta=fixture('P-META','image');$pMeta['data']['Info']['PushName']='  Ana Paula  ';$pMeta['data']['Info']['Timestamp']='2026-12-17T11:30:29-03:00';
+$resMeta=Contract::normalize($pMeta,$instance,$group);
+check($resMeta['senderName']==='Ana Paula'&&$resMeta['providerSentAt']==='2026-12-17T14:30:29+00:00','PushName and RFC3339 Timestamp extracted');
+$pUnavail=['event'=>'Message','instanceId'=>$instance,'data'=>['Info'=>['ID'=>'U1','IsFromMe'=>true,'IsGroup'=>false],'IsUnavailable'=>true]];
+check(Contract::normalize($pUnavail,$instance,$group,true)['reason']==='unavailable_message','unavailable placeholder classified explicitly');
 $p=fixture('P4','image');$p['data']['Info']['Chat']='200000000000000000@g.us';
 check(Contract::normalize($p,$instance,$group)['decision']==='ignore','wrong group');
 $p=fixture('P5','image');$p['data']['IsViewOnce']=true;

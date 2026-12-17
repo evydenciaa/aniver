@@ -4,7 +4,7 @@ declare(strict_types=1);
 namespace App\Modules\Gallery\Http\Controllers;
 
 use App\Modules\Media\Services\StorageService;
-use App\Modules\Operations\Models\Event;
+use App\Modules\Operations\Services\EventCacheService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Symfony\Component\HttpFoundation\Response;
@@ -31,6 +31,7 @@ class MediaDeliveryController
 
     public function __construct(
         private readonly StorageService $storage,
+        private readonly EventCacheService $eventCache,
     ) {}
 
     public function show(Request $request, string $publicId, string $variantKey, int $generation): Response
@@ -39,20 +40,20 @@ class MediaDeliveryController
             return response()->json(['error' => 'not_found'], 404);
         }
 
-        $event = Event::current();
+        $event = $this->eventCache->currentMeta();
         if ($event === null) {
             return response()->json(['error' => 'not_found'], 404);
         }
 
         $isAdmin = $request->user()?->active === true;
-        if ($event->access_mode !== 'public_link' && !$isAdmin) {
+        if ($event['access_mode'] !== 'public_link' && !$isAdmin) {
             return response()->json(['error' => 'forbidden'], 403);
         }
 
         $row = DB::table('media')
             ->join('media_editorial', 'media_editorial.media_id', '=', 'media.id')
             ->join('media_variants', 'media_variants.media_id', '=', 'media.id')
-            ->where('media.event_id', $event->id)
+            ->where('media.event_id', $event['id'])
             ->where('media.public_id', $publicId)
             ->where('media_variants.variant_key', $variantKey)
             ->where('media_variants.generation', $generation)
@@ -83,8 +84,10 @@ class MediaDeliveryController
             return response()->json(['error' => 'not_found'], 404);
         }
 
-        $cacheControl = ($event->access_mode === 'public_link' && !$row->hidden)
-            ? 'public, max-age=31536000, immutable'
+        // Revocable media MUST revalidate with strong ETag rather than caching immutable for 1 year.
+        // Uses private, no-cache, must-revalidate (compatible with WallAssetCache while revoking hidden media immediately).
+        $cacheControl = ($event['access_mode'] === 'public_link' && !$row->hidden)
+            ? 'private, no-cache, must-revalidate'
             : 'private, no-store';
 
         $etag = '"'.substr((string) $row->checksum_sha256, 0, 24).'"';

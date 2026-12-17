@@ -11,6 +11,7 @@ use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
@@ -39,6 +40,10 @@ class DownloadWhatsAppMediaJob implements ShouldQueue
         if ($inbox === null || $media === null || $media->processing_status === 'ready') {
             return;
         }
+
+        $queueWaitMs = $inbox->created_at
+            ? max(0, (int) round(Carbon::parse((string) $inbox->created_at)->diffInMilliseconds(now())))
+            : null;
 
         if (empty($inbox->media_ref_encrypted)) {
             return;
@@ -92,18 +97,26 @@ class DownloadWhatsAppMediaJob implements ShouldQueue
             $origKey = $storage->originalKey((int) $media->event_id, (string) $media->public_id, $sniff['ext']);
             $stored = $storage->atomicMoveIntoStorage($tmpAbs, $origKey);
 
-            DB::transaction(function () use ($media, $sniff, $stored): void {
+            $applied = DB::transaction(function () use ($sniff, $stored): bool {
+                $locked = DB::table('media')->where('id', $this->mediaId)->lockForUpdate()->first();
+                if ($locked === null || $locked->processing_status === 'ready') {
+                    return false;
+                }
+                $previousBytes = (int) ($locked->bytes ?? 0);
+                $newBytes = (int) ($stored['bytes'] ?? 0);
+                $byteDelta = $previousBytes === 0 ? $newBytes : max(0, $newBytes - $previousBytes);
+
                 DB::table('media')->where('id', $this->mediaId)->update([
                     'media_type' => $sniff['kind'],
                     'mime' => $sniff['mime'],
-                    'bytes' => $stored['bytes'],
+                    'bytes' => $newBytes,
                     'storage_key' => $stored['storage_key'],
                     'checksum_sha256' => $stored['checksum_sha256'],
                     'processing_status' => 'queued',
                     'updated_at' => now(),
                 ]);
-                if (($stored['bytes'] ?? 0) > 0) {
-                    DB::table('events')->where('id', (int) $media->event_id)->increment('used_bytes', (int) $stored['bytes']);
+                if ($byteDelta > 0) {
+                    DB::table('events')->where('id', (int) $locked->event_id)->increment('used_bytes', $byteDelta);
                 }
                 DB::table('inbox_messages')->where('id', $this->inboxId)->update([
                     'status' => 'processed',
@@ -119,13 +132,20 @@ class DownloadWhatsAppMediaJob implements ShouldQueue
                     'created_at' => now(),
                     'updated_at' => now(),
                 ], ['media_id', 'stage', 'generation'], ['state', 'finished_at', 'updated_at']);
+
+                return true;
             });
+
+            if (!$applied) {
+                return;
+            }
 
             $audit->record('download', 'succeeded', 'info', [
                 'transport' => $usedTransport,
                 'media_type' => $sniff['kind'],
                 'mime' => $sniff['mime'],
                 'bytes' => $stored['bytes'],
+                'queue_wait_ms' => $queueWaitMs,
             ], (int) $media->event_id, (string) $media->public_id, $this->inboxId, durationMs: (int) round((microtime(true) - $startedAt) * 1000));
 
             $queue = $sniff['kind'] === 'video' ? 'video' : 'whatsapp-photo';

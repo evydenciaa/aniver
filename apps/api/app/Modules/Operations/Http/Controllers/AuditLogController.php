@@ -134,6 +134,12 @@ class AuditLogController
             'whatsapp_outbound' => $this->latencyStats($event->id, $since, 'whatsapp_outbound', 'sent', null),
         ];
 
+        $queueWait = [
+            'processing' => $this->contextMetricStats($event->id, $since, 'processing', 'succeeded', 'queue_wait_ms'),
+            'whatsapp_outbound' => $this->contextMetricStats($event->id, $since, 'whatsapp_outbound', 'sent', 'queue_wait_ms'),
+            'realtime' => $this->contextMetricStats($event->id, $since, 'realtime', 'dispatched', 'queue_wait_ms'),
+        ];
+
         return response()->json([
             'logs' => $logs,
             'summary' => [
@@ -142,6 +148,7 @@ class AuditLogController
                 'by_category' => array_map('intval', $byCategory),
                 'ignored_by_reason' => $ignoredByReason,
                 'latency_ms' => $latency,
+                'queue_wait_ms' => $queueWait,
                 'allow_from_me' => (bool) config('aniver.evogo.allow_from_me', false),
                 'max_inline_base64_bytes' => (int) config('aniver.evogo.max_inline_base64_bytes', 64 * 1024 * 1024),
             ],
@@ -172,6 +179,35 @@ class AuditLogController
             .'ROUND((percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms))::numeric)::int AS p95_ms, '
             .'MAX(duration_ms)::int AS max_ms'
         )->first();
+
+        return [
+            'samples' => (int) ($row->samples ?? 0),
+            'avg_ms' => isset($row->avg_ms) ? (int) $row->avg_ms : null,
+            'p95_ms' => isset($row->p95_ms) ? (int) $row->p95_ms : null,
+            'max_ms' => isset($row->max_ms) ? (int) $row->max_ms : null,
+        ];
+    }
+
+    private function contextMetricStats(
+        int $eventId,
+        mixed $since,
+        string $category,
+        string $action,
+        string $key,
+    ): array {
+        $row = DB::table('system_audit_logs')
+            ->where('event_id', $eventId)
+            ->where('created_at', '>=', $since)
+            ->where('category', $category)
+            ->where('action', $action)
+            ->whereRaw("(context_json->>?) ~ '^[0-9]+$'", [$key])
+            ->selectRaw(
+                "COUNT(*)::int AS samples, "
+                ."ROUND(AVG((context_json->>'{$key}')::bigint)::numeric)::int AS avg_ms, "
+                ."ROUND((percentile_cont(0.95) WITHIN GROUP (ORDER BY (context_json->>'{$key}')::bigint))::numeric)::int AS p95_ms, "
+                ."MAX((context_json->>'{$key}')::bigint)::int AS max_ms"
+            )
+            ->first();
 
         return [
             'samples' => (int) ($row->samples ?? 0),

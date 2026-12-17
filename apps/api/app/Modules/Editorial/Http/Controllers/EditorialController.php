@@ -8,10 +8,17 @@ use App\Modules\Media\Services\ProjectionBuilder;
 use App\Modules\Operations\Models\Event;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use RuntimeException;
 
+/**
+ * Authenticated operator/admin editorial listing, single-item refresh, and CAS mutations.
+ * Returns private operational attribution (sender name, operator, private filename, timestamps)
+ * strictly on authenticated admin routes — never leaked to public projections.
+ */
 class EditorialController
 {
     public function __construct(
@@ -28,114 +35,105 @@ class EditorialController
 
         $tab = (string) $request->query('tab', 'all');
         $kind = (string) $request->query('type', 'all');
-        $limit = max(1, min(100, (int) $request->query('limit', 40)));
-        $cursorId = (int) $request->query('cursor_id', 0);
+        $source = (string) $request->query('source', 'all');
+        $q = trim((string) $request->query('q', ''));
+        if (strlen($q) > 80) {
+            $q = mb_substr($q, 0, 80);
+        }
+        $limit = max(1, min(100, (int) $request->query('limit', 48)));
+        $cursorId = max(0, (int) $request->query('cursor_id', 0));
+        $sinceId = max(0, (int) $request->query('since_id', 0));
 
-        $query = DB::table('media')
-            ->join('media_editorial', 'media_editorial.media_id', '=', 'media.id')
-            ->join('media_sources', 'media_sources.id', '=', 'media.source_id')
-            ->where('media.event_id', $event->id);
+        $query = $this->baseQuery($event->id);
 
         if ($kind !== 'all' && in_array($kind, ['image', 'video'], true)) {
             $query->where('media.media_type', $kind);
         }
 
-        if ($tab === 'featured') {
+        if ($source !== 'all' && in_array($source, ['whatsapp', 'manual'], true)) {
+            $query->where('media_sources.kind', $source);
+        }
+
+        if ($tab === 'published') {
+            $query->whereNotNull('media.first_published_at')
+                ->where('media.processing_status', 'ready')
+                ->where('media.safety_status', 'approved')
+                ->where('media_editorial.hidden', false);
+        } elseif ($tab === 'featured') {
             $query->where('media_editorial.featured', true)->where('media_editorial.hidden', false);
         } elseif ($tab === 'hidden') {
             $query->where('media_editorial.hidden', true);
         } elseif ($tab === 'processing') {
             $query->whereIn('media.processing_status', ['received', 'downloading', 'queued', 'processing', 'retrying']);
         } elseif ($tab === 'failed') {
-            $query->where(function ($q): void {
-                $q->where('media.processing_status', 'failed')
+            $query->where(function ($sub): void {
+                $sub->where('media.processing_status', 'failed')
                     ->orWhere('media.safety_status', 'quarantined');
             });
         } elseif ($tab === 'pending') {
-            $query->where(function ($q): void {
-                $q->where('media.safety_status', '!=', 'approved')
+            $query->where(function ($sub): void {
+                $sub->where('media.safety_status', '!=', 'approved')
                     ->orWhere('media.processing_status', '!=', 'ready');
+            });
+        }
+
+        if ($q !== '') {
+            $escaped = str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $q);
+            $pattern = '%'.$escaped.'%';
+            $query->where(function ($sub) use ($pattern): void {
+                $sub->where('inbox_messages.sender_name', 'ilike', $pattern)
+                    ->orWhere('upload_files.original_name_private', 'ilike', $pattern)
+                    ->orWhere('upload_actors.name', 'ilike', $pattern)
+                    ->orWhere('upload_actors.username', 'ilike', $pattern)
+                    ->orWhere('media.public_id', 'ilike', $pattern);
             });
         }
 
         if ($cursorId > 0) {
             $query->where('media.id', '<', $cursorId);
         }
+        if ($sinceId > 0) {
+            $query->where('media.id', '>', $sinceId);
+        }
 
         $rows = $query
             ->orderByDesc('media.id')
             ->limit($limit + 1)
-            ->select([
-                'media.id',
-                'media.public_id',
-                'media.media_type',
-                'media.mime',
-                'media.width',
-                'media.height',
-                'media.duration_ms',
-                'media.bytes',
-                'media.processing_status',
-                'media.safety_status',
-                'media.published_sequence',
-                'media.public_version',
-                'media.active_generation',
-                'media.first_published_at',
-                'media.error_code',
-                'media.created_at',
-                'media_sources.kind as source_kind',
-                'media_sources.whatsapp_inbox_id',
-                'media_editorial.hidden',
-                'media_editorial.featured',
-                'media_editorial.feature_sequence',
-                'media_editorial.revision as editorial_revision',
-            ])
             ->get();
 
         $hasMore = $rows->count() > $limit;
         $slice = $hasMore ? $rows->slice(0, $limit)->values() : $rows;
-        $projected = $this->projections->buildMany($slice);
-
-        $waInboxIds = $slice
-            ->pluck('whatsapp_inbox_id')
-            ->filter()
-            ->map(static fn ($v) => (int) $v)
-            ->values()
-            ->all();
-        $waIntents = [];
-        if ($waInboxIds !== []) {
-            $intentRows = DB::table('reaction_intents')
-                ->whereIn('inbox_id', $waInboxIds)
-                ->orderByDesc('id')
-                ->get(['inbox_id', 'state', 'emoji', 'kind']);
-            foreach ($intentRows as $ir) {
-                $iid = (int) $ir->inbox_id;
-                if (!isset($waIntents[$iid])) {
-                    $waIntents[$iid] = $ir;
-                }
-            }
-        }
-
-        $items = [];
-        foreach ($slice as $idx => $row) {
-            $inboxId = $row->whatsapp_inbox_id !== null ? (int) $row->whatsapp_inbox_id : null;
-            $intent = $inboxId !== null ? ($waIntents[$inboxId] ?? null) : null;
-            $items[] = array_merge($projected[$idx], [
-                'sourceKind' => (string) $row->source_kind,
-                'whatsappInboxId' => $inboxId,
-                'reactionState' => $intent ? (string) $intent->state : null,
-                'reactionEmoji' => $intent?->emoji,
-                'processingStatus' => (string) $row->processing_status,
-                'safetyStatus' => (string) $row->safety_status,
-                'editorialRevision' => (int) $row->editorial_revision,
-                'errorCode' => $row->error_code,
-                'createdAt' => (string) $row->created_at,
-            ]);
-        }
+        $items = $this->hydrateAdminItems($slice);
 
         return response()->json([
             'items' => $items,
             'has_more' => $hasMore,
             'next_cursor_id' => $hasMore && $slice->isNotEmpty() ? (int) $slice->last()->id : null,
+            'latest_id' => $slice->isNotEmpty() ? (int) $slice->first()->id : null,
+            'server_time' => now()->toIso8601String(),
+        ]);
+    }
+
+    public function show(Request $request, string $publicId): JsonResponse
+    {
+        $event = Event::current();
+        if ($event === null) {
+            return response()->json(['error' => 'event_unavailable'], 503);
+        }
+
+        $row = $this->baseQuery($event->id)
+            ->where('media.public_id', $publicId)
+            ->first();
+
+        if ($row === null) {
+            return response()->json(['error' => 'media_not_found'], 404);
+        }
+
+        $items = $this->hydrateAdminItems(collect([$row]));
+
+        return response()->json([
+            'item' => $items[0],
+            'server_time' => now()->toIso8601String(),
         ]);
     }
 
@@ -169,8 +167,144 @@ class EditorialController
             if ($code < 400 || $code > 599) {
                 $code = 422;
             }
+            $msg = $e->getMessage();
+            $body = ['error' => $msg];
+            if ($code === 409 && str_starts_with($msg, 'revision_conflict:')) {
+                $body['error'] = 'revision_conflict';
+                $body['current_revision'] = (int) substr($msg, strlen('revision_conflict:'));
+            }
 
-            return response()->json(['error' => $e->getMessage()], $code);
+            return response()->json($body, $code);
+        }
+    }
+
+    private function baseQuery(int $eventId)
+    {
+        return DB::table('media')
+            ->join('media_editorial', 'media_editorial.media_id', '=', 'media.id')
+            ->join('media_sources', 'media_sources.id', '=', 'media.source_id')
+            ->leftJoin('inbox_messages', 'inbox_messages.id', '=', 'media_sources.whatsapp_inbox_id')
+            ->leftJoin('upload_files', 'upload_files.id', '=', 'media_sources.upload_file_id')
+            ->leftJoin('users as upload_actors', 'upload_actors.id', '=', 'upload_files.actor_id')
+            ->where('media.event_id', $eventId)
+            ->select([
+                'media.id',
+                'media.public_id',
+                'media.media_type',
+                'media.mime',
+                'media.width',
+                'media.height',
+                'media.duration_ms',
+                'media.captured_at',
+                'media.bytes',
+                'media.processing_status',
+                'media.safety_status',
+                'media.published_sequence',
+                'media.public_version',
+                'media.active_generation',
+                'media.first_published_at',
+                'media.error_code',
+                'media.created_at',
+                'media_sources.kind as source_kind',
+                'media_sources.whatsapp_inbox_id',
+                'inbox_messages.sender_name as wa_sender_name',
+                'inbox_messages.from_me as wa_from_me',
+                'inbox_messages.provider_sent_at as wa_sent_at',
+                'inbox_messages.received_at as wa_received_at',
+                'upload_files.original_name_private as manual_filename',
+                'upload_files.finalized_at as manual_received_at',
+                'upload_actors.name as manual_actor_name',
+                'upload_actors.username as manual_actor_username',
+                'media_editorial.hidden',
+                'media_editorial.featured',
+                'media_editorial.feature_sequence',
+                'media_editorial.revision as editorial_revision',
+            ]);
+    }
+
+    /**
+     * @param Collection<int, object> $slice
+     * @return array<int, array<string, mixed>>
+     */
+    private function hydrateAdminItems(Collection $slice): array
+    {
+        if ($slice->isEmpty()) {
+            return [];
+        }
+
+        $projected = $this->projections->buildMany($slice);
+
+        $waInboxIds = $slice
+            ->pluck('whatsapp_inbox_id')
+            ->filter()
+            ->map(static fn ($v) => (int) $v)
+            ->values()
+            ->all();
+        $waIntents = [];
+        if ($waInboxIds !== []) {
+            $intentRows = DB::table('reaction_intents')
+                ->whereIn('inbox_id', $waInboxIds)
+                ->orderByDesc('id')
+                ->get(['inbox_id', 'state', 'emoji', 'kind']);
+            foreach ($intentRows as $ir) {
+                $iid = (int) $ir->inbox_id;
+                if (!isset($waIntents[$iid])) {
+                    $waIntents[$iid] = $ir;
+                }
+            }
+        }
+
+        $items = [];
+        foreach ($slice as $idx => $row) {
+            $inboxId = $row->whatsapp_inbox_id !== null ? (int) $row->whatsapp_inbox_id : null;
+            $intent = $inboxId !== null ? ($waIntents[$inboxId] ?? null) : null;
+            $isWa = (string) $row->source_kind === 'whatsapp';
+
+            $senderName = $isWa
+                ? (is_string($row->wa_sender_name) && trim($row->wa_sender_name) !== '' ? trim($row->wa_sender_name) : null)
+                : (is_string($row->manual_actor_name) && trim($row->manual_actor_name) !== ''
+                    ? trim($row->manual_actor_name)
+                    : (is_string($row->manual_actor_username) && trim($row->manual_actor_username) !== '' ? trim($row->manual_actor_username) : null));
+
+            $receivedRaw = $isWa
+                ? ($row->wa_received_at ?? $row->created_at)
+                : ($row->manual_received_at ?? $row->created_at);
+
+            $items[] = array_merge($projected[$idx], [
+                'cursorId' => (int) $row->id,
+                'sourceKind' => (string) $row->source_kind,
+                'senderName' => $senderName,
+                'senderFromMe' => $isWa ? (bool) ($row->wa_from_me ?? false) : false,
+                'originalFilename' => !$isWa && is_string($row->manual_filename) ? $row->manual_filename : null,
+                'whatsappInboxId' => $inboxId,
+                'reactionState' => $intent ? (string) $intent->state : null,
+                'reactionEmoji' => $intent?->emoji,
+                'processingStatus' => (string) $row->processing_status,
+                'safetyStatus' => (string) $row->safety_status,
+                'editorialRevision' => (int) $row->editorial_revision,
+                'errorCode' => $row->error_code,
+                'createdAt' => $this->toIso($row->created_at),
+                'timestamps' => [
+                    'capturedAt' => $this->toIso($row->captured_at),
+                    'sentAt' => $isWa ? $this->toIso($row->wa_sent_at) : null,
+                    'receivedAt' => $this->toIso($receivedRaw),
+                    'publishedAt' => $this->toIso($row->first_published_at),
+                ],
+            ]);
+        }
+
+        return $items;
+    }
+
+    private function toIso(mixed $value): ?string
+    {
+        if ($value === null || $value === '') {
+            return null;
+        }
+        try {
+            return Carbon::parse((string) $value)->utc()->toIso8601String();
+        } catch (\Throwable) {
+            return (string) $value;
         }
     }
 }

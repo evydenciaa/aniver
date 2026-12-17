@@ -12,9 +12,11 @@ use Illuminate\Support\Facades\DB;
  */
 class ProjectionBuilder
 {
-    public function variantUrl(string $publicId, string $variantKey, int $generation): string
+    public function variantUrl(string $publicId, string $variantKey, int $generation, ?int $version = null): string
     {
-        return "/media/{$publicId}/{$variantKey}/{$generation}";
+        $base = "/media/{$publicId}/{$variantKey}/{$generation}";
+
+        return ($version !== null && $version > 0) ? "{$base}?v={$version}" : $base;
     }
 
     public function buildForMediaId(int $mediaId): ?array
@@ -95,6 +97,7 @@ class ProjectionBuilder
     {
         $publicId = (string) $row->public_id;
         $gen = (int) $row->active_generation;
+        $pubVer = (int) $row->public_version;
         $byKey = [];
         foreach ($variants as $v) {
             $byKey[(string) $v->variant_key] = $v;
@@ -115,14 +118,14 @@ class ProjectionBuilder
                 if (isset($byKey[$vk])) {
                     $v = $byKey[$vk];
                     $posterVariants[$alias] = [
-                        'src' => $this->variantUrl($publicId, $vk, $gen),
+                        'src' => $this->variantUrl($publicId, $vk, $gen, $pubVer),
                         'width' => (int) $v->width,
                         'height' => (int) $v->height,
                     ];
                 }
             }
             $videoVar = $byKey['video_mp4'] ?? null;
-            $src = $videoVar ? $this->variantUrl($publicId, 'video_mp4', $gen) : null;
+            $src = $videoVar ? $this->variantUrl($publicId, 'video_mp4', $gen, $pubVer) : null;
             $wallSrc = $src;
             $poster = $posterVariants['feed960']['src']
                 ?? $posterVariants['thumb640']['src']
@@ -141,7 +144,7 @@ class ProjectionBuilder
                 if (isset($byKey[$vk])) {
                     $v = $byKey[$vk];
                     $imageVariants[$alias] = [
-                        'src' => $this->variantUrl($publicId, $vk, $gen),
+                        'src' => $this->variantUrl($publicId, $vk, $gen, $pubVer),
                         'width' => (int) $v->width,
                         'height' => (int) $v->height,
                     ];
@@ -149,8 +152,8 @@ class ProjectionBuilder
             }
             $galleryVar = $byKey['gallery_1600'] ?? $byKey['feed_960'] ?? $byKey['thumb_640'] ?? null;
             $wallVar = $byKey['wall_1920'] ?? $galleryVar;
-            $src = $galleryVar ? $this->variantUrl($publicId, (string) $galleryVar->variant_key, $gen) : null;
-            $wallSrc = $wallVar ? $this->variantUrl($publicId, (string) $wallVar->variant_key, $gen) : $src;
+            $src = $galleryVar ? $this->variantUrl($publicId, (string) $galleryVar->variant_key, $gen, $pubVer) : null;
+            $wallSrc = $wallVar ? $this->variantUrl($publicId, (string) $wallVar->variant_key, $gen, $pubVer) : $src;
             $poster = null;
             $bytes = $galleryVar ? (int) $galleryVar->bytes : 0;
             $mime = 'image/jpeg';

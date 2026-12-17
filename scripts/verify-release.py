@@ -62,8 +62,8 @@ def main():
 
         verify_production_bundle_isolation()
 
-        # Verify full E01-E10 Playwright production suite exists and passes on real disposable stack
-        for spec in ("vertical.spec.mjs", "acceptance-suite.spec.mjs"):
+        # Verify full E01-E10 + ADM01-ADM13 Playwright production suite exists and passes on real disposable stack
+        for spec in ("vertical.spec.mjs", "acceptance-suite.spec.mjs", "admin-moderation.spec.mjs"):
             if not (WEB / "e2e/production" / spec).is_file():
                 raise RuntimeError(f"missing required production E2E spec: {spec}")
 
@@ -79,8 +79,9 @@ def main():
 
         e11 = json.loads(e11_path.read_text(encoding="utf-8"))
         e12 = json.loads(e12_path.read_text(encoding="utf-8"))
-        if e11.get("status") != "PASS" or int(e11.get("errors", 1)) != 0:
-            raise RuntimeError(f"E11 load gate failed: {e11}")
+        slo = e11.get("slo_checks") or {}
+        if e11.get("status") != "PASS" or int(e11.get("errors", 1)) != 0 or not all(slo.values()) or not slo:
+            raise RuntimeError(f"E11 load/latency gate failed: {e11}")
         if e12.get("status") != "PASS" or not e12.get("checksum_verified"):
             raise RuntimeError(f"E12 backup/restore gate failed: {e12}")
 
