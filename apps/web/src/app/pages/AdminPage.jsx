@@ -26,8 +26,9 @@ import {MediaGrid} from '../../features/gallery/components/MediaGrid.jsx';
 import {apiFetch, setCsrfToken} from '../api/client.js';
 import LiveBulkUpload from '../admin/LiveBulkUpload.jsx';
 
-const AUTO_EMOJIS = ['❤️', '👍', '🎉'];
-const QUICK_EMOJIS = ['❤️', '👍', '🎉', '⏳'];
+const PROC_EMOJIS = ['🕒', '⏳'];
+const AUTO_EMOJIS = ['📸', '📷', '❤️', '👍', '🎉'];
+const QUICK_EMOJIS = ['📸', '🕒', '❤️', '👍', '🎉'];
 
 function fmtStorage(bytes) {
   const n = Number(bytes) || 0;
@@ -643,10 +644,32 @@ export default function AdminPage() {
                     <label className="small" style={{display: 'flex', alignItems: 'center', gap: 6}}>
                       <input
                         type="checkbox"
+                        checked={Boolean(waSettings.processing_reaction_enabled)}
+                        onChange={(e) => void saveWhatsAppSettings({processing_reaction_enabled: e.target.checked})}
+                      />
+                      Reação ao recepcionar foto/vídeo
+                    </label>
+                    <div className="admin-row-wrap">
+                      {PROC_EMOJIS.map((em) => (
+                        <button
+                          key={em}
+                          type="button"
+                          className={'mini-btn ' + (waSettings.processing_reaction_emoji === em ? 'gold' : '')}
+                          onClick={() => void saveWhatsAppSettings({processing_reaction_emoji: em})}
+                        >
+                          {em}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="admin-row-wrap" style={{justifyContent: 'space-between'}}>
+                    <label className="small" style={{display: 'flex', alignItems: 'center', gap: 6}}>
+                      <input
+                        type="checkbox"
                         checked={Boolean(waSettings.reaction_enabled)}
                         onChange={(e) => void saveWhatsAppSettings({reaction_enabled: e.target.checked})}
                       />
-                      Reação automática ao publicar foto/vídeo do WhatsApp
+                      Reação após processado e publicado
                     </label>
                     <div className="admin-row-wrap">
                       {AUTO_EMOJIS.map((em) => (

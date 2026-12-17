@@ -296,32 +296,42 @@ final class PostgreSqlIntegrationTest extends TestCase
             'aniver.evogo.base_url' => 'https://evogo.test',
             'aniver.evogo.enabled' => true,
             'aniver.evogo.dry_run' => false,
+            'aniver.evogo.processing_reaction_enabled' => true,
+            'aniver.evogo.processing_reaction_emoji' => '🕒',
             'aniver.evogo.reaction_enabled' => true,
-            'aniver.evogo.reaction_emoji' => '❤️',
+            'aniver.evogo.reaction_emoji' => '📸',
             'aniver.evogo.outbound_rate_per_second' => 10,
         ]);
 
-        // Admin updates emoji settings to 🎉 and verifies operator cannot change admin-only settings
+        // Admin updates emoji settings (🕒 on reception -> 📸 on publish) and verifies operator cannot change admin-only settings
         $this->actingAs($this->operator)
-            ->patchJson('/api/admin/whatsapp/settings', ['reaction_emoji' => '🎉'])
+            ->patchJson('/api/admin/whatsapp/settings', ['reaction_emoji' => '📸'])
             ->assertStatus(403);
 
         $this->actingAs($this->admin)
             ->patchJson('/api/admin/whatsapp/settings', [
+                'processing_reaction_enabled' => true,
+                'processing_reaction_emoji' => '🕒',
                 'reaction_enabled' => true,
-                'reaction_emoji' => '🎉',
+                'reaction_emoji' => '📸',
                 'auto_reply_text_enabled' => false,
             ])
             ->assertOk()
-            ->assertJsonPath('settings.reaction_emoji', '🎉');
+            ->assertJsonPath('settings.processing_reaction_emoji', '🕒')
+            ->assertJsonPath('settings.reaction_emoji', '📸');
 
         Http::fake([
             'https://evogo.test/message/react' => Http::sequence()
-                ->push(['data' => ['Info' => ['ID' => 'REACT-MSG-01']]], 200)
-                ->push(['data' => ['Info' => ['ID' => 'REACT-MSG-02']]], 200)
+                ->push(['data' => ['Info' => ['ID' => 'REACT-PROC-01']]], 200)
+                ->push(['data' => ['Info' => ['ID' => 'REACT-PUB-01']]], 200)
+                ->push(['data' => ['Info' => ['ID' => 'REACT-MAN-01']]], 200)
                 ->push(['error' => 'upstream_timeout'], 502),
             'https://evogo.test/send/text' => Http::response(['data' => ['Info' => ['ID' => 'REPLY-MSG-01']]], 200),
-            'https://evogo.test/instance/status' => Http::response(['data' => ['state' => 'open', 'connected' => true]], 200),
+            // Real Evolution Go 0.7.3 PascalCase response shape
+            'https://evogo.test/instance/status' => Http::response([
+                'data' => ['Connected' => true, 'LoggedIn' => true, 'Name' => 'Test Instance'],
+                'message' => 'success',
+            ], 200),
         ]);
 
         $jpegBytes = $this->createSyntheticJpegBytes(160, 120);
@@ -344,12 +354,18 @@ final class PostgreSqlIntegrationTest extends TestCase
             ],
         ], ['X-Webhook-Secret' => 'wh-secret-e2e'])->assertOk();
 
-        // Automatic published_reaction 🎉 must have been dispatched and marked sent
+        // Both processing_reaction (🕒) and published_reaction (📸) must have been sent in sequence
+        $procIntent = DB::table('reaction_intents')->where('purpose', 'processing_reaction')->first();
+        self::assertNotNull($procIntent);
+        self::assertSame('🕒', $procIntent->emoji);
+        self::assertSame('sent', $procIntent->state);
+        self::assertSame('REACT-PROC-01', $procIntent->provider_message_id);
+
         $autoIntent = DB::table('reaction_intents')->where('purpose', 'published_reaction')->first();
         self::assertNotNull($autoIntent);
-        self::assertSame('🎉', $autoIntent->emoji);
+        self::assertSame('📸', $autoIntent->emoji);
         self::assertSame('sent', $autoIntent->state);
-        self::assertSame('REACT-MSG-01', $autoIntent->provider_message_id);
+        self::assertSame('REACT-PUB-01', $autoIntent->provider_message_id);
 
         // Admin sends manual emoji reaction 👍 and quoted reply with emojis
         $inboxId = (int) $autoIntent->inbox_id;
@@ -375,17 +391,17 @@ final class PostgreSqlIntegrationTest extends TestCase
         self::assertSame('sent', $replyRow->state);
         self::assertSame('REPLY-MSG-01', $replyRow->provider_message_id);
 
-        // Status endpoint reports connected without leaking secrets
+        // Status endpoint parses PascalCase Connected/LoggedIn without leaking secrets
         $statusResp = $this->actingAs($this->admin)->getJson('/api/admin/whatsapp/status?fresh=1')->assertOk();
         self::assertTrue($statusResp->json('connected'));
         self::assertStringNotContainsString('tok-e2e', json_encode($statusResp->json()));
 
-        // Diagnostics includes all 8 queues including `reaction` + intents breakdown
+        // Diagnostics includes all 8 queues including `reaction` + intents breakdown (4 sent: 🕒, 📸, 👍, reply)
         $diag = $this->actingAs($this->admin)->getJson('/api/admin/diagnostics')->assertOk()->json();
         self::assertArrayHasKey('reaction', $diag['queues']);
-        self::assertSame(3, (int) ($diag['reaction_intents']['sent'] ?? 0));
+        self::assertSame(4, (int) ($diag['reaction_intents']['sent'] ?? 0));
 
-        // 5xx ambiguous error (3rd call in Http::sequence) must mark intent `unknown` (never blindly resend)
+        // 5xx ambiguous error (4th call in Http::sequence) must mark intent `unknown` (never blindly resend)
         $this->actingAs($this->admin)
             ->postJson('/api/admin/whatsapp/react', [
                 'inbox_id' => $inboxId,

@@ -158,7 +158,14 @@ class DownloadWhatsAppMediaJob implements ShouldQueue
             return false;
         }
 
-        $b64 = (string) data_get($resp->json(), 'data.base64', '');
+        $json = $resp->json();
+        $b64 = (string) (
+            data_get($json, 'data.base64')
+            ?? data_get($json, 'data.Base64')
+            ?? data_get($json, 'base64')
+            ?? data_get($json, 'Base64')
+            ?? ''
+        );
         if ($b64 === '') {
             return false;
         }

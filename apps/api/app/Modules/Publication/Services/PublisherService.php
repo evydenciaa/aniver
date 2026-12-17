@@ -105,7 +105,7 @@ class PublisherService
                 $eventModel = Event::query()->find($eventId);
                 $waSettings = $eventModel ? $eventModel->whatsappSettings() : [
                     'reaction_enabled' => (bool) config('aniver.evogo.reaction_enabled', true),
-                    'reaction_emoji' => (string) config('aniver.evogo.reaction_emoji', '❤️'),
+                    'reaction_emoji' => (string) config('aniver.evogo.reaction_emoji', '📸'),
                     'auto_reply_text_enabled' => (bool) config('aniver.evogo.auto_reply_text_enabled', false),
                     'auto_reply_text_template' => (string) config('aniver.evogo.auto_reply_text_template', '📸 Publicado ao vivo na galeria e no telão! ✨🎉'),
                 ];
@@ -131,7 +131,7 @@ class PublisherService
                     $initialState = $this->evogo->isLiveOutboundAllowed() ? 'pending' : 'dry_run';
 
                     if (!empty($waSettings['reaction_enabled'])) {
-                        $emoji = (string) ($waSettings['reaction_emoji'] ?? '❤️');
+                        $emoji = (string) ($waSettings['reaction_emoji'] ?? '📸');
                         try {
                             $envelope = Contract::reaction($key, $instance, $group, $emoji);
                             $inserted = DB::table('reaction_intents')->insertOrIgnore([

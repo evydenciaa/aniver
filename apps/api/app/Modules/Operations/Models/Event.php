@@ -70,10 +70,15 @@ class Event extends Model
     {
         $cfg = is_array($this->theme_json) ? $this->theme_json : [];
         $wa = is_array($cfg['whatsapp'] ?? null) ? $cfg['whatsapp'] : [];
-        $allowedEmojis = ['❤️', '👍', '🎉'];
-        $emoji = (string) ($wa['reaction_emoji'] ?? config('aniver.evogo.reaction_emoji', '❤️'));
+        $allowedEmojis = ['📸', '📷', '❤️', '👍', '🎉'];
+        $emoji = (string) ($wa['reaction_emoji'] ?? config('aniver.evogo.reaction_emoji', '📸'));
         if (!in_array($emoji, $allowedEmojis, true)) {
-            $emoji = '❤️';
+            $emoji = '📸';
+        }
+        $allowedProcEmojis = ['🕒', '⏳'];
+        $procEmoji = (string) ($wa['processing_reaction_emoji'] ?? config('aniver.evogo.processing_reaction_emoji', '🕒'));
+        if (!in_array($procEmoji, $allowedProcEmojis, true)) {
+            $procEmoji = '🕒';
         }
 
         $templates = $wa['quick_templates'] ?? config('aniver.evogo.quick_templates', []);
@@ -94,7 +99,8 @@ class Event extends Model
             'reaction_emoji' => $emoji,
             'processing_reaction_enabled' => array_key_exists('processing_reaction_enabled', $wa)
                 ? (bool) $wa['processing_reaction_enabled']
-                : (bool) config('aniver.evogo.processing_reaction_enabled', false),
+                : (bool) config('aniver.evogo.processing_reaction_enabled', true),
+            'processing_reaction_emoji' => $procEmoji,
             'auto_reply_text_enabled' => array_key_exists('auto_reply_text_enabled', $wa)
                 ? (bool) $wa['auto_reply_text_enabled']
                 : (bool) config('aniver.evogo.auto_reply_text_enabled', false),

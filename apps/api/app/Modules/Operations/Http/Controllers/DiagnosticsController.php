@@ -121,6 +121,8 @@ class DiagnosticsController
                 'live_outbound' => $this->evogo->isLiveOutboundAllowed(),
                 'reaction_enabled' => $waSettings['reaction_enabled'],
                 'reaction_emoji' => $waSettings['reaction_emoji'],
+                'processing_reaction_enabled' => $waSettings['processing_reaction_enabled'],
+                'processing_reaction_emoji' => $waSettings['processing_reaction_emoji'],
                 'auto_reply_text_enabled' => $waSettings['auto_reply_text_enabled'],
             ],
         ]);

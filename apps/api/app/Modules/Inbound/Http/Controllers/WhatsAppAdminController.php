@@ -174,7 +174,7 @@ class WhatsAppAdminController
 
         $data = $request->validate([
             'inbox_id' => ['required', 'integer'],
-            'emoji' => ['required', 'string', 'in:❤️,👍,🎉,⏳,remove'],
+            'emoji' => ['required', 'string', 'in:📸,📷,🕒,⏳,❤️,👍,🎉,remove'],
             'operation_id' => ['nullable', 'string', 'max:120'],
         ]);
 
@@ -350,8 +350,9 @@ class WhatsAppAdminController
 
         $data = $request->validate([
             'reaction_enabled' => ['nullable', 'boolean'],
-            'reaction_emoji' => ['nullable', 'string', 'in:❤️,👍,🎉'],
+            'reaction_emoji' => ['nullable', 'string', 'in:📸,📷,❤️,👍,🎉'],
             'processing_reaction_enabled' => ['nullable', 'boolean'],
+            'processing_reaction_emoji' => ['nullable', 'string', 'in:🕒,⏳'],
             'auto_reply_text_enabled' => ['nullable', 'boolean'],
             'auto_reply_text_template' => ['nullable', 'string', 'min:1', 'max:320'],
             'quick_templates' => ['nullable', 'array', 'min:1', 'max:8'],

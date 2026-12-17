@@ -77,13 +77,20 @@ class EvolutionGoClient
                 $state = 'http_'.$resp->status();
                 if ($resp->successful() && is_array($body)) {
                     $rawState = (string) (
-                        data_get($body, 'data.state')
+                        data_get($body, 'data.State')
+                        ?? data_get($body, 'data.Status')
+                        ?? data_get($body, 'data.state')
                         ?? data_get($body, 'data.status')
                         ?? data_get($body, 'state')
                         ?? data_get($body, 'status')
                         ?? ''
                     );
-                    $isLoggedIn = data_get($body, 'data.loggedIn') ?? data_get($body, 'data.connected') ?? data_get($body, 'connected');
+                    // Evolution Go 0.7.3 returns PascalCase `data.Connected` and `data.LoggedIn`
+                    $isLoggedIn = data_get($body, 'data.LoggedIn')
+                        ?? data_get($body, 'data.Connected')
+                        ?? data_get($body, 'data.loggedIn')
+                        ?? data_get($body, 'data.connected')
+                        ?? data_get($body, 'connected');
                     $connected = $isLoggedIn === true
                         || in_array(strtolower($rawState), ['open', 'connected', 'online', 'authenticated'], true);
                     $state = $rawState !== '' ? strtolower(mb_substr($rawState, 0, 40)) : ($connected ? 'connected' : 'disconnected');

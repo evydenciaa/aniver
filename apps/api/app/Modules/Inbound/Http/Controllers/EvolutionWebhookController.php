@@ -4,10 +4,12 @@ declare(strict_types=1);
 namespace App\Modules\Inbound\Http\Controllers;
 
 use App\Modules\Inbound\Jobs\DownloadWhatsAppMediaJob;
+use App\Modules\Inbound\Jobs\SendWhatsAppOutboundJob;
 use App\Modules\Media\Services\StorageService;
 use App\Modules\Operations\Models\Event;
 use App\Modules\Processing\Jobs\ProcessMediaJob;
 use App\Modules\WhatsApp\EvolutionGo\Contract;
+use App\Modules\WhatsApp\EvolutionGo\EvolutionGoClient;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -20,12 +22,13 @@ use Throwable;
 /**
  * Authenticated Evolution Go webhook receiver.
  * Persists inbox_messages (+ bounded inline spool if applicable) durably BEFORE 200 ACK.
- * Sanitizes tokens and never stores raw payloads or base64 blobs in DB/Redis/logs.
+ * Enqueues immediate reception reaction (🕒) and never stores raw payloads or base64 blobs in DB/Redis/logs.
  */
 class EvolutionWebhookController
 {
     public function __construct(
         private readonly StorageService $storage,
+        private readonly EvolutionGoClient $evogo,
     ) {}
 
     public function handle(Request $request): JsonResponse
@@ -138,8 +141,10 @@ class EvolutionWebhookController
             $mediaRefExpires = now()->addHours(6);
         }
 
+        $waSettings = $event->whatsappSettings();
+
         try {
-            $dispatched = DB::transaction(function () use ($event, $key, $normalized, $spoolKey, $encryptedRef, $mediaRefExpires): ?array {
+            $dispatched = DB::transaction(function () use ($event, $key, $normalized, $spoolKey, $encryptedRef, $mediaRefExpires, $allowedInstance, $allowedGroup, $waSettings): ?array {
                 $existing = DB::table('inbox_messages')
                     ->where('provider', 'evolution_go')
                     ->where('instance_id', $key['instanceId'])
@@ -240,11 +245,45 @@ class EvolutionWebhookController
                     'updated_at' => now(),
                 ]);
 
+                $processingIntentId = null;
+                if (!empty($waSettings['processing_reaction_enabled'])) {
+                    $procEmoji = (string) ($waSettings['processing_reaction_emoji'] ?? '🕒');
+                    try {
+                        $procEnvelope = Contract::reaction($key, $allowedInstance, $allowedGroup, $procEmoji);
+                        $procState = $this->evogo->isLiveOutboundAllowed() ? 'pending' : 'dry_run';
+                        $insertedProc = DB::table('reaction_intents')->insertOrIgnore([
+                            'event_id' => $event->id,
+                            'inbox_id' => $inboxId,
+                            'purpose' => 'processing_reaction',
+                            'kind' => 'reaction',
+                            'emoji' => $procEmoji,
+                            'preview_text' => "Recebido {$procEmoji}",
+                            'payload_json' => json_encode($procEnvelope, JSON_UNESCAPED_UNICODE),
+                            'state' => $procState,
+                            'attempts' => 0,
+                            'created_at' => now(),
+                            'updated_at' => now(),
+                        ]);
+                        if ($insertedProc > 0 && $procState === 'pending') {
+                            $pid = DB::table('reaction_intents')
+                                ->where('inbox_id', $inboxId)
+                                ->where('purpose', 'processing_reaction')
+                                ->value('id');
+                            if ($pid !== null) {
+                                $processingIntentId = (int) $pid;
+                            }
+                        }
+                    } catch (InvalidArgumentException) {
+                        // Never block media ingestion if reaction envelope fails allowlist
+                    }
+                }
+
                 return [
                     'inbox_id' => $inboxId,
                     'media_id' => $mediaId,
                     'type' => $normalized['type'],
                     'needs_download' => $needsDownload,
+                    'processing_intent_id' => $processingIntentId,
                 ];
             });
         } catch (QueryException $e) {
@@ -264,6 +303,10 @@ class EvolutionWebhookController
         }
 
         if ($dispatched !== null) {
+            // React immediately with reception clock (🕒) before/alongside media processing
+            if (!empty($dispatched['processing_intent_id'])) {
+                SendWhatsAppOutboundJob::dispatch((int) $dispatched['processing_intent_id'])->onQueue('reaction');
+            }
             if ($dispatched['needs_download']) {
                 // Always download on `inbound` (worker-core has isolated egress; worker-video stays internal-only)
                 DownloadWhatsAppMediaJob::dispatch($dispatched['inbox_id'], $dispatched['media_id'])->onQueue('inbound');

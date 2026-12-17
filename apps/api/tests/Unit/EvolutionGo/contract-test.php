@@ -26,8 +26,10 @@ check(Contract::normalize($p,$instance,$group)['decision']==='ignore','view once
 $p=fixture('P6','image');$p['data']['Info']['Chat']=['user'=>'100000000000000000','server'=>'g.us'];
 check(Contract::normalize($p,$instance,$group)['decision']==='media','structured JID');
 check(Contract::normalize(fixture('P7','image'),'wrong',$group)['decision']==='ignore','wrong instance');
-$r=Contract::reaction($a['key'],$instance,$group);
-check($r['body']['number']===$group&&$r['body']['participant']==='100000000000001@lid'&&$r['body']['id']==='P1','group reaction original key');
+$r=Contract::reaction($a['key'],$instance,$group,'🕒');
+check($r['body']['number']===$group&&$r['body']['participant']==='100000000000001@lid'&&$r['body']['id']==='P1'&&$r['body']['reaction']==='🕒','group reception clock reaction');
+$r2=Contract::reaction($a['key'],$instance,$group,'📸');
+check($r2['body']['reaction']==='📸','group published camera reaction');
 $r=Contract::replyText($a['key'],$instance,$group,'Publicada!');
 check($r['body']['quoted']['messageId']==='P1'&&$r['body']['formatJid']===false,'quoted text');
 $r=Contract::replyMedia($a['key'],$instance,$group,'https://assets.invalid/test.jpg','image');

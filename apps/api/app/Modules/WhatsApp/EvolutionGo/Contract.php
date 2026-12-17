@@ -89,10 +89,10 @@ final class Contract
         return $k;
     }
 
-    public static function reaction(array $key,string $instance,string $group,string $emoji='❤️'): array
+    public static function reaction(array $key,string $instance,string $group,string $emoji='📸'): array
     {
         $k=self::target($key,$instance,$group);
-        if (!in_array($emoji,['❤️','👍','🎉','⏳','remove'],true)) throw new InvalidArgumentException('reaction not allowed');
+        if (!in_array($emoji,['📸','📷','🕒','⏳','❤️','👍','🎉','remove'],true)) throw new InvalidArgumentException('reaction not allowed');
         return ['path'=>'/message/react','body'=>['number'=>$group,'id'=>$k['messageId'],'reaction'=>$emoji,'fromMe'=>false,'participant'=>$k['participant']]];
     }
 
