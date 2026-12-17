@@ -49,7 +49,7 @@ class WallController
             ]);
         }
 
-        $jsonBody = Cache::remember("wall_state_json:{$eventId}:{$wm}:{$rev}", 20, function () use ($eventId): string {
+        $jsonBody = Cache::remember("wall_state_json:{$eventId}:{$wm}:{$rev}", 60, function () use ($eventId): string {
             $state = DB::transaction(function () use ($eventId): array {
                 $watermark = (int) (DB::table('event_counters')->where('event_id', $eventId)->value('last_change_seq') ?? 0);
                 $settings = DB::table('wall_settings')->where('event_id', $eventId)->first();

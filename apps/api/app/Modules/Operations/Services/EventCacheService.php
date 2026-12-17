@@ -13,8 +13,8 @@ use Illuminate\Support\Facades\DB;
  */
 class EventCacheService
 {
-    private const META_TTL = 10;
-    private const VER_TTL = 10;
+    private const META_TTL = 60;
+    private const VER_TTL = 60;
 
     /**
      * @return array{id:int,slug:string,name:string,state:string,access_mode:string,branding_revision:int,theme_json:array,wm:int,wall_rev:int}|null

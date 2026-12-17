@@ -52,7 +52,7 @@ class GalleryController
 
         $cacheKey = "g_media_json:{$eventId}:{$wm}:{$type}:{$limit}:{$cursorKey}";
 
-        $jsonBody = Cache::remember($cacheKey, 20, function () use ($eventId, $type, $limit, $cursorSeq): string {
+        $jsonBody = Cache::remember($cacheKey, 60, function () use ($eventId, $type, $limit, $cursorSeq): string {
             $snapshot = DB::transaction(function () use ($eventId, $type, $limit, $cursorSeq): array {
                 $watermark = (int) (DB::table('event_counters')->where('event_id', $eventId)->value('last_change_seq') ?? 0);
 
@@ -156,7 +156,7 @@ class GalleryController
             ]);
         }
 
-        $jsonBody = Cache::remember("g_feat_json:{$eventId}:{$wm}:{$type}:{$limit}:{$cursorKey}", 20, function () use ($eventId, $type, $limit, $cursorSeq): string {
+        $jsonBody = Cache::remember("g_feat_json:{$eventId}:{$wm}:{$type}:{$limit}:{$cursorKey}", 60, function () use ($eventId, $type, $limit, $cursorSeq): string {
             $base = DB::table('media_editorial')
                 ->join('media', 'media.id', '=', 'media_editorial.media_id')
                 ->where('media.event_id', $eventId)
@@ -255,7 +255,7 @@ class GalleryController
             ]);
         }
 
-        $jsonBody = Cache::remember("g_chg_json:{$eventId}:{$wm}:{$after}:{$limit}", 20, function () use ($eventId, $after, $limit): string {
+        $jsonBody = Cache::remember("g_chg_json:{$eventId}:{$wm}:{$after}:{$limit}", 60, function () use ($eventId, $after, $limit): string {
             $result = DB::transaction(function () use ($eventId, $after, $limit): array {
                 $watermark = (int) (DB::table('event_counters')->where('event_id', $eventId)->value('last_change_seq') ?? 0);
                 $minAvailable = DB::table('media_change_log')->where('event_id', $eventId)->min('change_sequence');
