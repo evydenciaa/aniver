@@ -176,11 +176,13 @@ test('ADM05 + ADM06 + ADM07 + ADM11: operator conflict 409, double-click lock, n
 
     await Promise.all([loginAdmin(a1, baseURL), loginAdmin(a2, baseURL)]);
 
-    // Pick first visible image card shared by both operators
-    const imgCard1 = a1.locator('[data-testid="admin-media-card"][data-type="image"][data-hidden="false"]').first();
-    await expect(imgCard1).toBeVisible({timeout: 20000});
-    const mediaId = await imgCard1.getAttribute('data-media-id');
+    // Pick first visible image card shared by both operators, then anchor both locators strictly by data-media-id
+    const firstImg = a1.locator('[data-testid="admin-media-card"][data-type="image"][data-hidden="false"]').first();
+    await expect(firstImg).toBeVisible({timeout: 20000});
+    const mediaId = await firstImg.getAttribute('data-media-id');
+    const imgCard1 = a1.locator(`[data-testid="admin-media-card"][data-media-id="${mediaId}"]`);
     const imgCard2 = a2.locator(`[data-testid="admin-media-card"][data-media-id="${mediaId}"]`);
+    await expect(imgCard1).toBeVisible({timeout: 15000});
     await expect(imgCard2).toBeVisible({timeout: 15000});
 
     // ADM11: If a video exists from E01-video, verify poster + duration badge and ZERO <video>/MP4 downloads in grid
