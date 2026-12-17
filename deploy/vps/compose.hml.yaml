@@ -1,5 +1,5 @@
 # VPS Homologation stack (aniver-hml): isolated DB/Redis/volumes, loopback-only gateway (NO edge, NO Caddy edit).
-# Calibrated to 2026-12-16 live VPS forensic audit: <= 1.62 GiB RAM hard ceiling, <= 1.30 vCPU cap, 20 GB hard disk quota.
+# Calibrated to 2026-12-16 live VPS forensic audit: <= 1.65 GiB RAM hard ceiling, <= 1.65 vCPU cap (6 vCPU host), 20 GB hard disk quota.
 # Deploy ONLY with immutable image digests built off-host (zero heavy builds on shared VPS).
 name: aniver-hml
 
@@ -103,7 +103,7 @@ services:
   worker-core:
     image: ${ANIVER_API_IMAGE:?pinned aniver-api@sha256 digest required}
     restart: unless-stopped
-    command: ["php", "artisan", "queue:work", "redis", "--queue=publish,realtime,inbound,reconcile,reaction", "--tries=5", "--timeout=60", "--sleep=1"]
+    command: ["php", "artisan", "queue:work", "redis", "--queue=realtime,reaction,publish,inbound,reconcile", "--tries=5", "--timeout=60", "--sleep=0.25"]
     env_file:
       - "${ANIVER_ENV_FILE:?0600 private env file required}"
     volumes:
@@ -113,13 +113,13 @@ services:
       redis: { condition: service_healthy }
     networks: [internal, egress]
     mem_limit: 144m
-    cpus: 0.10
+    cpus: 0.15
     logging: *log-opts
 
   worker-photo:
     image: ${ANIVER_API_IMAGE:?pinned aniver-api@sha256 digest required}
     restart: unless-stopped
-    command: ["php", "artisan", "queue:work", "redis", "--queue=whatsapp-photo,manual-photo", "--tries=3", "--timeout=90", "--sleep=1"]
+    command: ["php", "artisan", "queue:work", "redis", "--queue=whatsapp-photo,manual-photo", "--tries=3", "--timeout=90", "--sleep=0.3"]
     env_file:
       - "${ANIVER_ENV_FILE:?0600 private env file required}"
     volumes:
@@ -129,13 +129,13 @@ services:
       redis: { condition: service_healthy }
     networks: [internal]
     mem_limit: 224m
-    cpus: 0.20
+    cpus: 0.40
     logging: *log-opts
 
   worker-video:
     image: ${ANIVER_API_IMAGE:?pinned aniver-api@sha256 digest required}
     restart: unless-stopped
-    command: ["php", "artisan", "queue:work", "redis", "--queue=video", "--tries=2", "--timeout=360", "--sleep=1"]
+    command: ["php", "artisan", "queue:work", "redis", "--queue=video", "--tries=2", "--timeout=360", "--sleep=0.3"]
     env_file:
       - "${ANIVER_ENV_FILE:?0600 private env file required}"
     volumes:
@@ -145,7 +145,7 @@ services:
       redis: { condition: service_healthy }
     networks: [internal]
     mem_limit: 224m
-    cpus: 0.15
+    cpus: 0.25
     logging: *log-opts
 
   scheduler:

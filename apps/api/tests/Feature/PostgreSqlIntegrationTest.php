@@ -475,6 +475,8 @@ final class PostgreSqlIntegrationTest extends TestCase
         $inbox = DB::table('inbox_messages')->where('message_id', 'WAMID-SELF-PHOTO-01')->first();
         self::assertNotNull($inbox);
         self::assertTrue((bool) $inbox->from_me);
+        self::assertSame('processed', $inbox->status);
+        self::assertGreaterThan(0, (int) DB::table('events')->where('id', $this->event->id)->value('used_bytes'));
         self::assertSame(1, DB::table('media')->count());
         self::assertCount(2, $sentBodies);
         self::assertSame('🕒', $sentBodies[0]['reaction'] ?? null);
@@ -533,6 +535,7 @@ final class PostgreSqlIntegrationTest extends TestCase
         self::assertStringNotContainsString('tok-e2e', $auditJson);
         self::assertStringNotContainsString('wh-secret-e2e', $auditJson);
         self::assertStringNotContainsString(substr($b64, 0, 24), $auditJson);
+        self::assertStringContainsString('"inline_payload_loc":"Message"', $auditJson);
 
         $summary = $auditResp->json('summary');
         self::assertTrue((bool) ($summary['allow_from_me'] ?? false));

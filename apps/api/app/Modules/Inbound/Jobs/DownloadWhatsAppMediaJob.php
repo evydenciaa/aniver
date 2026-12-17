@@ -92,7 +92,7 @@ class DownloadWhatsAppMediaJob implements ShouldQueue
             $origKey = $storage->originalKey((int) $media->event_id, (string) $media->public_id, $sniff['ext']);
             $stored = $storage->atomicMoveIntoStorage($tmpAbs, $origKey);
 
-            DB::transaction(function () use ($sniff, $stored): void {
+            DB::transaction(function () use ($media, $sniff, $stored): void {
                 DB::table('media')->where('id', $this->mediaId)->update([
                     'media_type' => $sniff['kind'],
                     'mime' => $sniff['mime'],
@@ -102,6 +102,9 @@ class DownloadWhatsAppMediaJob implements ShouldQueue
                     'processing_status' => 'queued',
                     'updated_at' => now(),
                 ]);
+                if (($stored['bytes'] ?? 0) > 0) {
+                    DB::table('events')->where('id', (int) $media->event_id)->increment('used_bytes', (int) $stored['bytes']);
+                }
                 DB::table('inbox_messages')->where('id', $this->inboxId)->update([
                     'status' => 'processed',
                     'media_ref_encrypted' => null,

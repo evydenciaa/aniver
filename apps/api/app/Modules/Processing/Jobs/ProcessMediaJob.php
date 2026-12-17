@@ -207,6 +207,12 @@ class ProcessMediaJob implements ShouldQueue
                     'updated_at' => now(),
                 ]);
 
+                if ($source !== null && $source->kind === 'whatsapp' && $source->whatsapp_inbox_id !== null) {
+                    DB::table('inbox_messages')
+                        ->where('id', (int) $source->whatsapp_inbox_id)
+                        ->update(['status' => 'processed', 'updated_at' => now()]);
+                }
+
                 // Optional test failpoint: simulate worker crash right after commit, before publish dispatch (E07)
                 if (env('ANIVER_FAILPOINT_POST_PROCESS_COMMIT') === '1') {
                     throw new RuntimeException('failpoint_post_process_commit');
@@ -284,6 +290,10 @@ class ProcessMediaJob implements ShouldQueue
                             'error_message' => mb_substr($e->getMessage(), 0, 240),
                             'updated_at' => now(),
                         ]);
+                } elseif ($terminal && $source !== null && $source->kind === 'whatsapp' && $source->whatsapp_inbox_id !== null) {
+                    DB::table('inbox_messages')
+                        ->where('id', (int) $source->whatsapp_inbox_id)
+                        ->update(['status' => 'failed', 'updated_at' => now()]);
                 }
             });
 

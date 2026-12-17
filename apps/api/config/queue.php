@@ -9,7 +9,7 @@ return [
             'connection' => 'default',
             'queue' => env('REDIS_QUEUE', 'default'),
             'retry_after' => (int) env('QUEUE_RETRY_AFTER', 420),
-            'block_for' => 5,
+            'block_for' => env('QUEUE_REDIS_BLOCK_FOR', null),
             'after_commit' => true,
         ],
     ],

@@ -277,6 +277,9 @@ class EvolutionWebhookController
                     $mediaType = $sniff['kind'];
                     $status = 'queued';
                     $needsDownload = false;
+                    if ($bytes > 0) {
+                        DB::table('events')->where('id', $event->id)->increment('used_bytes', $bytes);
+                    }
                 } else {
                     $bytes = 0;
                     $sha = null;
@@ -449,7 +452,7 @@ class EvolutionWebhookController
             'top_keys' => array_slice(array_keys($payload), 0, 12),
             'data_keys' => array_slice(array_keys($d), 0, 12),
             'message_keys' => array_slice(array_keys($msg), 0, 12),
-            'has_base64_in' => isset($msg['base64']) ? 'Message' : (isset($d['base64']) ? 'data' : (isset($payload['base64']) ? 'root' : 'none')),
+            'inline_payload_loc' => isset($msg['base64']) ? 'Message' : (isset($d['base64']) ? 'data' : (isset($payload['base64']) ? 'root' : 'none')),
         ];
     }
 }
