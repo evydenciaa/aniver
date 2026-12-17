@@ -65,4 +65,45 @@ class Event extends Model
             'state' => $this->state,
         ];
     }
+
+    public function whatsappSettings(): array
+    {
+        $cfg = is_array($this->theme_json) ? $this->theme_json : [];
+        $wa = is_array($cfg['whatsapp'] ?? null) ? $cfg['whatsapp'] : [];
+        $allowedEmojis = ['❤️', '👍', '🎉'];
+        $emoji = (string) ($wa['reaction_emoji'] ?? config('aniver.evogo.reaction_emoji', '❤️'));
+        if (!in_array($emoji, $allowedEmojis, true)) {
+            $emoji = '❤️';
+        }
+
+        $templates = $wa['quick_templates'] ?? config('aniver.evogo.quick_templates', []);
+        if (!is_array($templates) || $templates === []) {
+            $templates = (array) config('aniver.evogo.quick_templates', []);
+        }
+        $cleanTemplates = [];
+        foreach (array_slice($templates, 0, 8) as $tpl) {
+            if (is_string($tpl) && trim($tpl) !== '') {
+                $cleanTemplates[] = mb_substr(trim($tpl), 0, 280);
+            }
+        }
+
+        return [
+            'reaction_enabled' => array_key_exists('reaction_enabled', $wa)
+                ? (bool) $wa['reaction_enabled']
+                : (bool) config('aniver.evogo.reaction_enabled', true),
+            'reaction_emoji' => $emoji,
+            'processing_reaction_enabled' => array_key_exists('processing_reaction_enabled', $wa)
+                ? (bool) $wa['processing_reaction_enabled']
+                : (bool) config('aniver.evogo.processing_reaction_enabled', false),
+            'auto_reply_text_enabled' => array_key_exists('auto_reply_text_enabled', $wa)
+                ? (bool) $wa['auto_reply_text_enabled']
+                : (bool) config('aniver.evogo.auto_reply_text_enabled', false),
+            'auto_reply_text_template' => mb_substr(
+                (string) ($wa['auto_reply_text_template'] ?? config('aniver.evogo.auto_reply_text_template', '📸 Publicado ao vivo na galeria e no telão! ✨🎉')),
+                0,
+                320
+            ),
+            'quick_templates' => $cleanTemplates,
+        ];
+    }
 }

@@ -51,12 +51,12 @@ class BootstrapEventCommand extends Command
         $manualAutoOpt = $this->option('manual-auto-publish');
         $manualAuto = $manualAutoOpt !== null
             ? filter_var($manualAutoOpt, FILTER_VALIDATE_BOOL)
-            : (bool) config('aniver.manual_auto_publish', false);
+            : (bool) config('aniver.manual_auto_publish', true);
 
         $waAutoOpt = $this->option('whatsapp-auto-publish');
         $waAuto = $waAutoOpt !== null
             ? filter_var($waAutoOpt, FILTER_VALIDATE_BOOL)
-            : (bool) config('aniver.whatsapp_auto_publish', false);
+            : (bool) config('aniver.whatsapp_auto_publish', true);
 
         $slug = (string) config('aniver.event_slug', 'aniver-2026');
         $title = (string) ($raw['event']['title'] ?? config('aniver.event_name', 'Aniver Live'));
@@ -130,8 +130,10 @@ class BootstrapEventCommand extends Command
         }
 
         $root = (string) config('aniver.media.storage_root');
-        foreach (['originals', 'variants', 'spool/tus', 'spool/whatsapp', 'tmp'] as $dir) {
-            @mkdir($root.DIRECTORY_SEPARATOR.$dir, 0770, true);
+        foreach (['originals' => 0700, 'variants' => 0755, 'spool/tus' => 0700, 'spool/whatsapp' => 0700, 'tmp' => 0700] as $dir => $mode) {
+            $path = $root.DIRECTORY_SEPARATOR.$dir;
+            @mkdir($path, $mode, true);
+            @chmod($path, $mode);
         }
 
         $this->info("Event bootstrapped: {$event->slug} (access_mode={$event->access_mode}, manual_auto_publish=".($event->manual_auto_publish ? '1' : '0').')');

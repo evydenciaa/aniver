@@ -4,12 +4,15 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use App\Modules\Editorial\Services\EditorialService;
+use App\Modules\Inbound\Jobs\SendWhatsAppOutboundJob;
 use App\Modules\Operations\Models\Event;
 use App\Modules\Operations\Models\User;
 use App\Modules\Publication\Services\ReconcilerService;
+use App\Modules\WhatsApp\EvolutionGo\EvolutionGoClient;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
 /**
@@ -284,6 +287,124 @@ final class PostgreSqlIntegrationTest extends TestCase
         $this->withHeader('Authorization', 'Bearer '.$tok)
             ->postJson('/api/wall/heartbeat', ['heartbeat_seq' => 3])
             ->assertStatus(409);
+    }
+
+    public function testWhatsAppEmojiReactionsQuotedRepliesAndLiveOutboundLifecycle(): void
+    {
+        $this->event->update(['access_mode' => 'public_link']);
+        config([
+            'aniver.evogo.base_url' => 'https://evogo.test',
+            'aniver.evogo.enabled' => true,
+            'aniver.evogo.dry_run' => false,
+            'aniver.evogo.reaction_enabled' => true,
+            'aniver.evogo.reaction_emoji' => '❤️',
+            'aniver.evogo.outbound_rate_per_second' => 10,
+        ]);
+
+        // Admin updates emoji settings to 🎉 and verifies operator cannot change admin-only settings
+        $this->actingAs($this->operator)
+            ->patchJson('/api/admin/whatsapp/settings', ['reaction_emoji' => '🎉'])
+            ->assertStatus(403);
+
+        $this->actingAs($this->admin)
+            ->patchJson('/api/admin/whatsapp/settings', [
+                'reaction_enabled' => true,
+                'reaction_emoji' => '🎉',
+                'auto_reply_text_enabled' => false,
+            ])
+            ->assertOk()
+            ->assertJsonPath('settings.reaction_emoji', '🎉');
+
+        Http::fake([
+            'https://evogo.test/message/react' => Http::sequence()
+                ->push(['data' => ['Info' => ['ID' => 'REACT-MSG-01']]], 200)
+                ->push(['data' => ['Info' => ['ID' => 'REACT-MSG-02']]], 200)
+                ->push(['error' => 'upstream_timeout'], 502),
+            'https://evogo.test/send/text' => Http::response(['data' => ['Info' => ['ID' => 'REPLY-MSG-01']]], 200),
+            'https://evogo.test/instance/status' => Http::response(['data' => ['state' => 'open', 'connected' => true]], 200),
+        ]);
+
+        $jpegBytes = $this->createSyntheticJpegBytes(160, 120);
+        $this->postJson('/api/webhooks/evolution-go', [
+            'event' => 'Message',
+            'instanceId' => 'inst-e2e',
+            'instanceToken' => 'tok-e2e',
+            'data' => [
+                'Info' => [
+                    'ID' => 'WAMID-EMOJI-001',
+                    'Chat' => '120363000000000001@g.us',
+                    'Sender' => '5548999999999@s.whatsapp.net',
+                    'IsGroup' => true,
+                    'IsFromMe' => false,
+                ],
+                'Message' => [
+                    'imageMessage' => ['mimetype' => 'image/jpeg'],
+                    'base64' => base64_encode($jpegBytes),
+                ],
+            ],
+        ], ['X-Webhook-Secret' => 'wh-secret-e2e'])->assertOk();
+
+        // Automatic published_reaction 🎉 must have been dispatched and marked sent
+        $autoIntent = DB::table('reaction_intents')->where('purpose', 'published_reaction')->first();
+        self::assertNotNull($autoIntent);
+        self::assertSame('🎉', $autoIntent->emoji);
+        self::assertSame('sent', $autoIntent->state);
+        self::assertSame('REACT-MSG-01', $autoIntent->provider_message_id);
+
+        // Admin sends manual emoji reaction 👍 and quoted reply with emojis
+        $inboxId = (int) $autoIntent->inbox_id;
+        $this->actingAs($this->admin)
+            ->postJson('/api/admin/whatsapp/react', [
+                'inbox_id' => $inboxId,
+                'emoji' => '👍',
+                'operation_id' => 'op-react-1',
+            ])
+            ->assertStatus(202)
+            ->assertJsonPath('intent.emoji', '👍');
+
+        $this->actingAs($this->admin)
+            ->postJson('/api/admin/whatsapp/reply', [
+                'inbox_id' => $inboxId,
+                'text' => '📸 Foto incrível no telão! ✨🎉',
+                'operation_id' => 'op-reply-1',
+            ])
+            ->assertStatus(202);
+
+        $replyRow = DB::table('reaction_intents')->where('operation_id', 'op-reply-1')->first();
+        self::assertNotNull($replyRow);
+        self::assertSame('sent', $replyRow->state);
+        self::assertSame('REPLY-MSG-01', $replyRow->provider_message_id);
+
+        // Status endpoint reports connected without leaking secrets
+        $statusResp = $this->actingAs($this->admin)->getJson('/api/admin/whatsapp/status?fresh=1')->assertOk();
+        self::assertTrue($statusResp->json('connected'));
+        self::assertStringNotContainsString('tok-e2e', json_encode($statusResp->json()));
+
+        // Diagnostics includes all 8 queues including `reaction` + intents breakdown
+        $diag = $this->actingAs($this->admin)->getJson('/api/admin/diagnostics')->assertOk()->json();
+        self::assertArrayHasKey('reaction', $diag['queues']);
+        self::assertSame(3, (int) ($diag['reaction_intents']['sent'] ?? 0));
+
+        // 5xx ambiguous error (3rd call in Http::sequence) must mark intent `unknown` (never blindly resend)
+        $this->actingAs($this->admin)
+            ->postJson('/api/admin/whatsapp/react', [
+                'inbox_id' => $inboxId,
+                'emoji' => '❤️',
+                'operation_id' => 'op-react-502',
+            ])
+            ->assertStatus(202);
+        $ambig = DB::table('reaction_intents')->where('operation_id', 'op-react-502')->first();
+        self::assertSame('unknown', $ambig->state);
+
+        // Admin can toggle event access_mode and trigger reconciler
+        $this->actingAs($this->admin)
+            ->patchJson('/api/admin/event/settings', ['access_mode' => 'private'])
+            ->assertOk()
+            ->assertJsonPath('event.access_mode', 'private');
+        $this->actingAs($this->admin)
+            ->postJson('/api/admin/ops/reconcile')
+            ->assertOk()
+            ->assertJson(['ok' => true]);
     }
 
     private function createSyntheticJpegBytes(int $w, int $h): string

@@ -3,15 +3,28 @@ declare(strict_types=1);
 
 namespace App\Modules\Inbound\Http\Controllers;
 
+use App\Modules\Inbound\Jobs\SendWhatsAppOutboundJob;
+use App\Modules\Media\Services\ProjectionBuilder;
 use App\Modules\Operations\Models\Event;
 use App\Modules\WhatsApp\EvolutionGo\Contract;
+use App\Modules\WhatsApp\EvolutionGo\EvolutionGoClient;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use InvalidArgumentException;
 
+/**
+ * Private operator/admin WhatsApp inbox, emoji reactions, structured quoted replies,
+ * and Evolution Go 0.7.3 runtime status. Never exposes tokens, JIDs, or raw provider payloads.
+ */
 class WhatsAppAdminController
 {
+    public function __construct(
+        private readonly EvolutionGoClient $evogo,
+        private readonly ProjectionBuilder $projections,
+    ) {}
+
     public function messages(Request $request): JsonResponse
     {
         $event = Event::current();
@@ -19,22 +32,225 @@ class WhatsAppAdminController
             return response()->json(['error' => 'event_unavailable'], 503);
         }
 
-        $limit = max(1, min(100, (int) $request->query('limit', 30)));
-        $rows = DB::table('inbox_messages')
-            ->where('event_id', $event->id)
-            ->where('kind', 'text')
-            ->orderByDesc('received_at')
+        $limit = max(1, min(100, (int) $request->query('limit', 40)));
+        $kindFilter = (string) $request->query('kind', 'all');
+
+        $query = DB::table('inbox_messages')
+            ->leftJoin('media_sources', 'media_sources.whatsapp_inbox_id', '=', 'inbox_messages.id')
+            ->leftJoin('media', 'media.source_id', '=', 'media_sources.id')
+            ->leftJoin('media_editorial', 'media_editorial.media_id', '=', 'media.id')
+            ->where('inbox_messages.event_id', $event->id);
+
+        if (in_array($kindFilter, ['text', 'image', 'video'], true)) {
+            $query->where('inbox_messages.kind', $kindFilter);
+        }
+
+        $rows = $query
+            ->orderByDesc('inbox_messages.received_at')
             ->limit($limit)
-            ->get(['id', 'message_id', 'text_body', 'quoted_message_id', 'received_at', 'status']);
+            ->select([
+                'inbox_messages.id',
+                'inbox_messages.kind',
+                'inbox_messages.text_body',
+                'inbox_messages.caption',
+                'inbox_messages.quoted_message_id',
+                'inbox_messages.received_at',
+                'inbox_messages.status',
+                'media.public_id as media_public_id',
+                'media.processing_status',
+                'media.active_generation',
+                'media_editorial.hidden as media_hidden',
+            ])
+            ->get();
+
+        $inboxIds = $rows->pluck('id')->map(static fn ($v) => (int) $v)->all();
+        $latestIntents = [];
+        if ($inboxIds !== []) {
+            $intentRows = DB::table('reaction_intents')
+                ->whereIn('inbox_id', $inboxIds)
+                ->orderByDesc('id')
+                ->get(['id', 'inbox_id', 'kind', 'purpose', 'emoji', 'preview_text', 'state', 'sent_at', 'created_at']);
+            foreach ($intentRows as $ir) {
+                $iid = (int) $ir->inbox_id;
+                if (!isset($latestIntents[$iid])) {
+                    $latestIntents[$iid] = $ir;
+                }
+            }
+        }
+
+        $items = $rows->map(function ($r) use ($latestIntents): array {
+            $thumb = null;
+            if ($r->media_public_id && $r->processing_status === 'ready') {
+                $vk = $r->kind === 'video' ? 'poster_320' : 'thumb_320';
+                $thumb = $this->projections->variantUrl((string) $r->media_public_id, $vk, (int) $r->active_generation);
+            }
+            $intent = $latestIntents[(int) $r->id] ?? null;
+
+            return [
+                'id' => (int) $r->id,
+                'kind' => (string) $r->kind,
+                'text_body' => $r->text_body,
+                'caption' => $r->caption,
+                'quoted_message_id' => $r->quoted_message_id,
+                'received_at' => (string) $r->received_at,
+                'status' => (string) $r->status,
+                'media_id' => $r->media_public_id,
+                'media_hidden' => (bool) ($r->media_hidden ?? false),
+                'thumb_url' => $thumb,
+                'last_intent' => $intent ? [
+                    'id' => (int) $intent->id,
+                    'kind' => (string) $intent->kind,
+                    'purpose' => (string) $intent->purpose,
+                    'emoji' => $intent->emoji,
+                    'preview_text' => $intent->preview_text,
+                    'state' => (string) $intent->state,
+                    'sent_at' => $intent->sent_at ? (string) $intent->sent_at : null,
+                ] : null,
+            ];
+        })->values();
 
         return response()->json([
-            'messages' => $rows,
+            'messages' => $items,
+            'settings' => $event->whatsappSettings(),
             'evogo' => [
                 'enabled' => (bool) config('aniver.evogo.enabled'),
                 'dry_run' => (bool) config('aniver.evogo.dry_run'),
-                'reaction_enabled' => (bool) config('aniver.evogo.reaction_enabled'),
+                'configured' => $this->evogo->isConfigured(),
+                'live_outbound' => $this->evogo->isLiveOutboundAllowed(),
             ],
         ]);
+    }
+
+    public function intents(Request $request): JsonResponse
+    {
+        $event = Event::current();
+        if ($event === null) {
+            return response()->json(['error' => 'event_unavailable'], 503);
+        }
+
+        $limit = max(1, min(100, (int) $request->query('limit', 50)));
+        $rows = DB::table('reaction_intents')
+            ->join('inbox_messages', 'inbox_messages.id', '=', 'reaction_intents.inbox_id')
+            ->leftJoin('media_sources', 'media_sources.whatsapp_inbox_id', '=', 'inbox_messages.id')
+            ->leftJoin('media', 'media.source_id', '=', 'media_sources.id')
+            ->where('inbox_messages.event_id', $event->id)
+            ->orderByDesc('reaction_intents.id')
+            ->limit($limit)
+            ->select([
+                'reaction_intents.id',
+                'reaction_intents.inbox_id',
+                'reaction_intents.purpose',
+                'reaction_intents.kind',
+                'reaction_intents.emoji',
+                'reaction_intents.preview_text',
+                'reaction_intents.state',
+                'reaction_intents.attempts',
+                'reaction_intents.last_error',
+                'reaction_intents.provider_message_id',
+                'reaction_intents.sent_at',
+                'reaction_intents.created_at',
+                'inbox_messages.kind as inbox_kind',
+                'media.public_id as media_id',
+            ])
+            ->get();
+
+        return response()->json([
+            'intents' => $rows,
+            'live_outbound' => $this->evogo->isLiveOutboundAllowed(),
+        ]);
+    }
+
+    public function status(Request $request): JsonResponse
+    {
+        return response()->json($this->evogo->checkInstanceStatus($request->boolean('fresh')));
+    }
+
+    public function react(Request $request): JsonResponse
+    {
+        $event = Event::current();
+        if ($event === null) {
+            return response()->json(['error' => 'event_unavailable'], 503);
+        }
+
+        $data = $request->validate([
+            'inbox_id' => ['required', 'integer'],
+            'emoji' => ['required', 'string', 'in:❤️,👍,🎉,⏳,remove'],
+            'operation_id' => ['nullable', 'string', 'max:120'],
+        ]);
+
+        $inbox = DB::table('inbox_messages')
+            ->where('id', (int) $data['inbox_id'])
+            ->where('event_id', $event->id)
+            ->first();
+
+        if ($inbox === null) {
+            return response()->json(['error' => 'inbox_not_found'], 404);
+        }
+
+        $instance = (string) config('aniver.evogo.instance_id', '');
+        $group = (string) config('aniver.evogo.allowed_group_jid', '');
+        $key = [
+            'instanceId' => (string) $inbox->instance_id,
+            'groupJid' => (string) $inbox->group_id,
+            'messageId' => (string) $inbox->message_id,
+            'participant' => (string) $inbox->participant,
+            'senderAlt' => (string) ($inbox->sender_alt ?? ''),
+            'fromMe' => false,
+        ];
+
+        try {
+            $envelope = Contract::reaction($key, $instance, $group, $data['emoji']);
+        } catch (InvalidArgumentException $e) {
+            return response()->json(['error' => $e->getMessage()], 422);
+        }
+
+        $actorId = (int) $request->user()->id;
+        $opId = (string) ($request->header('Idempotency-Key') ?: ($data['operation_id'] ?? Str::uuid()->toString()));
+        $live = $this->evogo->isLiveOutboundAllowed();
+        $state = $live ? 'pending' : 'dry_run';
+
+        $intent = DB::transaction(function () use ($event, $inbox, $actorId, $opId, $data, $envelope, $state): object {
+            $existing = DB::table('reaction_intents')
+                ->where('actor_id', $actorId)
+                ->where('operation_id', $opId)
+                ->first();
+            if ($existing !== null) {
+                return $existing;
+            }
+
+            $id = DB::table('reaction_intents')->insertGetId([
+                'event_id' => $event->id,
+                'inbox_id' => (int) $inbox->id,
+                'purpose' => 'manual_reaction',
+                'kind' => 'reaction',
+                'operation_id' => $opId,
+                'actor_id' => $actorId,
+                'emoji' => $data['emoji'],
+                'preview_text' => $data['emoji'] === 'remove' ? 'Remover reação' : "Reação manual {$data['emoji']}",
+                'payload_json' => json_encode($envelope, JSON_UNESCAPED_UNICODE),
+                'state' => $state,
+                'attempts' => 0,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+            return DB::table('reaction_intents')->where('id', $id)->first();
+        });
+
+        if ($live && $intent->state === 'pending') {
+            SendWhatsAppOutboundJob::dispatch((int) $intent->id)->onQueue('reaction');
+        }
+
+        return response()->json([
+            'ok' => true,
+            'dry_run' => !$live,
+            'intent' => [
+                'id' => (int) $intent->id,
+                'emoji' => $intent->emoji,
+                'state' => $intent->state,
+                'path' => $envelope['path'],
+            ],
+        ], $live ? 202 : 200);
     }
 
     public function reply(Request $request): JsonResponse
@@ -47,6 +263,7 @@ class WhatsAppAdminController
         $data = $request->validate([
             'inbox_id' => ['required', 'integer'],
             'text' => ['required', 'string', 'min:1', 'max:2000'],
+            'operation_id' => ['nullable', 'string', 'max:120'],
         ]);
 
         $inbox = DB::table('inbox_messages')
@@ -75,22 +292,83 @@ class WhatsAppAdminController
             return response()->json(['error' => $e->getMessage()], 422);
         }
 
-        $dryRun = !config('aniver.evogo.enabled') || (bool) config('aniver.evogo.dry_run', true);
+        $actorId = (int) $request->user()->id;
+        $opId = (string) ($request->header('Idempotency-Key') ?: ($data['operation_id'] ?? Str::uuid()->toString()));
+        $live = $this->evogo->isLiveOutboundAllowed();
+        $state = $live ? 'pending' : 'dry_run';
 
-        DB::table('reaction_intents')->upsert([
-            'inbox_id' => (int) $inbox->id,
-            'purpose' => 'manual_reply_text',
-            'payload_json' => json_encode($envelope, JSON_UNESCAPED_UNICODE),
-            'state' => $dryRun ? 'dry_run' : 'pending',
-            'attempts' => 0,
-            'created_at' => now(),
-            'updated_at' => now(),
-        ], ['inbox_id', 'purpose'], ['payload_json', 'state', 'updated_at']);
+        $intent = DB::transaction(function () use ($event, $inbox, $actorId, $opId, $data, $envelope, $state): object {
+            $existing = DB::table('reaction_intents')
+                ->where('actor_id', $actorId)
+                ->where('operation_id', $opId)
+                ->first();
+            if ($existing !== null) {
+                return $existing;
+            }
+
+            $id = DB::table('reaction_intents')->insertGetId([
+                'event_id' => $event->id,
+                'inbox_id' => (int) $inbox->id,
+                'purpose' => 'manual_reply_text',
+                'kind' => 'reply_text',
+                'operation_id' => $opId,
+                'actor_id' => $actorId,
+                'emoji' => null,
+                'preview_text' => mb_substr(trim($data['text']), 0, 300),
+                'payload_json' => json_encode($envelope, JSON_UNESCAPED_UNICODE),
+                'state' => $state,
+                'attempts' => 0,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+            return DB::table('reaction_intents')->where('id', $id)->first();
+        });
+
+        if ($live && $intent->state === 'pending') {
+            SendWhatsAppOutboundJob::dispatch((int) $intent->id)->onQueue('reaction');
+        }
 
         return response()->json([
             'ok' => true,
-            'dry_run' => $dryRun,
+            'dry_run' => !$live,
             'path' => $envelope['path'],
-        ], $dryRun ? 200 : 202);
+            'intent' => [
+                'id' => (int) $intent->id,
+                'state' => $intent->state,
+                'preview_text' => $intent->preview_text,
+            ],
+        ], $live ? 202 : 200);
+    }
+
+    public function updateSettings(Request $request): JsonResponse
+    {
+        $event = Event::current();
+        if ($event === null) {
+            return response()->json(['error' => 'event_unavailable'], 503);
+        }
+
+        $data = $request->validate([
+            'reaction_enabled' => ['nullable', 'boolean'],
+            'reaction_emoji' => ['nullable', 'string', 'in:❤️,👍,🎉'],
+            'processing_reaction_enabled' => ['nullable', 'boolean'],
+            'auto_reply_text_enabled' => ['nullable', 'boolean'],
+            'auto_reply_text_template' => ['nullable', 'string', 'min:1', 'max:320'],
+            'quick_templates' => ['nullable', 'array', 'min:1', 'max:8'],
+            'quick_templates.*' => ['string', 'min:1', 'max:280'],
+        ]);
+
+        $theme = is_array($event->theme_json) ? $event->theme_json : [];
+        $current = $event->whatsappSettings();
+        $merged = array_merge($current, array_filter($data, static fn ($v) => $v !== null));
+        $theme['whatsapp'] = $merged;
+
+        $event->theme_json = $theme;
+        $event->save();
+
+        return response()->json([
+            'ok' => true,
+            'settings' => $event->whatsappSettings(),
+        ]);
     }
 }

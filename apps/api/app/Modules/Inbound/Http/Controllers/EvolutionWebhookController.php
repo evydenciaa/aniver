@@ -265,8 +265,8 @@ class EvolutionWebhookController
 
         if ($dispatched !== null) {
             if ($dispatched['needs_download']) {
-                $q = $dispatched['type'] === 'video' ? 'video' : 'inbound';
-                DownloadWhatsAppMediaJob::dispatch($dispatched['inbox_id'], $dispatched['media_id'])->onQueue($q);
+                // Always download on `inbound` (worker-core has isolated egress; worker-video stays internal-only)
+                DownloadWhatsAppMediaJob::dispatch($dispatched['inbox_id'], $dispatched['media_id'])->onQueue('inbound');
             } else {
                 $q = $dispatched['type'] === 'video' ? 'video' : 'whatsapp-photo';
                 ProcessMediaJob::dispatch($dispatched['media_id'], 1)->onQueue($q);

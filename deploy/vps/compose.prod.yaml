@@ -1,7 +1,14 @@
 # VPS Production stack (aniver-prod): ONLY gateway joins external `edge` network under alias `aniver-gateway`.
-# DB, Redis, API, tusd, Reverb, and workers stay strictly on internal isolated network (no published host ports).
-# Deploy ONLY after explicit publication authorization, E01-E12 pass, aniver-hml sign-off, and backup/restore proof.
+# DB, Redis, tusd, Reverb, photo/video workers, and scheduler stay strictly on internal isolated network (no published host ports).
+# ONLY api and worker-core join restricted outbound-only `egress` bridge for Evolution Go 0.7.3 HTTPS TLS calls.
+# Calibrated to 2026-12-16 live VPS forensic audit: <= 1.62 GiB RAM hard ceiling, <= 1.30 vCPU cap, 20 GB hard disk quota.
 name: aniver-prod
+
+x-log-opts: &log-opts
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
 
 services:
   postgres:
@@ -11,11 +18,9 @@ services:
     volumes:
       - ${ANIVER_RUNTIME_DIR:?runtime dir required}/postgres:/var/lib/postgresql/data
     networks: [internal]
-    mem_limit: 384m
-    cpus: 0.25
-    logging:
-      driver: json-file
-      options: { max-size: "10m", max-file: "3" }
+    mem_limit: 320m
+    cpus: 0.20
+    logging: *log-opts
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
       interval: 15s
@@ -25,15 +30,13 @@ services:
   redis:
     image: ${ANIVER_REDIS_IMAGE:?pinned redis@sha256 digest required}
     restart: unless-stopped
-    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "144mb", "--maxmemory-policy", "noeviction"]
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "120mb", "--maxmemory-policy", "noeviction"]
     volumes:
       - ${ANIVER_RUNTIME_DIR:?runtime dir required}/redis:/data
     networks: [internal]
-    mem_limit: 192m
+    mem_limit: 160m
     cpus: 0.10
-    logging:
-      driver: json-file
-      options: { max-size: "10m", max-file: "3" }
+    logging: *log-opts
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 15s
@@ -49,12 +52,10 @@ services:
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
-    networks: [internal]
-    mem_limit: 320m
+    networks: [internal, egress]
+    mem_limit: 288m
     cpus: 0.25
-    logging:
-      driver: json-file
-      options: { max-size: "10m", max-file: "3" }
+    logging: *log-opts
 
   tusd:
     image: ${ANIVER_TUSD_IMAGE:?pinned tusd@sha256 digest required}
@@ -74,11 +75,9 @@ services:
       - ${ANIVER_RUNTIME_DIR:?runtime dir required}/media:/var/aniver-media
     depends_on: [api]
     networks: [internal]
-    mem_limit: 128m
+    mem_limit: 96m
     cpus: 0.10
-    logging:
-      driver: json-file
-      options: { max-size: "10m", max-file: "3" }
+    logging: *log-opts
 
   reverb:
     image: ${ANIVER_API_IMAGE:?pinned aniver-api@sha256 digest required}
@@ -88,11 +87,9 @@ services:
     depends_on:
       redis: { condition: service_healthy }
     networks: [internal]
-    mem_limit: 128m
+    mem_limit: 96m
     cpus: 0.10
-    logging:
-      driver: json-file
-      options: { max-size: "10m", max-file: "3" }
+    logging: *log-opts
 
   worker-core:
     image: ${ANIVER_API_IMAGE:?pinned aniver-api@sha256 digest required}
@@ -104,12 +101,10 @@ services:
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
-    networks: [internal]
-    mem_limit: 160m
+    networks: [internal, egress]
+    mem_limit: 144m
     cpus: 0.10
-    logging:
-      driver: json-file
-      options: { max-size: "10m", max-file: "3" }
+    logging: *log-opts
 
   worker-photo:
     image: ${ANIVER_API_IMAGE:?pinned aniver-api@sha256 digest required}
@@ -122,11 +117,9 @@ services:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
     networks: [internal]
-    mem_limit: 256m
+    mem_limit: 224m
     cpus: 0.20
-    logging:
-      driver: json-file
-      options: { max-size: "10m", max-file: "3" }
+    logging: *log-opts
 
   worker-video:
     image: ${ANIVER_API_IMAGE:?pinned aniver-api@sha256 digest required}
@@ -139,11 +132,24 @@ services:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
     networks: [internal]
-    mem_limit: 256m
+    mem_limit: 224m
     cpus: 0.15
-    logging:
-      driver: json-file
-      options: { max-size: "10m", max-file: "3" }
+    logging: *log-opts
+
+  scheduler:
+    image: ${ANIVER_API_IMAGE:?pinned aniver-api@sha256 digest required}
+    restart: unless-stopped
+    command: ["php", "artisan", "schedule:work"]
+    env_file: [${ANIVER_ENV_FILE:?0600 private env file required}]
+    volumes:
+      - ${ANIVER_RUNTIME_DIR:?runtime dir required}/media:/var/aniver-media
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    networks: [internal]
+    mem_limit: 64m
+    cpus: 0.05
+    logging: *log-opts
 
   gateway:
     image: ${ANIVER_GATEWAY_IMAGE:?pinned aniver-gateway@sha256 digest required}
@@ -156,14 +162,14 @@ services:
         aliases: [aniver-gateway]
       edge:
         aliases: [aniver-gateway]
-    mem_limit: 64m
-    cpus: 0.10
-    logging:
-      driver: json-file
-      options: { max-size: "10m", max-file: "3" }
+    mem_limit: 48m
+    cpus: 0.05
+    logging: *log-opts
 
 networks:
   internal:
     internal: true
+  egress:
+    driver: bridge
   edge:
     external: true

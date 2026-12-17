@@ -44,6 +44,13 @@ class EditorialController
             $query->where('media_editorial.featured', true)->where('media_editorial.hidden', false);
         } elseif ($tab === 'hidden') {
             $query->where('media_editorial.hidden', true);
+        } elseif ($tab === 'processing') {
+            $query->whereIn('media.processing_status', ['received', 'downloading', 'queued', 'processing', 'retrying']);
+        } elseif ($tab === 'failed') {
+            $query->where(function ($q): void {
+                $q->where('media.processing_status', 'failed')
+                    ->orWhere('media.safety_status', 'quarantined');
+            });
         } elseif ($tab === 'pending') {
             $query->where(function ($q): void {
                 $q->where('media.safety_status', '!=', 'approved')
@@ -76,6 +83,7 @@ class EditorialController
                 'media.error_code',
                 'media.created_at',
                 'media_sources.kind as source_kind',
+                'media_sources.whatsapp_inbox_id',
                 'media_editorial.hidden',
                 'media_editorial.featured',
                 'media_editorial.feature_sequence',
@@ -87,10 +95,35 @@ class EditorialController
         $slice = $hasMore ? $rows->slice(0, $limit)->values() : $rows;
         $projected = $this->projections->buildMany($slice);
 
+        $waInboxIds = $slice
+            ->pluck('whatsapp_inbox_id')
+            ->filter()
+            ->map(static fn ($v) => (int) $v)
+            ->values()
+            ->all();
+        $waIntents = [];
+        if ($waInboxIds !== []) {
+            $intentRows = DB::table('reaction_intents')
+                ->whereIn('inbox_id', $waInboxIds)
+                ->orderByDesc('id')
+                ->get(['inbox_id', 'state', 'emoji', 'kind']);
+            foreach ($intentRows as $ir) {
+                $iid = (int) $ir->inbox_id;
+                if (!isset($waIntents[$iid])) {
+                    $waIntents[$iid] = $ir;
+                }
+            }
+        }
+
         $items = [];
         foreach ($slice as $idx => $row) {
+            $inboxId = $row->whatsapp_inbox_id !== null ? (int) $row->whatsapp_inbox_id : null;
+            $intent = $inboxId !== null ? ($waIntents[$inboxId] ?? null) : null;
             $items[] = array_merge($projected[$idx], [
                 'sourceKind' => (string) $row->source_kind,
+                'whatsappInboxId' => $inboxId,
+                'reactionState' => $intent ? (string) $intent->state : null,
+                'reactionEmoji' => $intent?->emoji,
                 'processingStatus' => (string) $row->processing_status,
                 'safetyStatus' => (string) $row->safety_status,
                 'editorialRevision' => (int) $row->editorial_revision,

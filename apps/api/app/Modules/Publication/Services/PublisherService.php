@@ -3,8 +3,13 @@ declare(strict_types=1);
 
 namespace App\Modules\Publication\Services;
 
+use App\Modules\Inbound\Jobs\SendWhatsAppOutboundJob;
 use App\Modules\Media\Services\ProjectionBuilder;
+use App\Modules\Operations\Models\Event;
+use App\Modules\WhatsApp\EvolutionGo\Contract;
+use App\Modules\WhatsApp\EvolutionGo\EvolutionGoClient;
 use Illuminate\Support\Facades\DB;
+use InvalidArgumentException;
 use RuntimeException;
 
 /**
@@ -16,6 +21,7 @@ class PublisherService
 {
     public function __construct(
         private readonly ProjectionBuilder $projections,
+        private readonly EvolutionGoClient $evogo,
     ) {}
 
     /**
@@ -92,17 +98,102 @@ class PublisherService
                     ->update(['state' => 'published', 'updated_at' => now()]);
             }
 
-            // Enqueue WhatsApp reaction intent ONLY for first publication of whatsapp source (never manual!)
+            // Enqueue WhatsApp emoji reaction / optional auto-reply ONLY on first publication of whatsapp source (never manual!)
+            $outboundIntentIds = [];
             if ($isFirstPublish && $source !== null && $source->kind === 'whatsapp' && $source->whatsapp_inbox_id !== null) {
-                DB::table('reaction_intents')->insertOrIgnore([
-                    'inbox_id' => (int) $source->whatsapp_inbox_id,
-                    'purpose' => 'published_reaction',
-                    'payload_json' => json_encode(['emoji' => (string) config('aniver.evogo.reaction_emoji', '❤️')], JSON_UNESCAPED_UNICODE),
-                    'state' => config('aniver.evogo.reaction_enabled') && !config('aniver.evogo.dry_run') ? 'pending' : 'dry_run',
-                    'attempts' => 0,
-                    'created_at' => now(),
-                    'updated_at' => now(),
-                ]);
+                $inbox = DB::table('inbox_messages')->where('id', (int) $source->whatsapp_inbox_id)->first();
+                $eventModel = Event::query()->find($eventId);
+                $waSettings = $eventModel ? $eventModel->whatsappSettings() : [
+                    'reaction_enabled' => (bool) config('aniver.evogo.reaction_enabled', true),
+                    'reaction_emoji' => (string) config('aniver.evogo.reaction_emoji', '❤️'),
+                    'auto_reply_text_enabled' => (bool) config('aniver.evogo.auto_reply_text_enabled', false),
+                    'auto_reply_text_template' => (string) config('aniver.evogo.auto_reply_text_template', '📸 Publicado ao vivo na galeria e no telão! ✨🎉'),
+                ];
+
+                // Cancel any pending processing ⏳ reaction so it never arrives after published ❤️
+                DB::table('reaction_intents')
+                    ->where('inbox_id', (int) $source->whatsapp_inbox_id)
+                    ->where('purpose', 'processing_reaction')
+                    ->where('state', 'pending')
+                    ->update(['state' => 'cancelled', 'last_error' => 'coalesced_by_published_reaction', 'updated_at' => now()]);
+
+                if ($inbox !== null) {
+                    $instance = (string) config('aniver.evogo.instance_id', '');
+                    $group = (string) config('aniver.evogo.allowed_group_jid', '');
+                    $key = [
+                        'instanceId' => (string) $inbox->instance_id,
+                        'groupJid' => (string) $inbox->group_id,
+                        'messageId' => (string) $inbox->message_id,
+                        'participant' => (string) $inbox->participant,
+                        'senderAlt' => (string) ($inbox->sender_alt ?? ''),
+                        'fromMe' => false,
+                    ];
+                    $initialState = $this->evogo->isLiveOutboundAllowed() ? 'pending' : 'dry_run';
+
+                    if (!empty($waSettings['reaction_enabled'])) {
+                        $emoji = (string) ($waSettings['reaction_emoji'] ?? '❤️');
+                        try {
+                            $envelope = Contract::reaction($key, $instance, $group, $emoji);
+                            $inserted = DB::table('reaction_intents')->insertOrIgnore([
+                                'event_id' => $eventId,
+                                'inbox_id' => (int) $inbox->id,
+                                'purpose' => 'published_reaction',
+                                'kind' => 'reaction',
+                                'emoji' => $emoji,
+                                'preview_text' => "Reação automática {$emoji}",
+                                'payload_json' => json_encode($envelope, JSON_UNESCAPED_UNICODE),
+                                'state' => $initialState,
+                                'attempts' => 0,
+                                'created_at' => now(),
+                                'updated_at' => now(),
+                            ]);
+                            if ($inserted > 0 && $initialState === 'pending') {
+                                $id = DB::table('reaction_intents')
+                                    ->where('inbox_id', (int) $inbox->id)
+                                    ->where('purpose', 'published_reaction')
+                                    ->value('id');
+                                if ($id !== null) {
+                                    $outboundIntentIds[] = (int) $id;
+                                }
+                            }
+                        } catch (InvalidArgumentException) {
+                            // Do not block publication if Evolution Go allowlist is not configured yet
+                        }
+                    }
+
+                    if (!empty($waSettings['auto_reply_text_enabled'])) {
+                        $tpl = trim((string) ($waSettings['auto_reply_text_template'] ?? ''));
+                        if ($tpl !== '') {
+                            try {
+                                $replyEnvelope = Contract::replyText($key, $instance, $group, $tpl);
+                                $insertedReply = DB::table('reaction_intents')->insertOrIgnore([
+                                    'event_id' => $eventId,
+                                    'inbox_id' => (int) $inbox->id,
+                                    'purpose' => 'published_reply_text',
+                                    'kind' => 'reply_text',
+                                    'emoji' => null,
+                                    'preview_text' => mb_substr($tpl, 0, 300),
+                                    'payload_json' => json_encode($replyEnvelope, JSON_UNESCAPED_UNICODE),
+                                    'state' => $initialState,
+                                    'attempts' => 0,
+                                    'created_at' => now(),
+                                    'updated_at' => now(),
+                                ]);
+                                if ($insertedReply > 0 && $initialState === 'pending') {
+                                    $rid = DB::table('reaction_intents')
+                                        ->where('inbox_id', (int) $inbox->id)
+                                        ->where('purpose', 'published_reply_text')
+                                        ->value('id');
+                                    if ($rid !== null) {
+                                        $outboundIntentIds[] = (int) $rid;
+                                    }
+                                }
+                            } catch (InvalidArgumentException) {
+                                // Never fail publication on optional auto-reply config mismatch
+                            }
+                        }
+                    }
+                }
             }
 
             $projection = $this->projections->buildForMediaId($mediaId);
@@ -142,12 +233,16 @@ class PublisherService
                 'change_sequence' => $changeSeq,
                 'public_version' => $publicVersion,
                 'outbox_id' => $outboxId,
+                'outbound_intent_ids' => $outboundIntentIds,
                 'projection' => $projection,
             ];
         }, 5);
 
         if ($result !== null) {
             \App\Modules\Publication\Jobs\DispatchOutboxJob::dispatch($result['outbox_id'])->onQueue('realtime');
+            foreach ($result['outbound_intent_ids'] ?? [] as $intentId) {
+                SendWhatsAppOutboundJob::dispatch((int) $intentId)->onQueue('reaction');
+            }
         }
 
         return $result;

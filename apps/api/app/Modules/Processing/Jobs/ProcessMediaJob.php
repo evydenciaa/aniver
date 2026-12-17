@@ -166,15 +166,15 @@ class ProcessMediaJob implements ShouldQueue
                 }
 
                 $event = DB::table('events')->where('id', (int) $media->event_id)->first();
-                $autoApprove = false;
+                $autoApprove = true;
                 if ($source !== null && $source->kind === 'manual') {
                     $batchPolicy = DB::table('upload_files')
                         ->join('upload_batches', 'upload_batches.id', '=', 'upload_files.batch_id')
                         ->where('upload_files.id', (int) $source->upload_file_id)
                         ->value('upload_batches.policy');
-                    $autoApprove = $batchPolicy === 'auto_publish' || (bool) ($event->manual_auto_publish ?? false);
+                    $autoApprove = $batchPolicy !== 'manual_review' || (bool) ($event->manual_auto_publish ?? true);
                 } elseif ($source !== null && $source->kind === 'whatsapp') {
-                    $autoApprove = (bool) ($event->whatsapp_auto_publish ?? false);
+                    $autoApprove = (bool) ($event->whatsapp_auto_publish ?? true);
                 }
 
                 // Never override an explicit rejected/quarantined safety decision

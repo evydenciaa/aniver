@@ -3,10 +3,13 @@ declare(strict_types=1);
 
 namespace App\Modules\Publication\Services;
 
+use App\Modules\Inbound\Jobs\SendWhatsAppOutboundJob;
 use App\Modules\Media\Services\StorageService;
 use App\Modules\Processing\Jobs\ProcessMediaJob;
 use App\Modules\Publication\Jobs\DispatchOutboxJob;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Throwable;
 
 /**
  * Reconciles expired worker leases, committed-but-unpublished eligible media (E07),
@@ -25,6 +28,14 @@ class ReconcilerService
         $publishedStragglers = 0;
         $dispatchedOutbox = 0;
         $expiredUploads = 0;
+        $dispatchedReactions = 0;
+        $ambiguousReactions = 0;
+
+        try {
+            Cache::put('aniver:scheduler:last_reconcile_at', now()->toIso8601String(), 3600);
+        } catch (Throwable) {
+            // Do not fail reconcile if cache store is transiently unavailable
+        }
 
         // 1. Reclaim expired processing leases
         $staleRuns = DB::table('processing_runs')
@@ -106,11 +117,37 @@ class ReconcilerService
             });
         }
 
+        // 5. Re-dispatch stale pending reaction/reply intents; mark expired `sending` leases as `unknown` (never blindly resend!)
+        $ambiguousReactions = DB::table('reaction_intents')
+            ->where('state', 'sending')
+            ->whereNotNull('lease_until')
+            ->where('lease_until', '<=', now())
+            ->update([
+                'state' => 'unknown',
+                'lease_until' => null,
+                'last_error' => 'worker_lease_expired_ambiguous',
+                'updated_at' => now(),
+            ]);
+
+        $pendingReactions = DB::table('reaction_intents')
+            ->where('state', 'pending')
+            ->where('updated_at', '<=', now()->subSeconds(30))
+            ->orderBy('id')
+            ->limit(50)
+            ->pluck('id');
+
+        foreach ($pendingReactions as $intentId) {
+            SendWhatsAppOutboundJob::dispatch((int) $intentId)->onQueue('reaction');
+            $dispatchedReactions++;
+        }
+
         return [
             'recovered_runs' => $recoveredRuns,
             'published_stragglers' => $publishedStragglers,
             'dispatched_outbox' => $dispatchedOutbox,
             'expired_uploads' => $expiredUploads,
+            'dispatched_reactions' => $dispatchedReactions,
+            'ambiguous_reactions' => $ambiguousReactions,
         ];
     }
 }

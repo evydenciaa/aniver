@@ -176,6 +176,32 @@ test('E02 + E06: 20 duplicate webhooks deduplicate cleanly; text stays private; 
   expect(delta.changes.length).toBeGreaterThanOrEqual(1);
 });
 
+test('E02-emojis: admin panel shows 8 queues, WhatsApp inbox, automatic ❤️ reaction intent, and manual emoji reaction/reply', async ({browser, baseURL}) => {
+  const admin = await browser.newContext();
+  try {
+    const a = await admin.newPage();
+    await loginAdmin(a, baseURL);
+
+    // Open WhatsApp & Filas tab
+    await a.getByRole('button', {name: /WhatsApp & Filas/i}).click();
+    await expect(a.getByTestId('ops-queues-card')).toBeVisible({timeout: 15000});
+    await expect(a.getByTestId('ops-queues-card')).toContainText('reaction:');
+    await expect(a.getByTestId('ops-whatsapp-card')).toBeVisible();
+
+    // At least one inbox item from E02 exists -> click emoji reaction 🎉 and send quoted reply
+    const firstItem = a.getByTestId('wa-inbox-item').first();
+    await expect(firstItem).toBeVisible({timeout: 15000});
+    await firstItem.getByTestId('wa-react-🎉').click();
+    await expect(a.locator('.toast')).toContainText('🎉', {timeout: 10000});
+
+    await firstItem.locator('input.wa-input').fill('📸 Foto incrível no telão! ✨🎉');
+    await firstItem.getByRole('button', {name: /Responder/i}).click();
+    await expect(a.locator('.toast')).toContainText(/dry-run|reaction/i, {timeout: 10000});
+  } finally {
+    await admin.close();
+  }
+});
+
 test('E04 + E10: Tus chunked upload resume after network interruption and partial failed batch', async ({browser, baseURL}) => {
   const admin = await browser.newContext();
   try {

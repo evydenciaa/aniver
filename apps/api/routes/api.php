@@ -69,8 +69,20 @@ Route::middleware(['web'])->group(function (): void {
         Route::patch('/wall/settings', [WallController::class, 'updateSettings']);
         Route::post('/wall/commands', [WallController::class, 'sendCommand']);
 
-        // Private operator WhatsApp text inbox & guarded reply
+        // Private operator WhatsApp inbox, emoji reactions, quoted replies & runtime settings
         Route::get('/whatsapp/messages', [WhatsAppAdminController::class, 'messages']);
+        Route::get('/whatsapp/intents', [WhatsAppAdminController::class, 'intents']);
+        Route::get('/whatsapp/status', [WhatsAppAdminController::class, 'status']);
+        Route::post('/whatsapp/react', [WhatsAppAdminController::class, 'react']);
         Route::post('/whatsapp/reply', [WhatsAppAdminController::class, 'reply']);
+
+        // On-demand reconciler trigger
+        Route::post('/ops/reconcile', [DiagnosticsController::class, 'triggerReconcile']);
+
+        // Admin-only event & WhatsApp policy toggles
+        Route::middleware(['role:admin'])->group(function (): void {
+            Route::patch('/whatsapp/settings', [WhatsAppAdminController::class, 'updateSettings']);
+            Route::patch('/event/settings', [DiagnosticsController::class, 'updateEventSettings']);
+        });
     });
 });

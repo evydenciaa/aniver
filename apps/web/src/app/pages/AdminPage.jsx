@@ -4,22 +4,37 @@ import {
   ChevronRight,
   Eye,
   EyeOff,
+  Globe,
   Images,
+  Lock,
   LogOut,
   MessageSquare,
   Monitor,
   Pause,
   Play,
   RefreshCw,
+  Send,
   SkipForward,
   SlidersHorizontal,
+  Sparkles,
   Star,
+  Trash2,
   Tv,
   X,
 } from 'lucide-react';
 import {MediaGrid} from '../../features/gallery/components/MediaGrid.jsx';
 import {apiFetch, setCsrfToken} from '../api/client.js';
 import LiveBulkUpload from '../admin/LiveBulkUpload.jsx';
+
+const AUTO_EMOJIS = ['❤️', '👍', '🎉'];
+const QUICK_EMOJIS = ['❤️', '👍', '🎉', '⏳'];
+
+function fmtStorage(bytes) {
+  const n = Number(bytes) || 0;
+  if (n >= 1024 ** 3) return (n / 1024 ** 3).toFixed(2) + ' GiB';
+  if (n >= 1024 ** 2) return (n / 1024 ** 2).toFixed(1) + ' MiB';
+  return Math.round(n / 1024) + ' KiB';
+}
 
 function LoginView({onAuthenticated}) {
   const [username, setUsername] = useState('');
@@ -81,8 +96,10 @@ function LoginView({onAuthenticated}) {
   );
 }
 
-function MediaActionSheet({media, onClose, onAction}) {
+function MediaActionSheet({media, templates, onClose, onAction, onReact, onReply}) {
   const dialog = useRef(null);
+  const [replyDraft, setReplyDraft] = useState('');
+
   useEffect(() => {
     const d = dialog.current;
     d?.showModal();
@@ -94,17 +111,22 @@ function MediaActionSheet({media, onClose, onAction}) {
       <div className="sheet-inner">
         <div className="sheet-grip" />
         <div className="section-head">
-          <h2>{media.type === 'video' ? 'Vídeo' : 'Foto'} · {media.hidden ? 'Ocultada' : media.featured ? 'Destaque' : media.processingStatus}</h2>
+          <h2>
+            {media.type === 'video' ? 'Vídeo' : 'Foto'} · {media.hidden ? 'Ocultada' : media.featured ? 'Destaque' : media.processingStatus}
+          </h2>
           <button className="icon-btn" onClick={onClose} aria-label="Fechar"><X /></button>
         </div>
         {media.src && (media.type === 'video'
           ? <video src={media.src} poster={media.poster || undefined} controls playsInline preload="metadata" />
           : <img src={media.src} alt="" />)}
-        {media.safetyStatus !== 'approved' && (
-          <button className="action gold" onClick={() => onAction(media, 'approve')}>
-            Aprovar e publicar
-          </button>
-        )}
+        <div className="admin-row-wrap">
+          <span className="state-pill">{media.sourceKind === 'whatsapp' ? 'WhatsApp' : 'Upload profissional'}</span>
+          {media.reactionState && (
+            <span className="state-pill" data-s={media.reactionState === 'sent' ? 'published' : media.reactionState === 'failed' ? 'failed' : 'processing'}>
+              Reação {media.reactionEmoji || ''}: {media.reactionState}
+            </span>
+          )}
+        </div>
         <button className="action gold" disabled={media.hidden} onClick={() => onAction(media, media.featured ? 'unfeature' : 'feature')}>
           <Star fill={media.featured ? 'currentColor' : 'none'} />
           {media.featured ? 'Retirar destaque' : 'Destacar nos dois destinos'}
@@ -116,6 +138,49 @@ function MediaActionSheet({media, onClose, onAction}) {
         <button className="action secondary" onClick={() => onAction(media, 'reprocess')}>
           <RefreshCw size={16} /> Reprocessar variantes
         </button>
+
+        {media.whatsappInboxId && (
+          <div className="wa-sheet-box">
+            <strong className="small">Responder no WhatsApp (citado)</strong>
+            <div className="admin-row-wrap">
+              {QUICK_EMOJIS.map((em) => (
+                <button key={em} type="button" className="mini-btn" onClick={() => void onReact(media.whatsappInboxId, em)}>
+                  {em}
+                </button>
+              ))}
+              <button type="button" className="mini-btn" onClick={() => void onReact(media.whatsappInboxId, 'remove')}>
+                Remover reação
+              </button>
+            </div>
+            <div className="admin-row-wrap">
+              {(templates ?? []).slice(0, 3).map((tpl, idx) => (
+                <button key={idx} type="button" className="mini-btn" onClick={() => setReplyDraft(tpl)}>
+                  {tpl.slice(0, 34)}…
+                </button>
+              ))}
+            </div>
+            <div className="wa-reply-row">
+              <input
+                type="text"
+                className="wa-input"
+                placeholder="Resposta com emojis citada nesta mídia…"
+                value={replyDraft}
+                onChange={(e) => setReplyDraft(e.target.value)}
+              />
+              <button
+                type="button"
+                className="mini-btn gold"
+                disabled={!replyDraft.trim()}
+                onClick={async () => {
+                  await onReply(media.whatsappInboxId, replyDraft.trim());
+                  setReplyDraft('');
+                }}
+              >
+                <Send size={13} /> Enviar
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </dialog>
   );
@@ -132,6 +197,12 @@ export default function AdminPage() {
   const [diag, setDiag] = useState(null);
   const [wallSnap, setWallSnap] = useState(null);
   const [waMessages, setWaMessages] = useState([]);
+  const [waIntents, setWaIntents] = useState([]);
+  const [waSettings, setWaSettings] = useState(null);
+  const [waStatus, setWaStatus] = useState(null);
+  const [waKindFilter, setWaKindFilter] = useState('all');
+  const [replyDrafts, setReplyDrafts] = useState({});
+  const [autoReplyDraft, setAutoReplyDraft] = useState('');
   const [notice, setNotice] = useState('');
   const scrollRef = useRef(null);
 
@@ -144,7 +215,7 @@ export default function AdminPage() {
 
   const flash = useCallback((msg) => {
     setNotice(msg);
-    setTimeout(() => setNotice(''), 3000);
+    setTimeout(() => setNotice(''), 3500);
   }, []);
 
   const loadAdminData = useCallback(async () => {
@@ -163,13 +234,23 @@ export default function AdminPage() {
     }
   }, [user, tab, kind]);
 
-  const loadWhatsApp = useCallback(async () => {
+  const loadWhatsApp = useCallback(async (freshStatus = false) => {
     if (!user) return;
     try {
-      const res = await apiFetch('/api/admin/whatsapp/messages?limit=30');
-      setWaMessages(res.messages ?? []);
+      const [msgRes, intRes, stRes] = await Promise.all([
+        apiFetch(`/api/admin/whatsapp/messages?limit=40&kind=${encodeURIComponent(waKindFilter)}`),
+        apiFetch('/api/admin/whatsapp/intents?limit=40'),
+        apiFetch(`/api/admin/whatsapp/status${freshStatus ? '?fresh=1' : ''}`),
+      ]);
+      setWaMessages(msgRes.messages ?? []);
+      if (msgRes.settings) {
+        setWaSettings(msgRes.settings);
+        setAutoReplyDraft((prev) => prev || msgRes.settings.auto_reply_text_template || '');
+      }
+      setWaIntents(intRes.intents ?? []);
+      setWaStatus(stRes);
     } catch {}
-  }, [user]);
+  }, [user, waKindFilter]);
 
   useEffect(() => {
     if (!user) return;
@@ -179,7 +260,11 @@ export default function AdminPage() {
   }, [user, loadAdminData]);
 
   useEffect(() => {
-    if (user && section === 'ops') void loadWhatsApp();
+    if (user && section === 'ops') {
+      void loadWhatsApp(false);
+      const id = setInterval(() => void loadWhatsApp(false), 6000);
+      return () => clearInterval(id);
+    }
   }, [user, section, loadWhatsApp]);
 
   const handleMediaAction = async (media, action) => {
@@ -195,6 +280,82 @@ export default function AdminPage() {
     } catch (e) {
       flash(e?.status === 409 ? 'Conflito de revisão; recarregando estado.' : (e?.message || 'Erro na ação.'));
       void loadAdminData();
+    }
+  };
+
+  const handleWhatsAppReact = async (inboxId, emoji) => {
+    try {
+      const res = await apiFetch('/api/admin/whatsapp/react', {
+        method: 'POST',
+        headers: {'Idempotency-Key': crypto.randomUUID()},
+        body: {inbox_id: inboxId, emoji},
+      });
+      flash(res.dry_run
+        ? `Reação ${emoji} registrada em modo dry-run (sem envio externo).`
+        : `Reação ${emoji} enfileirada na fila reaction.`);
+      void loadWhatsApp(false);
+      void loadAdminData();
+    } catch (e) {
+      flash(e?.message || 'Falha ao enviar reação.');
+    }
+  };
+
+  const handleWhatsAppReply = async (inboxId, text) => {
+    if (!text) return;
+    try {
+      const res = await apiFetch('/api/admin/whatsapp/reply', {
+        method: 'POST',
+        headers: {'Idempotency-Key': crypto.randomUUID()},
+        body: {inbox_id: inboxId, text},
+      });
+      flash(res.dry_run
+        ? 'Resposta com emojis registrada em modo dry-run (sem envio externo).'
+        : 'Resposta citada enfileirada na fila reaction.');
+      setReplyDrafts((prev) => ({...prev, [inboxId]: ''}));
+      void loadWhatsApp(false);
+    } catch (e) {
+      flash(e?.message || 'Falha ao enviar resposta.');
+    }
+  };
+
+  const saveWhatsAppSettings = async (patch) => {
+    try {
+      const res = await apiFetch('/api/admin/whatsapp/settings', {
+        method: 'PATCH',
+        body: patch,
+      });
+      if (res.settings) setWaSettings(res.settings);
+      flash('Configurações de emojis WhatsApp salvas.');
+      void loadAdminData();
+    } catch (e) {
+      flash(e?.status === 403 ? 'Somente admin pode alterar regras de emojis.' : (e?.message || 'Erro ao salvar regras.'));
+    }
+  };
+
+  const toggleAccessMode = async () => {
+    const next = diag?.event?.access_mode === 'public_link' ? 'private' : 'public_link';
+    if (!window.confirm(`Alterar acesso da galeria/telão para "${next}"?`)) return;
+    try {
+      await apiFetch('/api/admin/event/settings', {
+        method: 'PATCH',
+        body: {access_mode: next},
+      });
+      flash(`Acesso alterado para ${next}.`);
+      void loadAdminData();
+    } catch (e) {
+      flash(e?.message || 'Erro ao alterar acesso.');
+    }
+  };
+
+  const triggerReconcile = async () => {
+    try {
+      const res = await apiFetch('/api/admin/ops/reconcile', {method: 'POST'});
+      const s = res.stats || {};
+      flash(`Reconciler OK: runs=${s.recovered_runs ?? 0}, pub=${s.published_stragglers ?? 0}, outbox=${s.dispatched_outbox ?? 0}, react=${s.dispatched_reactions ?? 0}`);
+      void loadAdminData();
+      void loadWhatsApp(false);
+    } catch (e) {
+      flash(e?.message || 'Erro ao executar reconciler.');
     }
   };
 
@@ -214,6 +375,7 @@ export default function AdminPage() {
   };
 
   const sendWallCmd = async (action, playerId = 'tv-main') => {
+    if (action === 'clear_cache' && !window.confirm('Limpar cache local de mídia da TV oficial?')) return;
     try {
       await apiFetch('/api/admin/wall/commands', {
         method: 'POST',
@@ -253,6 +415,12 @@ export default function AdminPage() {
   const quotaPct = diag?.event?.quota_bytes > 0
     ? Math.round((diag.event.used_bytes / diag.event.quota_bytes) * 100)
     : 0;
+  const templates = waSettings?.quick_templates ?? [
+    '📸 Foto linda! Já entrou na galeria e no telão ao vivo ✨🎉',
+    '🎬 Vídeo publicado no telão! Obrigado por compartilhar 🥳🙌',
+    '⭐ Momento especial! Destacamos essa lembrança na festa 💛✨',
+    '💛 Obrigado pelo carinho! Mensagem recebida pela organização 🎉',
+  ];
 
   return (
     <main className="phone-app admin" data-theme="royal-duo">
@@ -277,12 +445,12 @@ export default function AdminPage() {
         {section === 'media' && (
           <>
             <LiveBulkUpload
-              eventAutoPublish={Boolean(diag?.event?.manual_auto_publish)}
+              eventAutoPublish={true}
               onMediaMutated={loadAdminData}
             />
 
             <div className="chips" aria-label="Filtro de estado">
-              {[['all', 'Todas'], ['featured', 'Destaques'], ['hidden', 'Ocultadas'], ['pending', 'Pendentes']].map(([v, l]) => (
+              {[['all', 'Todas'], ['featured', 'Destaques'], ['hidden', 'Ocultadas'], ['processing', 'Processando'], ['failed', 'Falhas']].map(([v, l]) => (
                 <button key={v} aria-pressed={tab === v} onClick={() => setTab(v)}>{l}</button>
               ))}
             </div>
@@ -323,6 +491,9 @@ export default function AdminPage() {
               <button className="mini-btn" onClick={() => void sendWallCmd('skip')}>
                 <SkipForward size={14} /> Avançar agora
               </button>
+              <button className="mini-btn" onClick={() => void sendWallCmd('clear_cache')}>
+                <Trash2 size={14} /> Limpar cache TV
+              </button>
             </div>
 
             <div className="setting" style={{margin: 0}}>
@@ -331,13 +502,51 @@ export default function AdminPage() {
                 <strong>Frequência dos destaques</strong>
                 <p>1 destaque extra a cada N mídias</p>
               </div>
-              <select
-                aria-label="Intervalo dos destaques"
-                value={desired.feature_interval ?? 5}
-                onChange={(e) => void patchWall({feature_interval: Number(e.target.value)})}
-              >
-                {Array.from({length: 30}, (_, i) => <option key={i + 1} value={i + 1}>{i + 1}</option>)}
-              </select>
+              <div className="admin-row-wrap">
+                {[3, 5, 10, 15].map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    className={'mini-btn ' + ((desired.feature_interval ?? 5) === n ? 'gold' : '')}
+                    onClick={() => void patchWall({feature_interval: n})}
+                  >
+                    {n}
+                  </button>
+                ))}
+                <select
+                  aria-label="Intervalo dos destaques"
+                  value={desired.feature_interval ?? 5}
+                  onChange={(e) => void patchWall({feature_interval: Number(e.target.value)})}
+                >
+                  {Array.from({length: 30}, (_, i) => <option key={i + 1} value={i + 1}>{i + 1}</option>)}
+                </select>
+              </div>
+            </div>
+
+            <div className="setting" style={{margin: 0}}>
+              <Monitor size={20} />
+              <div>
+                <strong>Tempo por foto e vídeos</strong>
+                <p>Duração de exibição na TV Full HD</p>
+              </div>
+              <div className="admin-row-wrap">
+                <select
+                  aria-label="Segundos por foto"
+                  value={desired.photo_seconds ?? 6}
+                  onChange={(e) => void patchWall({photo_seconds: Number(e.target.value)})}
+                >
+                  {[4, 5, 6, 8, 10, 12, 15, 20].map((s) => <option key={s} value={s}>{s}s/foto</option>)}
+                </select>
+                <select
+                  aria-label="Política de vídeo"
+                  value={desired.video_policy ?? 'muted'}
+                  onChange={(e) => void patchWall({video_policy: e.target.value})}
+                >
+                  <option value="muted">Vídeo mudo</option>
+                  <option value="auto">Vídeo com som</option>
+                  <option value="skip">Pular vídeos</option>
+                </select>
+              </div>
             </div>
 
             <div className="admin-row-wrap">
@@ -357,33 +566,235 @@ export default function AdminPage() {
                 </div>
               ))
             )}
+
+            {(wallSnap?.commands ?? []).length > 0 && (
+              <>
+                <h3>Últimos comandos remotos</h3>
+                {wallSnap.commands.slice(0, 5).map((c) => (
+                  <div key={c.command_id} className="policy-box" style={{justifyContent: 'space-between'}}>
+                    <span>{c.player_id} · {c.action}</span>
+                    <span className="state-pill" data-s={c.status === 'acknowledged' ? 'published' : c.status === 'failed' ? 'failed' : 'processing'}>
+                      {c.status}
+                    </span>
+                  </div>
+                ))}
+              </>
+            )}
           </div>
         )}
 
         {section === 'ops' && (
           <>
-            <div className="admin-panel-card" style={{marginTop: 12}}>
-              <h2><Activity size={16} /> Filas e Capacidade</h2>
-              <p className="small muted">Armazenamento: {quotaPct}% da cota do evento · Outbox pendente: {diag?.outbox_pending ?? 0} · Failed jobs: {diag?.failed_jobs ?? 0}</p>
+            <div className="admin-panel-card" style={{marginTop: 12}} data-testid="ops-queues-card">
+              <div className="admin-row-wrap" style={{justifyContent: 'space-between'}}>
+                <h2><Activity size={16} /> Filas e Saúde na VPS</h2>
+                <button type="button" className="mini-btn" onClick={() => void triggerReconcile()}>
+                  <RefreshCw size={13} /> Reconciliar agora
+                </button>
+              </div>
+              <p className="small muted">
+                Armazenamento: {fmtStorage(diag?.event?.used_bytes)} / {fmtStorage(diag?.event?.quota_bytes)} ({quotaPct}%) · Outbox: {diag?.outbox_pending ?? 0} · Failed jobs: {diag?.failed_jobs ?? 0}
+              </p>
+              <p className="small muted">
+                Scheduler reconciler: {diag?.scheduler_last_run_at ? `último tick ${diag.scheduler_last_run_at}` : 'aguardando próximo tick (1 min)'}
+              </p>
               <div className="admin-row-wrap">
                 {Object.entries(diag?.queues ?? {}).map(([q, len]) => (
-                  <span key={q} className="state-pill">{q}: {len}</span>
+                  <span key={q} className="state-pill" data-s={len > 0 ? 'processing' : 'published'}>
+                    {q}: {len}
+                  </span>
                 ))}
               </div>
+              {user.role === 'admin' && (
+                <div className="policy-box" style={{justifyContent: 'space-between'}}>
+                  <span>
+                    {diag?.event?.access_mode === 'public_link' ? <Globe size={14} /> : <Lock size={14} />}{' '}
+                    Acesso público: <strong>{diag?.event?.access_mode === 'public_link' ? 'Liberado (link)' : 'Privado'}</strong>
+                  </span>
+                  <button type="button" className="mini-btn" onClick={() => void toggleAccessMode()}>
+                    Alternar acesso
+                  </button>
+                </div>
+              )}
             </div>
 
-            <div className="admin-panel-card">
-              <h2><MessageSquare size={16} /> Mensagens de texto WhatsApp (privadas)</h2>
-              <p className="small muted">Mensagens de texto nunca aparecem na galeria nem no telão.</p>
+            <div className="admin-panel-card" data-testid="ops-whatsapp-card">
+              <div className="admin-row-wrap" style={{justifyContent: 'space-between'}}>
+                <h2><Sparkles size={16} /> Respostas com Emojis (Evolution Go 0.7.3)</h2>
+                <button type="button" className="mini-btn" onClick={() => void loadWhatsApp(true)}>
+                  <RefreshCw size={13} /> Status
+                </button>
+              </div>
+              <div className="admin-row-wrap">
+                <span className="state-pill" data-s={waStatus?.connected ? 'published' : 'processing'}>
+                  Instância: {waStatus?.connected ? 'conectada' : (waStatus?.state || 'verificando')}
+                </span>
+                <span className="state-pill" data-s={diag?.evogo?.live_outbound ? 'published' : 'processing'}>
+                  {diag?.evogo?.live_outbound ? 'Envio real ATIVO' : 'Modo DRY-RUN seguro'}
+                </span>
+                {Object.entries(diag?.reaction_intents ?? {}).map(([st, count]) => (
+                  <span key={st} className="state-pill">intents {st}: {count}</span>
+                ))}
+              </div>
+
+              {waSettings && user.role === 'admin' && (
+                <div className="wa-settings-box">
+                  <div className="admin-row-wrap" style={{justifyContent: 'space-between'}}>
+                    <label className="small" style={{display: 'flex', alignItems: 'center', gap: 6}}>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(waSettings.reaction_enabled)}
+                        onChange={(e) => void saveWhatsAppSettings({reaction_enabled: e.target.checked})}
+                      />
+                      Reação automática ao publicar foto/vídeo do WhatsApp
+                    </label>
+                    <div className="admin-row-wrap">
+                      {AUTO_EMOJIS.map((em) => (
+                        <button
+                          key={em}
+                          type="button"
+                          className={'mini-btn ' + (waSettings.reaction_emoji === em ? 'gold' : '')}
+                          onClick={() => void saveWhatsAppSettings({reaction_emoji: em})}
+                        >
+                          {em}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <label className="small" style={{display: 'flex', alignItems: 'center', gap: 6}}>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(waSettings.auto_reply_text_enabled)}
+                      onChange={(e) => void saveWhatsAppSettings({auto_reply_text_enabled: e.target.checked})}
+                    />
+                    Enviar também resposta automática curta com emoji (opcional)
+                  </label>
+                  {waSettings.auto_reply_text_enabled && (
+                    <div className="wa-reply-row">
+                      <input
+                        type="text"
+                        className="wa-input"
+                        value={autoReplyDraft}
+                        onChange={(e) => setAutoReplyDraft(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="mini-btn gold"
+                        onClick={() => void saveWhatsAppSettings({auto_reply_text_template: autoReplyDraft})}
+                      >
+                        Salvar texto
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="admin-row-wrap" style={{justifyContent: 'space-between'}}>
+                <h3><MessageSquare size={14} /> Inbox WhatsApp (privado)</h3>
+                <div className="admin-row-wrap">
+                  {[['all', 'Tudo'], ['text', 'Textos'], ['image', 'Fotos'], ['video', 'Vídeos']].map(([k, lbl]) => (
+                    <button
+                      key={k}
+                      type="button"
+                      className={'mini-btn ' + (waKindFilter === k ? 'gold' : '')}
+                      onClick={() => setWaKindFilter(k)}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               {waMessages.length === 0 ? (
-                <p className="small muted">Nenhuma mensagem de texto recebida.</p>
+                <p className="small muted">Nenhuma mensagem WhatsApp recebida ainda.</p>
               ) : (
                 waMessages.map((m) => (
-                  <div key={m.id} className="policy-box" style={{flexDirection: 'column', alignItems: 'flex-start'}}>
-                    <span>{m.text_body}</span>
-                    <small className="muted">{m.received_at}</small>
+                  <div key={m.id} className="wa-msg-card" data-testid="wa-inbox-item">
+                    <div className="wa-msg-head">
+                      {m.thumb_url && <img className="upload-row-thumb" src={m.thumb_url} alt="" loading="lazy" />}
+                      <div style={{flex: 1, minWidth: 0}}>
+                        <div className="admin-row-wrap">
+                          <span className="state-pill">{m.kind}</span>
+                          {m.last_intent && (
+                            <span
+                              className="state-pill"
+                              data-s={m.last_intent.state === 'sent' ? 'published' : m.last_intent.state === 'failed' ? 'failed' : 'processing'}
+                            >
+                              {m.last_intent.emoji || '💬'} {m.last_intent.state}
+                            </span>
+                          )}
+                          <small className="muted">{m.received_at}</small>
+                        </div>
+                        <p className="small" style={{marginTop: 4}}>
+                          {m.text_body || m.caption || (m.kind === 'video' ? 'Vídeo recebido no grupo' : 'Foto recebida no grupo')}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="admin-row-wrap">
+                      {QUICK_EMOJIS.map((em) => (
+                        <button
+                          key={em}
+                          type="button"
+                          className="mini-btn"
+                          data-testid={`wa-react-${em}`}
+                          onClick={() => void handleWhatsAppReact(m.id, em)}
+                        >
+                          {em}
+                        </button>
+                      ))}
+                      {templates.slice(0, 2).map((tpl, idx) => (
+                        <button
+                          key={idx}
+                          type="button"
+                          className="mini-btn"
+                          onClick={() => setReplyDrafts((prev) => ({...prev, [m.id]: tpl}))}
+                        >
+                          {tpl.slice(0, 26)}…
+                        </button>
+                      ))}
+                    </div>
+                    <div className="wa-reply-row">
+                      <input
+                        type="text"
+                        className="wa-input"
+                        placeholder="Responder citado com emojis…"
+                        value={replyDrafts[m.id] || ''}
+                        onChange={(e) => setReplyDrafts((prev) => ({...prev, [m.id]: e.target.value}))}
+                      />
+                      <button
+                        type="button"
+                        className="mini-btn gold"
+                        disabled={!(replyDrafts[m.id] || '').trim()}
+                        onClick={() => void handleWhatsAppReply(m.id, (replyDrafts[m.id] || '').trim())}
+                      >
+                        <Send size={13} /> Responder
+                      </button>
+                    </div>
                   </div>
                 ))
+              )}
+
+              {waIntents.length > 0 && (
+                <>
+                  <h3>Últimos envios na fila reaction</h3>
+                  <div className="wa-intent-list">
+                    {waIntents.slice(0, 12).map((it) => (
+                      <div key={it.id} className="policy-box" style={{justifyContent: 'space-between'}}>
+                        <span className="small">
+                          {it.emoji ? `${it.emoji} ` : '💬 '}
+                          {it.preview_text || it.purpose}
+                          {it.last_error ? ` · ${it.last_error}` : ''}
+                        </span>
+                        <span
+                          className="state-pill"
+                          data-s={it.state === 'sent' ? 'published' : it.state === 'failed' || it.state === 'unknown' ? 'failed' : 'processing'}
+                        >
+                          {it.state}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </>
               )}
             </div>
           </>
@@ -403,11 +814,20 @@ export default function AdminPage() {
           <Tv size={21} /><span>Telão</span>
         </button>
         <button aria-current={section === 'ops' ? 'page' : undefined} onClick={() => setSection('ops')}>
-          <Activity size={21} /><span>WhatsApp & Ops</span>
+          <Activity size={21} /><span>WhatsApp & Filas</span>
         </button>
       </nav>
 
-      {selected && <MediaActionSheet media={selected} onClose={() => setSelectedId(null)} onAction={handleMediaAction} />}
+      {selected && (
+        <MediaActionSheet
+          media={selected}
+          templates={templates}
+          onClose={() => setSelectedId(null)}
+          onAction={handleMediaAction}
+          onReact={handleWhatsAppReact}
+          onReply={handleWhatsAppReply}
+        />
+      )}
       {notice && <div className="toast" role="status">{notice}</div>}
     </main>
   );

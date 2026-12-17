@@ -201,3 +201,39 @@
   padding: 8px 10px;
   border-radius: 10px;
 }
+.wa-settings-box, .wa-sheet-box, .wa-msg-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 11px;
+  background: #111622;
+  border: 1px solid #e7c68b1f;
+}
+.wa-msg-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.wa-reply-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.wa-input {
+  flex: 1;
+  min-width: 0;
+  min-height: 36px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid #e7c68b38;
+  background: #0b0e16;
+  color: #f2e9da;
+  font: inherit;
+  font-size: 12px;
+}
+.wa-intent-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}

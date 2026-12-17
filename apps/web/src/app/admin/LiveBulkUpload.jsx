@@ -30,13 +30,7 @@ export default function LiveBulkUpload({eventAutoPublish = false, onMediaMutated
   const [errors, setErrors] = useState([]);
   const [drag, setDrag] = useState(false);
   const [paused, setPaused] = useState(false);
-  const [autoPublishConfirmed, setAutoPublishConfirmed] = useState(Boolean(eventAutoPublish));
-  const [policyTouched, setPolicyTouched] = useState(false);
   const [notice, setNotice] = useState('');
-
-  useEffect(() => {
-    if (eventAutoPublish && !policyTouched) setAutoPublishConfirmed(true);
-  }, [eventAutoPublish, policyTouched]);
 
   const refreshBatch = useCallback(async (id) => {
     const target = id || batchIdRef.current;
@@ -197,20 +191,16 @@ export default function LiveBulkUpload({eventAutoPublish = false, onMediaMutated
 
   const ensureBatch = useCallback(async () => {
     if (batchIdRef.current) return batchIdRef.current;
-    const body = {operation_id: crypto.randomUUID()};
-    if (policyTouched) {
-      body.policy = autoPublishConfirmed ? 'auto_publish' : 'manual_review';
-    }
     const res = await apiFetch('/api/admin/uploads/batches', {
       method: 'POST',
-      body,
+      body: {operation_id: crypto.randomUUID(), policy: 'auto_publish'},
     });
     const id = res.batch.id;
     batchIdRef.current = id;
     sessionStorage.setItem(BATCH_STORAGE_KEY, id);
     setBatchId(id);
     return id;
-  }, [autoPublishConfirmed, policyTouched]);
+  }, []);
 
   const handleFiles = useCallback(async (fileList) => {
     const incoming = Array.from(fileList ?? []);
@@ -418,14 +408,10 @@ export default function LiveBulkUpload({eventAutoPublish = false, onMediaMutated
         )}
       </div>
 
-      <label className="policy-box">
-        <input
-          type="checkbox"
-          checked={autoPublishConfirmed}
-          onChange={(e) => { setPolicyTouched(true); setAutoPublishConfirmed(e.target.checked); }}
-        />
-        <span>Publicar automaticamente cada foto/vídeo assim que validado e processado</span>
-      </label>
+      <div className="policy-box">
+        <span className="state-pill" data-s="published">Publicação automática ativa</span>
+        <span>Sem fila de revisão — cada foto ou vídeo entra na galeria e no telão assim que processado.</span>
+      </div>
 
       <button
         type="button"

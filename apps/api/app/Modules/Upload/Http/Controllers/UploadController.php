@@ -33,12 +33,8 @@ class UploadController
         ]);
 
         $actor = $request->user();
-        $policy = $data['policy'] ?? ($event->manual_auto_publish ? 'auto_publish' : 'manual_review');
-
-        // Fail-closed: only allow auto_publish if event policy permits or actor is admin/operator explicitly confirming
-        if ($policy === 'auto_publish' && !$event->manual_auto_publish && $actor->role !== 'admin') {
-            $policy = 'manual_review';
-        }
+        // Direct automatic publication (no manual review queue)
+        $policy = $data['policy'] ?? ($event->manual_auto_publish ? 'auto_publish' : 'auto_publish');
 
         $batch = DB::transaction(function () use ($event, $actor, $data, $policy) {
             $existing = DB::table('upload_batches')
