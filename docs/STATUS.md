@@ -1,8 +1,20 @@
-# Estado atual V15 — 2026-12-17
+# Estado atual V16 — 2026-12-17
 
-**Produção ao vivo na VPS (`aniver-prod`, atualizada com o release V15 `c765339` no gateway + V14 `d73f4d7` na API/workers)**: `https://foto.etijucas.com.br/`, `https://foto.etijucas.com.br/admin` e `https://foto.etijucas.com.br/tela` publicados com TLS válido via Caddy, **galeria mobile-first estilo app nativo (`V15`: cards de foto limpos sem rodapé e sem botão de expandir, hero Royal Duo em arco sem quebra desalinhada de nomes, barra sticky translúcida, dock inferior flutuante, shimmer GPU-only e viewer interativo com contador e duplo toque)**, **pipeline Canon EOS R6 Mark II 24 MP em pirâmide single-decode (`libvips` 2× mais rápido)**, **workers de foto isolados (`worker-photo-manual` `0.60 vCPU` + `worker-photo-whatsapp` `0.30 vCPU`)**, **API de identidade visual (`PATCH /api/admin/event/branding`)**, **painel `/admin` 100% em português claro**, **Central de Moderação Profissional P0**, publicação **100% automática**, **Evolution Go `0.7.3` conectado ao vivo (`EVOGO_DRY_RUN=false`, `EVOGO_ALLOW_FROM_ME=true`)**, reações **`🕒 → 📸`** e `11/11` containers saudáveis (`~335 MiB` RAM total).
+**Produção ao vivo na VPS (`aniver-prod`, atualizada com o release V16 `1b51c44` — `api` + `gateway`)**: `https://foto.etijucas.com.br/`, `https://foto.etijucas.com.br/admin` e `https://foto.etijucas.com.br/tela` publicados com TLS válido via Caddy, **telão Full HD redesenhado (`V16`: palco seguro sem cortar a moldura dourada, contorno luminoso ajustado às bordas reais da foto/vídeo vertical ou horizontal via `computeSlideFit`, coroa flutuante superior `★ Momento especial` em Destaque e faixa inferior simétrica Royal Duo sem overflow)**, **caminho público `/api/public/*` 2,7× mais rápido sob rajada de 300 clientes (`p95 = 1.985 ms`, `0 erros`)**, **galeria mobile-first estilo app nativo (`V15` + correção WebKit/iOS Safari)**, **pipeline Canon EOS R6 Mark II 24 MP 2× mais rápido (`libvips` pirâmide + workers isolados)**, **painel `/admin` 100% PT-BR**, **Evolution Go `0.7.3` ao vivo (`🕒 → 📸`)** e `11/11` containers saudáveis (`~293 MiB` RAM total).
 
-## O que entra no release V15 (`c765339`) — Galeria Mobile-First Estilo App Nativo
+## O que entra no release V16 (`0791f09` .. `1b51c44`) — Telão Full HD Royal Duo & Otimização 300 Clientes
+- **Redesign do slide do telão Full HD (`/tela`, janela e `:fullscreen`)**:
+  - **Palco seguro (`top: 6.4%`, `bottom: 11.4%`, `sides: 4.8%`)**: fotos e vídeos verticais (`9:16` / `2:3`) ou horizontais (`3:2` / `16:9`) nunca mais cruzam ou cortam a moldura dourada externa (`.orn-frame`).
+  - **Contorno ajustado exatamente às bordas reais da mídia**: `computeSlideFit()` (`playback-policy.js`) + `ResizeObserver` em `slideshow.js` definem `data-fit="tall"|"wide"` e `aspectRatio` real no `<img>`/`<video>`, fazendo cantos arredondados (`14 px`), sombra e moldura dourada abraçarem exatamente as 4 bordas da foto/vídeo com crossfade suave entre retratos e paisagens.
+  - **Destaque (`★ Momento especial`)**: coroa flutuante dourada centralizada no topo da moldura + borda dupla dourada luminosa com halo champanhe ao redor da foto/vídeo + realce do palco, ativo sempre que a mídia estiver destacada (`item.featured` ou slot `featured`), mantendo o scheduler intacto.
+  - **Assinatura inferior simétrica sem overflow**: corrigido o vazamento de idade na cápsula (`flex: none; max-width: none; border-left: 0`), com pílulas metálicas azul-marinho e vinho, filetes laterais dourados e tela de boas-vindas com nomes compostos alinhados em linha única ao lado do QR Code SVG offline.
+- **Correção iOS Safari / WebKit na galeria mobile**: `GalleryView.jsx` agora verifica `sc.current?.scrollTop < 80` de forma síncrona antes de avançar `boundary`, eliminando *race condition* de chegada ao vivo antes do frame `onScroll`.
+- **Otimização real do caminho quente `/api/public/*` (300 convidados simultâneos)**:
+  - TTLs versionados de cache Redis elevados de `10 s`/`20 s` para `60 s` em `EventCacheService`, `GalleryController` e `WallController` (mantendo 100% da invalidação síncrona imediata em mutações), eliminando *cache stampedes* durante rajadas.
+  - Rate-limit de `/api/public/` movido para memória C do Nginx (`limit_req_zone rate=500r/s burst=1200 nodelay`, removendo 3 chamadas Redis por leitura no PHP; `throttle:login` e `throttle:webhook` preservados no Laravel) e `php artisan config:cache` habilitado no boot do PHP-FPM (`Dockerfile.api`).
+  - Resultado comprovado no `E11` (`0,5 vCPU`, 300 clientes simultâneos × 3 = 900 reqs): **`p50 = 1.043 ms`**, **`p95 = 1.985 ms`** (-85% vs `13.264 ms` inicial), **`p99 = 2.081 ms`**, `0 erros`.
+
+## Base consolidada do release V15 (`c765339`) — Galeria Mobile-First Estilo App Nativo
 - **Cards de mídia 100% limpos (zero rodapé / zero ícone de expandir)**: remoção completa de `.feed-card-footer`, dos textos abaixo das fotos e do botão `Maximize2`; toque direto na foto abre o visualizador em tela cheia; vídeos exibem medalhão `▶` translúcido + pílula de duração (`formatMediaDuration`, ex.: `0:11`) e reproduzem inline sob toque (1 vídeo ativo por vez).
 - **Hero Royal Duo em arco fiel ao tema do evento**: arco dourado SVG leve (`orn-arch`) com veludo azul-marinho e bordô; no mobile (`<= 520 px`), empilhamento centralizado dos homenageados com divisória horizontal dourada `&` eliminando quebras desalinhadas de nomes compostos; zero dados pessoais no Git (todo texto vem de `/api/public/manifest`).
 - **Interações de aplicativo nativo (zero bibliotecas extras)**: barra superior sticky translúcida (`sticky-appbar`) que desliza ao rolar (`> 165 px`) e volta ao topo sob toque (com guarda anti-cancelamento para listas virtualizadas longas), dock inferior flutuante com indicador dourado e atalho de toque na aba ativa para voltar ao topo, rail de destaques com aro dourado e snap horizontal, shimmer GPU-only desligado ao carregar (`is-ready`), contador e duplo toque para zoom no `GalleryViewer` (`YARL`) e correção de incremento em tempo real de `totalCount` em `GalleryPage`.
@@ -28,6 +40,16 @@
 - **P0.5–P0.7**: `EventCacheService` + `ETag/304`, `Cache-Control: private, no-cache, must-revalidate` com revogação imediata (`404` pós-hide), `lockForUpdate()` em `used_bytes`, `queue_wait_ms` em `/api/admin/audit-logs`, cobertura `ADM01–ADM15` + `E01–E12` (Burst + Soak com SLO).
 
 ## Evidências verificadas (2026-12-17)
+- **CI Linux completo V16 (`https://github.com/evydenciaa/aniver/actions/runs/50172569452`, commit `1b51c44`) — 5/5 jobs `success`**:
+  - `unit` (8 s): `verify-foundation.py` + **39/39** testes Node (incl. `computeSlideFit`).
+  - `browser` (1m39s): **8/8** Playwright preview (Chromium + WebKit com correção iOS Safari `scrollTop < 80`).
+  - `api-postgres-integration` (1m16s): **21/21** contrato + **14/14** PHPUnit PG/Redis + `libvips` 24 MP.
+  - `e2e-production-stack` (5m26s): **9/9** Playwright produção + E12 restore + **E11 Burst** (`p50=1.043 ms`, **`p95=1.985 ms`**, `p99=2.081 ms`, `elapsed=5.964 ms`, `0 erros`) + **E11 Soak** (`0 erros`) + `verify-release.py --mode production` PASS.
+  - `publish-images` (3m56s): novos digests imutáveis GHCR de `aniver-api` e `aniver-gateway`.
+- **Homologação `aniver-hml` e promoção controlada V16 em `aniver-prod`**:
+  - Validados em `aniver-hml`: `config.php` cacheado no boot do PHP-FPM, `limit_req_zone` ativo no Nginx, bundle V16 (`wall-featured-crown`, `wall-live-ribbon-wrap`, `wall-side-accent`), parada limpa ao final.
+  - Backup pré-rollout com `SHA256SUMS` salvo em `/srv/backups/aniver-prod/pre-v16-20261217-223850` (`postgres.dump`, `prod.env`, `compose.prod.yaml`, `chmod 600`).
+  - HTTPS estrito em `https://foto.etijucas.com.br/`: `/`, `/admin`, `/tela`, `/api/health`, `/api/health/ready` `200`; `/api/admin/event/branding` anônimo `401`; `/api/public/manifest` sem vazamento de endereço; `/api/public/gallery/media` e `/api/public/wall/state` `200 + 304`; `11/11` containers saudáveis (`~293 MiB` RAM total; `api` `59,38 MiB`, `gateway` `5,95 MiB`), host com `6.525 MiB` RAM livre (`Mem PSI 0.00`), vizinhos intocados.
 - **CI Linux completo V15 (`https://github.com/evydenciaa/aniver/actions/runs/50154357124`, commit `c765339`) — 5/5 jobs `success`**:
   - `unit` (14 s): `verify-foundation.py` + **38/38** testes Node (incl. `estimateCard` sem rodapé e `formatMediaDuration`).
   - `browser` (1m17s): **8/8** Playwright preview (Chromium + WebKit) validando ausência de `.feed-card-footer`/`.feed-expand`, abertura do viewer por toque direto com contador, barra sticky com retorno ao topo e `0 px` de overflow horizontal.
@@ -50,13 +72,13 @@
   - Identidade real do evento aplicada via `PATCH /api/admin/event/branding` autenticado (`branding_revision=4`), validada em `/api/public/manifest` com **zero vazamento de local/endereço privado** (`venueName=null`); `/api/public/gallery/media` (`ETag/304`, 30 mídias preservadas), `/api/public/wall/state` (`30` mídias), `/api/admin/diagnostics` (8 filas = `0`, `0 failed_jobs`) e `/api/admin/whatsapp/status?fresh=1` (`connected=True, reachable=True, dry_run=False`).
   - Host VPS com `6.433 MiB` RAM disponível (`Mem PSI 0.00`, `49 GB` livres em `/`); todos os serviços vizinhos (`caddy`, `evolution-go`, `smartdialer`, `meta-cloudapi`, `sms-gateway`, `telegram-campaign`, `asterisk`) intocados sem reinício.
 
-## Digests imutáveis atualmente em execução em `aniver-prod` (rollout V15 concluído em 2026-12-17)
-- `aniver-api`: `ghcr.io/evydenciaa/aniver-api@sha256:371744a679ae4fcb8d73c4241962a96cb5e30573740b0a297601e62da214ffd6`
-- `aniver-gateway`: `ghcr.io/evydenciaa/aniver-gateway@sha256:578617659ef36d6dccc1cb6a8f52173a926da77f7a7a76fb0eb93a8bcd3ba37b`
+## Digests imutáveis atualmente em execução em `aniver-prod` (rollout V16 concluído em 2026-12-17)
+- `aniver-api`: `ghcr.io/evydenciaa/aniver-api@sha256:1df0c1b77902d8a2d15703b95141403b52826497069bd5c78f3e5761589b346c`
+- `aniver-gateway`: `ghcr.io/evydenciaa/aniver-gateway@sha256:6833f685f761286e58a800175f8df6e6381e63a9eca914e13898c2c4ab1e555b`
 - `postgres`: `postgres@sha256:1d04b9ba1d4996401f2552b51beda8187f175c0645c091e4781134fc9c9a3eef`
 - `redis`: `redis@sha256:02419de7eddf55aa5bcf49efb74e88fa8d931b4d77c07eff8a6b2144472b6952`
 - `tusd`: `tusproject/tusd@sha256:060f117d224d057a5f25be79b4a4535168a0901515cc20cd02f62d0b8e623f5f`
-- **Backup pré-rollout V15 com `SHA256SUMS`**: `/srv/backups/aniver-prod/pre-v15-20261217-210252` (digest anterior do gateway `88af7d0f...` pronto para rollback imediato).
+- **Backup pré-rollout V16 com `SHA256SUMS`**: `/srv/backups/aniver-prod/pre-v16-20261217-223850` (digests anteriores `371744a6...` / `57861765...` prontos para rollback imediato).
 
 ## Pendências finais antes do evento (20/12/2026)
 - **Homologação física**: Android Chrome, iPhone Safari, TV física Full HD 1920×1080 (soak 8h), teste de novo lote Canon EOS R6 Mark II (medindo ganho 2× ao vivo e isolamento de WhatsApp em paralelo) e rotação da senha inicial de `/admin`.
