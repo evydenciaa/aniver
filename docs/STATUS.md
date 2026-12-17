@@ -1,8 +1,6 @@
 # Estado atual V13 — 2026-12-17
 
-**Produção ativa na VPS (`aniver-prod`, intocada durante o ciclo P0)**: `https://foto.etijucas.com.br/`, `/admin` e `/tela` seguem operando ao vivo no commit `7aca546` (`CI 50039854254`), com TLS válido via Caddy, publicação **100% automática**, **Evolution Go `0.7.3` ao vivo (`EVOGO_DRY_RUN=false`, `EVOGO_ALLOW_FROM_ME=true`)**, reações automáticas **`🕒 → 📸`** e 10/10 containers saudáveis.
-
-**Release candidato P0 — Central de Moderação Profissional & Otimização Operacional (branch `feat/bulk-camera-ingest`, PR #1, commit de código `422186a`, CI `50064819865` 5/5 PASS)**: **implementado, testado (`ADM01–ADM15` + `E01–E12`), compilado em digests imutáveis GHCR e homologado ponta a ponta em `aniver-hml` (`127.0.0.1:18080`)**, pronto e **aguardando autorização explícita do operador para promoção em `aniver-prod`**.
+**Produção ao vivo na VPS (`aniver-prod`, atualizada com o release P0 `422186a`)**: `https://foto.etijucas.com.br/`, `https://foto.etijucas.com.br/admin` e `https://foto.etijucas.com.br/tela` publicados com TLS válido via Caddy, **Central de Moderação Profissional P0** (`P0.1–P0.7`), cache Redis versionado com revogação imediata (`ETag/304` + `private, no-cache, must-revalidate`), migração aditiva `000008` aplicada (`90,40 ms`), publicação **100% automática**, **Evolution Go `0.7.3` conectado ao vivo (`EVOGO_DRY_RUN=false`, `EVOGO_ALLOW_FROM_ME=true`)**, reações **`🕒 → 📸`** e `10/10` containers saudáveis (`~263 MiB` RAM total).
 
 ## O que entra no release P0 (`422186a`)
 - **P0.1 — Moderação rápida em 1 clique nas miniaturas**:
@@ -40,15 +38,15 @@
   - Validados ao vivo em HML: `ADM12` anônimo bloqueado (`401`/`419`), ingestão webhook com `PushName` + `Timestamp` publicada em `3,55 s` (`queue_wait_ms=1035 ms`), fail-closed `unknown_color_profile` marcando inbox `failed`, registros antigos preservando `senderName=null`, busca autenticada `q`, refresh unitário `/api/admin/media/{id}`, zero vazamento em `/api/public/gallery/media` e `/api/public/wall/state`, `gzip` + `ETag/304`, `Cache-Control: private, no-cache, must-revalidate`, revogação imediata pós-hide (`404` mesmo com `If-None-Match` e invalidação imediata da galeria), conflito `409`, restauração no mesmo ID e `audit-logs` com `editorial.*` + `queue_wait_ms`.
   - `aniver-hml` parado limpo (`docker compose ... stop`, volumes preservados); host voltou a `6.611 MiB` RAM livre (`Mem PSI 0.00`); `aniver-prod` e vizinhos 100% intocados.
 
-## Digests atualmente em execução em `aniver-prod` (aguardando autorização para rollout P0)
-- `aniver-api`: `ghcr.io/evydenciaa/aniver-api@sha256:83e9c56be968688683b9ba8e10e621cb4f0da294382674e60334a2a4c8f7f2ff`
-- `aniver-gateway`: `ghcr.io/evydenciaa/aniver-gateway@sha256:b1d5cf05641d648776fe1c2181037cd5849d0f86dda4af72a3eefe3670a9b7c0`
+## Digests imutáveis atualmente em execução em `aniver-prod` (rollout P0 concluído em 2026-12-17)
+- `aniver-api`: `ghcr.io/evydenciaa/aniver-api@sha256:25fa29eb355614689a081b8b336899aba162257c89eed1c57b28f5b820db7f76`
+- `aniver-gateway`: `ghcr.io/evydenciaa/aniver-gateway@sha256:c6e8c70a322ef72c46f5c3ebbd8ef79ab9963e84bfe61d0eb02aef2e1bb5b476`
 - `postgres`: `postgres@sha256:1d04b9ba1d4996401f2552b51beda8187f175c0645c091e4781134fc9c9a3eef`
 - `redis`: `redis@sha256:02419de7eddf55aa5bcf49efb74e88fa8d931b4d77c07eff8a6b2144472b6952`
 - `tusd`: `tusproject/tusd@sha256:060f117d224d057a5f25be79b4a4535168a0901515cc20cd02f62d0b8e623f5f`
+- **Backup pré-rollout com `SHA256SUMS`**: `/srv/backups/aniver-prod/pre-p0-20261217-110442` (digests anteriores `83e9c56b...` / `b1d5cf05...` prontos para rollback imediato).
 
 ## Pendências finais antes do evento (20/12/2026)
-- **Promoção autorizada em `aniver-prod`**: backup pré-rollout, atualização dos dois digests imutáveis (`aniver-api` + `aniver-gateway`), `php artisan migrate --force` (migration `000008`), smoke test em `https://foto.etijucas.com.br/` sem carga pesada e sem reiniciar vizinhos.
-- **Homologação física**: Android Chrome, iPhone Safari, TV física Full HD 1920×1080 (soak 8h), lote real da Canon EOS R6 Mark II (até 500 JPEGs) e rotação da senha inicial de `/admin`.
+- **Homologação física**: Android Chrome, iPhone Safari, TV física Full HD 1920×1080 (soak 8h), lote real da Canon EOS R6 Mark II (até 500 JPEGs), envio real de teste no grupo autorizado para validar `PushName`/`Timestamp` + moderação 1 clique no `/admin` e rotação da senha inicial de `/admin`.
 
 Histórico preservado em [history/STATUS-V1-V8.md](history/STATUS-V1-V8.md).
