@@ -160,7 +160,7 @@ services:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
     networks: [internal]
-    mem_limit: 64m
+    mem_limit: 96m
     cpus: 0.05
     logging: *log-opts
 
