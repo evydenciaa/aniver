@@ -18,16 +18,17 @@
   - `guzzlehttp/guzzle` atualizado para `7.19.1` (`composer audit`: 0 advisories; `npm audit --omit=dev`: 0 vulnerabilities).
 
 ## Evidências verificadas (2026-12-17)
-- **CI Linux completo (`https://github.com/evydenciaa/aniver/actions/runs/50030036309`, commit `bbc51c5`) — 5/5 jobs `success`**:
-  - `unit` (6s), `browser` (1m06s — 8/8 Chromium+WebKit), `api-postgres-integration` (48s — PHPUnit PG 16 + Redis 7 + `IsFromMe: true` mídia/anti-loop `own_text` & `self_outbound_echo` + `/api/admin/audit-logs` sem vazamento de segredos + `libvips` 24MP/MPF/EXIF-8 + `composer audit` 0 advisories), `e2e-production-stack` (5m16s — E01–E10 + `E02-emojis`, E12 backup/restore, E11 300 clientes / 0 erros, `verify-release.py --mode production`), `publish-images` (3m33s — digests imutáveis GHCR).
+- **CI Linux completo (`https://github.com/evydenciaa/aniver/actions/runs/50039854254`, commit `7aca546`) — 5/5 jobs `success`**:
+  - `unit` (9s), `browser` (46s — 8/8 Chromium+WebKit), `api-postgres-integration` (59s — PHPUnit PG 16 + Redis 7 + `IsFromMe: true` mídia/anti-loop `own_text` & `self_outbound_echo`, `events.used_bytes`, `inbox_messages.status=processed`, `inline_payload_loc`, `/api/admin/audit-logs` sem vazamento de segredos + `libvips` 24MP/MPF/EXIF-8 + `composer audit` 0 advisories), `e2e-production-stack` (6m53s — E01–E10 + `E02-emojis`, E12 backup/restore, E11 300 clientes / 0 erros, `verify-release.py --mode production`), `publish-images` (3m28s — digests imutáveis GHCR).
 - **Digests imutáveis em execução na VPS (`aniver-prod`)**:
-  - `aniver-api`: `ghcr.io/evydenciaa/aniver-api@sha256:eb0a6461345aea9add3a61714cfa808e3ba578b388b2c3364c5f06eab3332252`
-  - `aniver-gateway`: `ghcr.io/evydenciaa/aniver-gateway@sha256:40cb4884e7eac9b7d0f930d18d8b4759058ff72207489fb1f663913e3f0e5b63`
+  - `aniver-api`: `ghcr.io/evydenciaa/aniver-api@sha256:83e9c56be968688683b9ba8e10e621cb4f0da294382674e60334a2a4c8f7f2ff`
+  - `aniver-gateway`: `ghcr.io/evydenciaa/aniver-gateway@sha256:b1d5cf05641d648776fe1c2181037cd5849d0f86dda4af72a3eefe3670a9b7c0`
   - `postgres`: `postgres@sha256:1d04b9ba1d4996401f2552b51beda8187f175c0645c091e4781134fc9c9a3eef`
   - `redis`: `redis@sha256:02419de7eddf55aa5bcf49efb74e88fa8d931b4d77c07eff8a6b2144472b6952`
   - `tusd`: `tusproject/tusd@sha256:060f117d224d057a5f25be79b4a4535168a0901515cc20cd02f62d0b8e623f5f`
 - **Produção `aniver-prod` verificada ao vivo na VPS (`https://foto.etijucas.com.br/`)**:
-  - Migração `2026_12_17_000007_add_from_me_and_system_audit_logs` aplicada em `209ms`; `nginx -t` OK; `10/10` containers Up/healthy; `X-Request-Id` ativo; `GET /api/admin/whatsapp/status?fresh=1` -> `connected: true, reachable: true, dry_run: false`; `GET /api/admin/diagnostics` -> `allow_from_me: true, live_outbound: true`, 8 filas a `0`, `0 failed_jobs`; `GET /api/admin/audit-logs` -> `200 OK` com telemetria e `auth.login_ok` registrado; host com `6.569 MiB` RAM disponível e `53 GB` livres em `/`; vizinhos (`caddy`, `evolution-go`, `smartdialer`, `asterisk`) 100% intactos.
+  - Validação ponta a ponta real de 3 fotos + 1 vídeo enviados pelo celular conectado no grupo autorizado: 4/4 publicados automaticamente (`ready`/`approved`), 8/8 reações `🕒 → 📸` entregues (`HTTP 200`, `attempts=1`), 28 mensagens de outros grupos descartadas em `19–25 ms` (`reason=group`), zero loops, `0` erros/alertas/failed jobs, `video_mp4` com `Range 206` e `/original/1` bloqueado (`404`).
+  - Otimizações pós-telemetria aplicadas e verificadas ao vivo: `queue.connections.redis.block_for=null` + `worker-core` `--queue=realtime,reaction,publish,inbound,reconcile --sleep=0.25` (eliminando atraso de 5 s em múltiplas filas), `events.used_bytes` somando mídias do WhatsApp (`1.491.387 B` reconciliado), `inbox_messages.status=processed`, `inline_payload_loc` legível nos logs e CPU `0.40`/`0.25` em `worker-photo`/`worker-video`. `10/10` containers Up/healthy (`~260 MiB` RAM total), host com `6.522 MiB` RAM disponível e `52 GB` livres em `/`; vizinhos intactos.
 
 ## Gates finais ainda dependentes do operador / hardware físico
 - **Teste real ao vivo no grupo autorizado**: enviar 1 foto e 1 vídeo diretamente pelo celular conectado (e também por outro convidado) no grupo autorizado para validar `🕒 → 📸`, publicação automática em `/` e `/tela` e inspeção da telemetria em `/admin` → **Logs de Auditoria & Telemetria**.
