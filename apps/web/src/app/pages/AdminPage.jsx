@@ -2,12 +2,14 @@ import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {Activity, ArrowUp, ChevronRight, Images, LogOut, Monitor, RefreshCw, Search, Tv, Undo2, X} from 'lucide-react';
 import {apiFetch, setCsrfToken} from '../api/client.js';
 import LiveBulkUpload from '../admin/LiveBulkUpload.jsx';
+import {AdminBrandingPanel} from '../admin/AdminBrandingPanel.jsx';
 import {AdminMediaGrid} from '../admin/AdminMediaGrid.jsx';
 import {AdminMediaModal} from '../admin/AdminMediaModal.jsx';
 import {AdminOpsPanel} from '../admin/AdminOpsPanel.jsx';
 import {AdminStatusStrip} from '../admin/AdminStatusStrip.jsx';
 import {AdminWallPanel} from '../admin/AdminWallPanel.jsx';
 import {applyEditorialReceipt, mergeAdminItems, replaceAdminItem} from '../admin/admin-media-store.js';
+import {ACCESS_MODE_LABELS, ACTION_LABELS, ROLE_LABELS, WALL_COMMAND_LABELS, labelOf} from '../admin/pt-br-labels.js';
 
 const PAGE_SIZE = 48;
 
@@ -94,6 +96,7 @@ export default function AdminPage() {
   // Operational & section-specific states
   const [diag, setDiag] = useState(null);
   const [wallSnap, setWallSnap] = useState(null);
+  const [branding, setBranding] = useState(null);
   const [waMessages, setWaMessages] = useState([]);
   const [waIntents, setWaIntents] = useState([]);
   const [waSettings, setWaSettings] = useState(null);
@@ -258,6 +261,14 @@ export default function AdminPage() {
     }
   }, [user]);
 
+  const loadBranding = useCallback(async (signal) => {
+    if (!user) return;
+    try {
+      const res = await apiFetch('/api/admin/event/branding', {signal});
+      if (res?.branding) setBranding(res.branding);
+    } catch {}
+  }, [user]);
+
   const loadWhatsApp = useCallback(async (freshStatus = false) => {
     if (!user) return;
     try {
@@ -314,11 +325,12 @@ export default function AdminPage() {
     };
   }, [user, section, loadMediaInitial, syncMediaIncremental]);
 
-  // Section-scoped: Wall remote
+  // Section-scoped: Wall remote & Event branding
   useEffect(() => {
     if (!user || section !== 'wall') return;
     const ac = new AbortController();
     void loadWallSnapshot(ac.signal);
+    void loadBranding(ac.signal);
     const id = setInterval(() => {
       if (document.visibilityState === 'visible') void loadWallSnapshot();
     }, 5000);
@@ -326,7 +338,7 @@ export default function AdminPage() {
       ac.abort();
       clearInterval(id);
     };
-  }, [user, section, loadWallSnapshot]);
+  }, [user, section, loadWallSnapshot, loadBranding]);
 
   // Section-scoped: WhatsApp & Audit Ops
   useEffect(() => {
@@ -388,8 +400,10 @@ export default function AdminPage() {
         showToast('Mídia destacada na galeria e no telão.');
       } else if (action === 'unfeature') {
         showToast('Destaque retirado.');
+      } else if (action === 'reprocess') {
+        showToast('Reprocessamento solicitado.');
       } else {
-        showToast(`Ação "${action}" aplicada.`);
+        showToast(`Ação "${labelOf(ACTION_LABELS, action)}" aplicada.`);
       }
     } catch (e) {
       if (e?.status === 409) {
@@ -421,8 +435,8 @@ export default function AdminPage() {
         body: {inbox_id: inboxId, emoji},
       });
       showToast(res.dry_run
-        ? `Reação ${emoji} registrada em modo dry-run.`
-        : `Reação ${emoji} enfileirada na fila reaction.`);
+        ? `Reação ${emoji} registrada em modo simulação.`
+        : `Reação ${emoji} colocada na fila de envio.`);
       if (section === 'ops') void loadWhatsApp(false);
       void loadDiagnostics();
     } catch (e) {
@@ -439,8 +453,8 @@ export default function AdminPage() {
         body: {inbox_id: inboxId, text},
       });
       showToast(res.dry_run
-        ? 'Resposta registrada em modo dry-run.'
-        : 'Resposta citada enfileirada na fila reaction.');
+        ? 'Resposta registrada em modo simulação.'
+        : 'Resposta colocada na fila de envio.');
       setReplyDrafts((prev) => ({...prev, [inboxId]: ''}));
       if (section === 'ops') void loadWhatsApp(false);
     } catch (e) {
@@ -455,16 +469,27 @@ export default function AdminPage() {
       showToast('Configurações de emojis WhatsApp salvas.');
       void loadDiagnostics();
     } catch (e) {
-      showToast(e?.status === 403 ? 'Somente admin pode alterar regras de emojis.' : (e?.message || 'Erro ao salvar.'));
+      showToast(e?.status === 403 ? 'Somente administradores podem alterar regras de emojis.' : (e?.message || 'Erro ao salvar.'));
+    }
+  };
+
+  const saveBranding = async (payload) => {
+    try {
+      const res = await apiFetch('/api/admin/event/branding', {method: 'PATCH', body: payload});
+      if (res?.branding) setBranding(res.branding);
+      showToast('Identidade da festa atualizada na galeria e no telão!');
+    } catch (e) {
+      showToast(e?.status === 403 ? 'Somente administradores podem editar a identidade.' : (e?.message || 'Erro ao salvar identidade.'));
     }
   };
 
   const toggleAccessMode = async () => {
     const next = diag?.event?.access_mode === 'public_link' ? 'private' : 'public_link';
-    if (!window.confirm(`Alterar acesso da galeria/telão para "${next}"?`)) return;
+    const nextLabel = labelOf(ACCESS_MODE_LABELS, next);
+    if (!window.confirm(`Alterar acesso da galeria e do telão para "${nextLabel}"?`)) return;
     try {
       await apiFetch('/api/admin/event/settings', {method: 'PATCH', body: {access_mode: next}});
-      showToast(`Acesso alterado para ${next}.`);
+      showToast(`Acesso alterado para ${nextLabel}.`);
       void loadDiagnostics();
     } catch (e) {
       showToast(e?.message || 'Erro ao alterar acesso.');
@@ -475,14 +500,14 @@ export default function AdminPage() {
     try {
       const res = await apiFetch('/api/admin/ops/reconcile', {method: 'POST'});
       const s = res.stats || {};
-      showToast(`Reconciler OK: runs=${s.recovered_runs ?? 0}, pub=${s.published_stragglers ?? 0}, outbox=${s.dispatched_outbox ?? 0}, react=${s.dispatched_reactions ?? 0}`);
+      showToast(`Verificação concluída: ${s.recovered_runs ?? 0} recuperados, ${s.published_stragglers ?? 0} publicados, ${s.dispatched_outbox ?? 0} avisos ao vivo e ${s.dispatched_reactions ?? 0} reações.`);
       void loadDiagnostics();
       if (section === 'ops') {
         void loadWhatsApp(false);
         void loadAuditLogs();
       }
     } catch (e) {
-      showToast(e?.message || 'Erro ao executar reconciler.');
+      showToast(e?.message || 'Erro ao verificar filas.');
     }
   };
 
@@ -500,13 +525,13 @@ export default function AdminPage() {
   };
 
   const sendWallCmd = async (action, playerId = 'tv-main') => {
-    if (action === 'clear_cache' && !window.confirm('Limpar cache local de mídia da TV oficial?')) return;
+    if (action === 'clear_cache' && !window.confirm('Limpar a memória local de mídia da TV oficial?')) return;
     try {
       await apiFetch('/api/admin/wall/commands', {
         method: 'POST',
         body: {command_id: crypto.randomUUID(), player_id: playerId, action},
       });
-      showToast(`Comando "${action}" enviado.`);
+      showToast(`Comando "${labelOf(WALL_COMMAND_LABELS, action)}" enviado.`);
       void loadWallSnapshot();
     } catch (e) {
       showToast(e?.message || 'Falha ao enviar comando.');
@@ -549,7 +574,7 @@ export default function AdminPage() {
       <div className="scroll-body" ref={scrollRef}>
         <header className="admin-head">
           <div>
-            <span className="eyebrow">ANIVER · {user.username} ({user.role})</span>
+            <span className="eyebrow">ANIVER · {user.username} ({labelOf(ROLE_LABELS, user.role)})</span>
             <h1>Central de moderação</h1>
           </div>
           <div className="admin-row-wrap">
@@ -587,7 +612,7 @@ export default function AdminPage() {
                   ))}
                 </div>
                 <div className="chips adm-chips" aria-label="Filtro de origem">
-                  {[['all', 'Todas origens'], ['whatsapp', 'WhatsApp'], ['manual', 'Upload']].map(([v, l]) => (
+                  {[['all', 'Todas origens'], ['whatsapp', 'WhatsApp'], ['manual', 'Câmera']].map(([v, l]) => (
                     <button key={v} type="button" data-testid={`admin-filter-source-${v}`} aria-pressed={sourceFilter === v} onClick={() => setSourceFilter(v)}>
                       {l}
                     </button>
@@ -652,12 +677,19 @@ export default function AdminPage() {
         )}
 
         {section === 'wall' && (
-          <AdminWallPanel
-            wallSnap={wallSnap}
-            onPatchWall={patchWall}
-            onSendCommand={sendWallCmd}
-            onPairWall={pairThisDeviceAsWall}
-          />
+          <>
+            <AdminWallPanel
+              wallSnap={wallSnap}
+              onPatchWall={patchWall}
+              onSendCommand={sendWallCmd}
+              onPairWall={pairThisDeviceAsWall}
+            />
+            <AdminBrandingPanel
+              branding={branding}
+              isAdmin={user?.role === 'admin'}
+              onSaveBranding={saveBranding}
+            />
+          </>
         )}
 
         {section === 'ops' && (
@@ -695,19 +727,19 @@ export default function AdminPage() {
 
         <div className="admin-foot">
           <a href="/">Abrir galeria <ChevronRight size={15} /></a>
-          <span className="muted">Acesso: {diag?.event?.access_mode ?? 'private'}</span>
+          <span className="muted">Acesso: {labelOf(ACCESS_MODE_LABELS, diag?.event?.access_mode ?? 'private')}</span>
         </div>
       </div>
 
       <nav className="bottom-nav" aria-label="Navegação administrativa">
         <button type="button" aria-current={section === 'media' ? 'page' : undefined} onClick={() => setSection('media')}>
-          <Images size={21} /><span>Moderação &amp; Upload</span>
+          <Images size={21} /><span>Moderação e Envio</span>
         </button>
         <button type="button" aria-current={section === 'wall' ? 'page' : undefined} onClick={() => setSection('wall')}>
-          <Tv size={21} /><span>Telão</span>
+          <Tv size={21} /><span>Telão e Festa</span>
         </button>
         <button type="button" aria-current={section === 'ops' ? 'page' : undefined} onClick={() => setSection('ops')}>
-          <Activity size={21} /><span>WhatsApp &amp; Filas</span>
+          <Activity size={21} /><span>WhatsApp e Filas</span>
         </button>
       </nav>
 

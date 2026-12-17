@@ -865,6 +865,129 @@ final class PostgreSqlIntegrationTest extends TestCase
             ->assertStatus(304);
     }
 
+    public function test_branding_api_enforces_rbac_privacy_and_updates_public_manifest(): void
+    {
+        // Anonymous cannot read or write branding
+        $this->getJson('/api/admin/event/branding')->assertStatus(401);
+        $this->patchJson('/api/admin/event/branding', ['title' => 'Nope'])->assertStatus(401);
+
+        // Operator can read branding, cannot edit
+        $this->actingAs($this->operator)->getJson('/api/admin/event/branding')->assertOk();
+        $this->actingAs($this->operator)->patchJson('/api/admin/event/branding', ['title' => 'Nope'])->assertStatus(403);
+
+        // Admin updates branding with synthetic honorees + private venue address
+        $res = $this->actingAs($this->admin)->patchJson('/api/admin/event/branding', [
+            'title' => 'Festa Teste Royal Duo',
+            'honorees' => [
+                ['name' => 'Pessoa Um', 'age' => 60, 'accent' => 'navy'],
+                ['name' => 'Pessoa Dois', 'age' => 14, 'accent' => 'wine'],
+            ],
+            'starts_at' => '2026-12-20T19:00:00-03:00',
+            'venue_name' => 'Salão Exemplo',
+            'venue_address' => 'Rua Privada Secreta 999',
+            'show_date' => true,
+            'show_venue' => false,
+            'wall_show_venue' => false,
+            'wall_show_qr' => true,
+        ])->assertOk()->json('branding');
+
+        self::assertGreaterThan(0, (int) $res['branding_revision']);
+        self::assertSame('Pessoa Um', $res['honorees'][0]['name']);
+        self::assertSame(60, $res['honorees'][0]['age']);
+
+        // Public manifest exposes honorees + date + QR flag, NEVER private address or venue when show_venue=false
+        $manifest = $this->getJson('/api/public/manifest')->assertOk();
+        $raw = (string) $manifest->getContent();
+        self::assertStringContainsString('Pessoa Um', $raw);
+        self::assertStringNotContainsString('Rua Privada Secreta 999', $raw);
+        self::assertNull($manifest->json('event.venueName'));
+        self::assertTrue((bool) $manifest->json('event.presentation.wallShowQr'));
+
+        // Audit log recorded branding.updated
+        self::assertDatabaseHas('system_audit_logs', [
+            'category' => 'branding',
+            'action' => 'updated',
+        ]);
+    }
+
+    public function test_reconciler_does_not_duplicate_active_batch_backlog_and_syncs_batch_state(): void
+    {
+        // Create batch + 1 manual file + 1 pending processing_run aged 5 min
+        $batchId = DB::table('upload_batches')->insertGetId([
+            'public_id' => '01batchtest000000000000001',
+            'event_id' => $this->event->id,
+            'actor_id' => $this->admin->id,
+            'operation_id' => 'op-reconcile-guard',
+            'policy' => 'auto_publish',
+            'state' => 'uploading',
+            'declared_files' => 1,
+            'declared_bytes' => 1024,
+            'created_at' => now()->subMinutes(5),
+            'updated_at' => now()->subMinutes(5),
+        ]);
+        $fileId = DB::table('upload_files')->insertGetId([
+            'public_id' => '01filetest0000000000000001',
+            'batch_id' => $batchId,
+            'event_id' => $this->event->id,
+            'actor_id' => $this->admin->id,
+            'client_file_id' => 'cf-1',
+            'original_name_private' => 'CAM_001.JPG',
+            'declared_kind' => 'image',
+            'declared_mime' => 'image/jpeg',
+            'declared_bytes' => 1024,
+            'received_bytes' => 1024,
+            'state' => 'received',
+            'expires_at' => now()->addHour(),
+            'created_at' => now()->subMinutes(5),
+            'updated_at' => now()->subMinutes(5),
+        ]);
+        $sourceId = DB::table('media_sources')->insertGetId([
+            'event_id' => $this->event->id,
+            'kind' => 'manual',
+            'upload_file_id' => $fileId,
+            'created_at' => now()->subMinutes(5),
+        ]);
+        $mediaId = DB::table('media')->insertGetId([
+            'public_id' => '01mediaguard00000000000001',
+            'event_id' => $this->event->id,
+            'source_id' => $sourceId,
+            'media_type' => 'image',
+            'mime' => 'image/jpeg',
+            'bytes' => 1024,
+            'storage_key' => 'originals/1/guard.jpg',
+            'checksum_sha256' => str_repeat('b', 64),
+            'processing_status' => 'queued',
+            'safety_status' => 'pending',
+            'active_generation' => 1,
+            'created_at' => now()->subMinutes(5),
+            'updated_at' => now()->subMinutes(5),
+        ]);
+        DB::table('processing_runs')->insert([
+            'media_id' => $mediaId,
+            'stage' => 'process',
+            'generation' => 1,
+            'state' => 'pending',
+            'attempts' => 0,
+            'fencing_token' => 0,
+            'created_at' => now()->subMinutes(5),
+            'updated_at' => now()->subMinutes(5),
+        ]);
+
+        // Simulate active backlog in Redis `manual-photo` queue
+        \Illuminate\Support\Facades\Redis::connection('default')->rpush('queues:manual-photo', '{"dummy":true}');
+        try {
+            $stats = app(\App\Modules\Publication\Services\ReconcilerService::class)->runOnce();
+            self::assertSame(0, (int) $stats['recovered_runs'], 'Reconciler must NOT duplicate pending runs while queue has active backlog (<15 min)');
+        } finally {
+            \Illuminate\Support\Facades\Redis::connection('default')->del('queues:manual-photo');
+        }
+
+        // Batch state transitions cleanly from uploading -> completed when file publishes
+        DB::table('upload_files')->where('id', $fileId)->update(['state' => 'published']);
+        \App\Modules\Upload\Services\UploadService::syncBatchState($batchId);
+        self::assertSame('completed', DB::table('upload_batches')->where('id', $batchId)->value('state'));
+    }
+
     private function createSyntheticJpegBytes(int $w, int $h): string
     {
         $im = imagecreatetruecolor($w, $h);

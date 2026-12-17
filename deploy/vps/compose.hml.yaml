@@ -116,10 +116,10 @@ services:
     cpus: 0.15
     logging: *log-opts
 
-  worker-photo:
+  worker-photo-manual:
     image: ${ANIVER_API_IMAGE:?pinned aniver-api@sha256 digest required}
     restart: unless-stopped
-    command: ["php", "artisan", "queue:work", "redis", "--queue=whatsapp-photo,manual-photo", "--tries=3", "--timeout=90", "--sleep=0.3"]
+    command: ["php", "artisan", "queue:work", "redis", "--queue=manual-photo", "--tries=3", "--timeout=90", "--sleep=0.25"]
     env_file:
       - "${ANIVER_ENV_FILE:?0600 private env file required}"
     volumes:
@@ -129,7 +129,23 @@ services:
       redis: { condition: service_healthy }
     networks: [internal]
     mem_limit: 224m
-    cpus: 0.40
+    cpus: 0.60
+    logging: *log-opts
+
+  worker-photo-whatsapp:
+    image: ${ANIVER_API_IMAGE:?pinned aniver-api@sha256 digest required}
+    restart: unless-stopped
+    command: ["php", "artisan", "queue:work", "redis", "--queue=whatsapp-photo", "--tries=3", "--timeout=90", "--sleep=0.25"]
+    env_file:
+      - "${ANIVER_ENV_FILE:?0600 private env file required}"
+    volumes:
+      - ${ANIVER_RUNTIME_DIR:?runtime dir required}/media:/var/aniver-media
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    networks: [internal]
+    mem_limit: 192m
+    cpus: 0.30
     logging: *log-opts
 
   worker-video:

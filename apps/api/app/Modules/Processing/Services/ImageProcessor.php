@@ -148,6 +148,28 @@ class ImageProcessor
 
         $variants = [];
         try {
+            // Stage 1: Single 24MP decode + MPF frame-0 + EXIF auto-orient + ICC->sRGB into fast uncompressed .v master.
+            // Eliminates 4 redundant 24MP JPEG decodes and 4 redundant lcms2 ICC conversions per photo.
+            $masterPath = $tmpDir.DIRECTORY_SEPARATOR.'master.v';
+            $masterCmd = [
+                $thumbBin,
+                $sourceAbsPath,
+                '--size=1920x1920>',
+                '--intent=perceptual',
+                '--output='.$masterPath,
+            ];
+            if ($hasSrgbIcc) {
+                $masterCmd[] = '--eprofile='.$iccPath;
+                if (!$meta['has_icc']) {
+                    $masterCmd[] = '--iprofile='.$iccPath;
+                }
+            }
+            $this->runProcess($masterCmd, $timeout);
+
+            $stage2Input = (is_file($masterPath) && filesize($masterPath) > 0) ? $masterPath : $sourceAbsPath;
+            $needsIccInStage2 = $stage2Input === $sourceAbsPath;
+
+            // Stage 2: Derive all 5 profiles from the already-oriented sRGB 1920px master.
             foreach ($profiles as $variantKey => $cfg) {
                 $tmpOut = $tmpDir.DIRECTORY_SEPARATOR.$variantKey.'.jpg';
                 $saveOpts = [
@@ -164,21 +186,18 @@ class ImageProcessor
 
                 $cmd = [
                     $thumbBin,
-                    $sourceAbsPath,
-                    '--size='.$cfg['box'],
+                    $stage2Input,
+                    '--size='.$cfg['box'].'>',
                     '--intent=perceptual',
                     '--output='.$tmpOut.'['.implode(',', $saveOpts).']',
                 ];
 
-                if ($hasSrgbIcc) {
+                if ($needsIccInStage2 && $hasSrgbIcc) {
                     $cmd[] = '--eprofile='.$iccPath;
                     if (!$meta['has_icc']) {
                         $cmd[] = '--iprofile='.$iccPath;
                     }
                 }
-
-                // Prevent upscaling smaller originals: libvips uses `>` suffix on --size
-                $cmd[2] = '--size='.$cfg['box'].'>';
 
                 $this->runProcess($cmd, $timeout);
 
@@ -186,7 +205,17 @@ class ImageProcessor
                     throw new RuntimeException("variant_generation_failed:{$variantKey}");
                 }
 
-                $vMeta = $this->probeHeader($tmpOut);
+                // Read output dimensions in-process (avoids 5 extra vipsheader fork+exec spawns per photo)
+                $imgSize = @getimagesize($tmpOut);
+                if (is_array($imgSize) && ($imgSize[0] ?? 0) > 0 && ($imgSize[1] ?? 0) > 0) {
+                    $vWidth = (int) $imgSize[0];
+                    $vHeight = (int) $imgSize[1];
+                } else {
+                    $vMeta = $this->probeHeader($tmpOut);
+                    $vWidth = $vMeta['width'];
+                    $vHeight = $vMeta['height'];
+                }
+
                 $destKey = $this->storage->variantKey($eventId, $publicId, $generation, $variantKey, 'jpg');
                 $stored = $this->storage->atomicMoveIntoStorage($tmpOut, $destKey);
 
@@ -195,8 +224,8 @@ class ImageProcessor
                     'generation' => $generation,
                     'storage_key' => $stored['storage_key'],
                     'mime' => 'image/jpeg',
-                    'width' => $vMeta['width'],
-                    'height' => $vMeta['height'],
+                    'width' => $vWidth,
+                    'height' => $vHeight,
                     'bytes' => $stored['bytes'],
                     'checksum_sha256' => $stored['checksum_sha256'],
                     'confirmed' => true,

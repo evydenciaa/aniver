@@ -345,6 +345,7 @@ class UploadController
                 $this->storage->releaseQuota((int) $file->event_id, (int) $file->declared_bytes);
             }
         });
+        UploadService::syncBatchState((int) $file->batch_id);
 
         return response()->json(['id' => $filePublicId, 'state' => 'canceled']);
     }

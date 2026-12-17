@@ -182,10 +182,10 @@ test('E02-emojis: admin panel shows 8 queues, WhatsApp inbox, automatic ❤️ r
     const a = await admin.newPage();
     await loginAdmin(a, baseURL);
 
-    // Open WhatsApp & Filas tab
-    await a.getByRole('button', {name: /WhatsApp & Filas/i}).click();
+    // Open WhatsApp e Filas tab (100% PT-BR UI)
+    await a.getByRole('button', {name: /WhatsApp e Filas/i}).click();
     await expect(a.getByTestId('ops-queues-card')).toBeVisible({timeout: 15000});
-    await expect(a.getByTestId('ops-queues-card')).toContainText('reaction:');
+    await expect(a.getByTestId('ops-queues-card')).toContainText('Reações WhatsApp:');
     await expect(a.getByTestId('ops-whatsapp-card')).toBeVisible();
 
     // At least one inbox item from E02 exists -> click emoji reaction 🎉 and send quoted reply
@@ -196,7 +196,11 @@ test('E02-emojis: admin panel shows 8 queues, WhatsApp inbox, automatic ❤️ r
 
     await firstItem.locator('input.wa-input').fill('📸 Foto incrível no telão! ✨🎉');
     await firstItem.getByRole('button', {name: /Responder/i}).click();
-    await expect(a.locator('.toast')).toContainText(/dry-run|reaction/i, {timeout: 10000});
+    await expect(a.locator('.toast')).toContainText(/simulação|fila de envio/i, {timeout: 10000});
+
+    // Open Telão e Festa tab -> verify branding editor visible for admin
+    await a.getByRole('button', {name: /Telão e Festa/i}).click();
+    await expect(a.getByTestId('admin-branding-panel')).toBeVisible({timeout: 10000});
   } finally {
     await admin.close();
   }
@@ -219,7 +223,16 @@ test('E04 + E10: Tus chunked upload resume after network interruption and partia
       const okRow = a.getByTestId('upload-file-state').filter({hasText: okName});
       const badRow = a.getByTestId('upload-file-state').filter({hasText: badName});
       await expect(okRow).toHaveAttribute('data-state', 'published', {timeout: 60000});
+      await expect(okRow).toContainText('Publicado');
       await expect(badRow).toHaveAttribute('data-state', 'failed', {timeout: 60000});
+      await expect(badRow).toContainText('Falhou');
+
+      // Verify Compactar genuinely collapses the upload drawer even when rows exist
+      const toggleBtn = a.getByTestId('upload-toggle-expand');
+      await toggleBtn.click();
+      await expect(okRow).toHaveCount(0);
+      await toggleBtn.click();
+      await expect(okRow).toBeVisible();
     }
 
     // E04: Interrupt a Tus PATCH mid-flight on >100MB MP4, confirm retry/resume finishes cleanly

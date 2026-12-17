@@ -300,6 +300,10 @@ class ProcessMediaJob implements ShouldQueue
                             'error_message' => mb_substr($e->getMessage(), 0, 240),
                             'updated_at' => now(),
                         ]);
+                    $batchId = DB::table('upload_files')->where('id', (int) $source->upload_file_id)->value('batch_id');
+                    if ($batchId !== null) {
+                        \App\Modules\Upload\Services\UploadService::syncBatchState((int) $batchId);
+                    }
                 } elseif ($terminal && $source !== null && $source->kind === 'whatsapp' && $source->whatsapp_inbox_id !== null) {
                     DB::table('inbox_messages')
                         ->where('id', (int) $source->whatsapp_inbox_id)

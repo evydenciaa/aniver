@@ -65,7 +65,7 @@ export function getSenderDisplay(item) {
   if (item.senderName && String(item.senderName).trim() !== '') {
     return String(item.senderName).trim();
   }
-  return 'Upload profissional';
+  return 'Envio da câmera';
 }
 
 export function matchesAdminTab(item, activeTab = 'all') {

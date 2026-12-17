@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace App\Modules\Operations\Http\Controllers;
 
 use App\Modules\Operations\Models\Event;
+use App\Modules\Operations\Services\AuditLogService;
 use App\Modules\Publication\Services\ReconcilerService;
 use App\Modules\WhatsApp\EvolutionGo\EvolutionGoClient;
 use Illuminate\Http\JsonResponse;
@@ -18,6 +19,7 @@ class DiagnosticsController
     public function __construct(
         private readonly ReconcilerService $reconciler,
         private readonly EvolutionGoClient $evogo,
+        private readonly AuditLogService $audit,
     ) {}
 
     public function show(): JsonResponse
@@ -187,6 +189,147 @@ class DiagnosticsController
                 'manual_auto_publish' => $event->manual_auto_publish,
                 'whatsapp_auto_publish' => $event->whatsapp_auto_publish,
             ],
+        ]);
+    }
+
+    public function showBranding(): JsonResponse
+    {
+        $event = Event::current();
+        if ($event === null) {
+            return response()->json(['error' => 'event_unavailable'], 503);
+        }
+
+        return response()->json([
+            'branding' => $event->adminBrandingProjection(),
+        ]);
+    }
+
+    public function updateBranding(Request $request): JsonResponse
+    {
+        $event = Event::current();
+        if ($event === null) {
+            return response()->json(['error' => 'event_unavailable'], 503);
+        }
+
+        $data = $request->validate([
+            'title' => ['nullable', 'string', 'max:150'],
+            'subtitle' => ['nullable', 'string', 'max:180'],
+            'honorees' => ['nullable', 'array', 'max:2'],
+            'honorees.*.name' => ['required', 'string', 'max:80'],
+            'honorees.*.age' => ['nullable', 'integer', 'min:0', 'max:130'],
+            'honorees.*.accent' => ['nullable', 'in:navy,wine'],
+            'starts_at' => ['nullable', 'string', 'max:64'],
+            'venue_name' => ['nullable', 'string', 'max:120'],
+            'venue_address' => ['nullable', 'string', 'max:240'],
+            'show_date' => ['nullable', 'boolean'],
+            'show_time' => ['nullable', 'boolean'],
+            'show_venue' => ['nullable', 'boolean'],
+            'wall_show_date' => ['nullable', 'boolean'],
+            'wall_show_venue' => ['nullable', 'boolean'],
+            'wall_show_qr' => ['nullable', 'boolean'],
+            'copy_waiting' => ['nullable', 'string', 'max:180'],
+            'copy_ended' => ['nullable', 'string', 'max:180'],
+            'copy_invitation' => ['nullable', 'string', 'max:180'],
+        ]);
+
+        $cfg = is_array($event->theme_json) ? $event->theme_json : [];
+        $ev = is_array($cfg['event'] ?? null) ? $cfg['event'] : [];
+        $pres = is_array($cfg['presentation'] ?? null) ? $cfg['presentation'] : [];
+        $presGal = is_array($pres['gallery'] ?? null) ? $pres['gallery'] : [];
+        $presWall = is_array($pres['wall'] ?? null) ? $pres['wall'] : [];
+        $copy = is_array($cfg['copy'] ?? null) ? $cfg['copy'] : [];
+        $venue = is_array($ev['venue'] ?? null) ? $ev['venue'] : [];
+
+        if (isset($data['title']) && trim($data['title']) !== '') {
+            $cleanTitle = trim($data['title']);
+            $ev['title'] = $cleanTitle;
+            $event->name = $cleanTitle;
+        }
+        if (array_key_exists('subtitle', $data) && $data['subtitle'] !== null) {
+            $presGal['subtitle'] = trim($data['subtitle']);
+        }
+        if (isset($data['honorees'])) {
+            $normalized = [];
+            foreach (array_values($data['honorees']) as $idx => $h) {
+                $name = trim((string) ($h['name'] ?? ''));
+                if ($name === '') {
+                    continue;
+                }
+                $normalized[] = [
+                    'name' => mb_substr($name, 0, 80),
+                    'age' => isset($h['age']) && $h['age'] !== '' ? (int) $h['age'] : null,
+                    'accent' => in_array($h['accent'] ?? '', ['navy', 'wine'], true)
+                        ? $h['accent']
+                        : ($idx === 0 ? 'navy' : 'wine'),
+                ];
+            }
+            $ev['honorees'] = $normalized;
+        }
+        if (array_key_exists('starts_at', $data)) {
+            $ev['startsAt'] = is_string($data['starts_at']) && trim($data['starts_at']) !== ''
+                ? trim($data['starts_at'])
+                : null;
+        }
+        if (array_key_exists('venue_name', $data)) {
+            $venue['name'] = is_string($data['venue_name']) && trim($data['venue_name']) !== ''
+                ? trim($data['venue_name'])
+                : null;
+        }
+        if (array_key_exists('venue_address', $data)) {
+            $venue['address'] = is_string($data['venue_address']) && trim($data['venue_address']) !== ''
+                ? trim($data['venue_address'])
+                : null;
+        }
+        if (array_key_exists('show_date', $data) && $data['show_date'] !== null) {
+            $presGal['showDate'] = (bool) $data['show_date'];
+        }
+        if (array_key_exists('show_time', $data) && $data['show_time'] !== null) {
+            $presGal['showTime'] = (bool) $data['show_time'];
+        }
+        if (array_key_exists('show_venue', $data) && $data['show_venue'] !== null) {
+            $presGal['showVenue'] = (bool) $data['show_venue'];
+        }
+        if (array_key_exists('wall_show_date', $data) && $data['wall_show_date'] !== null) {
+            $presWall['showDate'] = (bool) $data['wall_show_date'];
+        }
+        if (array_key_exists('wall_show_venue', $data) && $data['wall_show_venue'] !== null) {
+            $presWall['showVenue'] = (bool) $data['wall_show_venue'];
+        }
+        if (array_key_exists('wall_show_qr', $data) && $data['wall_show_qr'] !== null) {
+            $presWall['showQr'] = (bool) $data['wall_show_qr'];
+        }
+        if (array_key_exists('copy_waiting', $data) && $data['copy_waiting'] !== null) {
+            $copy['waiting'] = trim($data['copy_waiting']);
+        }
+        if (array_key_exists('copy_ended', $data) && $data['copy_ended'] !== null) {
+            $copy['ended'] = trim($data['copy_ended']);
+        }
+        if (array_key_exists('copy_invitation', $data) && $data['copy_invitation'] !== null) {
+            $copy['invitationNote'] = trim($data['copy_invitation']);
+        }
+
+        $ev['venue'] = $venue;
+        $pres['gallery'] = $presGal;
+        $pres['wall'] = $presWall;
+        $cfg['event'] = $ev;
+        $cfg['presentation'] = $pres;
+        $cfg['copy'] = $copy;
+
+        $event->theme_json = $cfg;
+        $event->branding_revision = (int) ($event->branding_revision ?? 0) + 1;
+        $event->save();
+
+        $this->audit->record('branding', 'updated', 'info', [
+            'branding_revision' => $event->branding_revision,
+            'honorees_count' => count($ev['honorees'] ?? []),
+            'show_date' => $presGal['showDate'] ?? true,
+            'show_venue' => $presGal['showVenue'] ?? false,
+            'wall_show_qr' => $presWall['showQr'] ?? true,
+        ], (int) $event->id, actorId: (int) $request->user()->id);
+
+        return response()->json([
+            'ok' => true,
+            'branding' => $event->adminBrandingProjection(),
         ]);
     }
 

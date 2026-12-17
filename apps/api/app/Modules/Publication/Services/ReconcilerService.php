@@ -10,6 +10,7 @@ use App\Modules\Processing\Jobs\ProcessMediaJob;
 use App\Modules\Publication\Jobs\DispatchOutboxJob;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Redis;
 use Throwable;
 
 /**
@@ -39,30 +40,59 @@ class ReconcilerService
             // Do not fail reconcile if cache store is transiently unavailable
         }
 
-        // 1. Reclaim expired processing leases
+        // 1. Reclaim expired processing leases (and truly orphaned pending runs without duplicating active batch backlogs)
+        $queueLengths = [];
+        foreach (['manual-photo', 'whatsapp-photo', 'video'] as $qName) {
+            try {
+                $queueLengths[$qName] = (int) Redis::connection('default')->llen('queues:'.$qName);
+            } catch (Throwable) {
+                $queueLengths[$qName] = 0;
+            }
+        }
+
         $staleRuns = DB::table('processing_runs')
             ->join('media', 'media.id', '=', 'processing_runs.media_id')
+            ->leftJoin('media_sources', 'media_sources.id', '=', 'media.source_id')
             ->where('processing_runs.stage', 'process')
             ->whereIn('processing_runs.state', ['running', 'pending', 'retrying'])
             ->where(function ($q): void {
                 $q->where('processing_runs.lease_until', '<=', now())
                     ->orWhere(function ($q2): void {
                         $q2->where('processing_runs.state', 'pending')
-                            ->where('processing_runs.updated_at', '<=', now()->subSeconds(30));
+                            ->where('processing_runs.updated_at', '<=', now()->subMinutes(2));
                     });
             })
             ->where('processing_runs.attempts', '<', 3)
             ->limit(50)
-            ->select(['processing_runs.id', 'processing_runs.media_id', 'processing_runs.generation', 'media.media_type'])
+            ->select([
+                'processing_runs.id',
+                'processing_runs.media_id',
+                'processing_runs.generation',
+                'processing_runs.state',
+                'processing_runs.updated_at',
+                'media.media_type',
+                'media_sources.kind as source_kind',
+            ])
             ->get();
 
         foreach ($staleRuns as $run) {
+            $queue = $run->media_type === 'video'
+                ? 'video'
+                : (($run->source_kind ?? '') === 'whatsapp' ? 'whatsapp-photo' : 'manual-photo');
+
+            // Do not re-dispatch a legitimately queued `pending` run while its queue has active backlog (< 15 min old).
+            if ($run->state === 'pending' && ($queueLengths[$queue] ?? 0) > 0) {
+                $staleCutoff = now()->subMinutes(15);
+                if ($run->updated_at !== null && \Illuminate\Support\Carbon::parse((string) $run->updated_at)->gt($staleCutoff)) {
+                    continue;
+                }
+            }
+
             DB::table('processing_runs')->where('id', (int) $run->id)->update([
                 'state' => 'retrying',
                 'lease_until' => null,
                 'updated_at' => now(),
             ]);
-            $queue = $run->media_type === 'video' ? 'video' : 'manual-photo';
             ProcessMediaJob::dispatch((int) $run->media_id, (int) $run->generation)->onQueue($queue);
             $recoveredRuns++;
         }

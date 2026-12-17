@@ -54,25 +54,91 @@ class Event extends Model
     {
         $cfg = is_array($this->theme_json) ? $this->theme_json : [];
         $ev = is_array($cfg['event'] ?? null) ? $cfg['event'] : [];
+        $pres = is_array($cfg['presentation'] ?? null) ? $cfg['presentation'] : [];
+        $presGal = is_array($pres['gallery'] ?? null) ? $pres['gallery'] : [];
+        $presWall = is_array($pres['wall'] ?? null) ? $pres['wall'] : [];
+        $copy = is_array($cfg['copy'] ?? null) ? $cfg['copy'] : [];
+        $venue = is_array($ev['venue'] ?? null) ? $ev['venue'] : [];
+
         $honorees = [];
         foreach (array_slice(is_array($ev['honorees'] ?? null) ? $ev['honorees'] : [], 0, 2) as $h) {
             if (!is_array($h)) {
                 continue;
             }
+            $name = trim(mb_substr((string) ($h['name'] ?? ''), 0, 80));
+            if ($name === '') {
+                continue;
+            }
             $honorees[] = [
-                'name' => mb_substr((string) ($h['name'] ?? ''), 0, 80),
-                'age' => is_int($h['age'] ?? null) ? $h['age'] : null,
+                'name' => $name,
+                'age' => is_int($h['age'] ?? null) ? $h['age'] : (is_numeric($h['age'] ?? null) ? (int) $h['age'] : null),
                 'accent' => in_array($h['accent'] ?? '', ['navy', 'wine'], true) ? $h['accent'] : 'navy',
             ];
         }
 
+        $showDate = array_key_exists('showDate', $presGal) ? (bool) $presGal['showDate'] : true;
+        $showTime = array_key_exists('showTime', $presGal) ? (bool) $presGal['showTime'] : false;
+        $showVenue = array_key_exists('showVenue', $presGal) ? (bool) $presGal['showVenue'] : false;
+        $wallShowDate = array_key_exists('showDate', $presWall) ? (bool) $presWall['showDate'] : true;
+        $wallShowVenue = array_key_exists('showVenue', $presWall) ? (bool) $presWall['showVenue'] : false;
+        $wallShowQr = array_key_exists('showQr', $presWall) ? (bool) $presWall['showQr'] : true;
+
+        $venueName = is_string($venue['name'] ?? null) && trim($venue['name']) !== ''
+            ? mb_substr(trim($venue['name']), 0, 120)
+            : null;
+
         return [
             'title' => mb_substr((string) ($ev['title'] ?? $this->name), 0, 150),
+            'subtitle' => mb_substr((string) ($presGal['subtitle'] ?? 'Dois aniversários, uma celebração especial.'), 0, 180),
             'honorees' => $honorees,
-            'startsAt' => is_string($ev['startsAt'] ?? null) ? $ev['startsAt'] : null,
-            'endsAt' => is_string($ev['endsAt'] ?? null) ? $ev['endsAt'] : null,
+            'startsAt' => is_string($ev['startsAt'] ?? null) && trim($ev['startsAt']) !== '' ? $ev['startsAt'] : null,
+            'endsAt' => is_string($ev['endsAt'] ?? null) && trim($ev['endsAt']) !== '' ? $ev['endsAt'] : null,
             'timezone' => is_string($ev['timezone'] ?? null) ? $ev['timezone'] : 'America/Sao_Paulo',
             'state' => $this->state,
+            // Venue name is only projected publicly when explicitly enabled by admin; address is NEVER public by default.
+            'venueName' => ($showVenue || $wallShowVenue) ? $venueName : null,
+            'presentation' => [
+                'showDate' => $showDate,
+                'showTime' => $showTime,
+                'showVenue' => $showVenue,
+                'wallShowDate' => $wallShowDate,
+                'wallShowVenue' => $wallShowVenue,
+                'wallShowQr' => $wallShowQr,
+            ],
+            'copy' => [
+                'waiting' => mb_substr((string) ($copy['waiting'] ?? 'Os melhores momentos estão chegando.'), 0, 180),
+                'ended' => mb_substr((string) ($copy['ended'] ?? 'Obrigado por celebrar com a gente!'), 0, 180),
+                'invitationNote' => mb_substr((string) ($copy['invitationNote'] ?? 'Será uma alegria celebrar com você!'), 0, 180),
+                'empty' => mb_substr((string) ($copy['empty'] ?? 'As primeiras fotos da festa aparecerão aqui.'), 0, 180),
+                'featured' => mb_substr((string) ($copy['featured'] ?? 'Momentos especiais'), 0, 80),
+            ],
+        ];
+    }
+
+    public function adminBrandingProjection(): array
+    {
+        $cfg = is_array($this->theme_json) ? $this->theme_json : [];
+        $ev = is_array($cfg['event'] ?? null) ? $cfg['event'] : [];
+        $venue = is_array($ev['venue'] ?? null) ? $ev['venue'] : [];
+        $pub = $this->publicProjection();
+
+        return [
+            'branding_revision' => (int) ($this->branding_revision ?? 0),
+            'title' => $pub['title'],
+            'subtitle' => $pub['subtitle'],
+            'honorees' => $pub['honorees'],
+            'starts_at' => $pub['startsAt'],
+            'venue_name' => is_string($venue['name'] ?? null) ? $venue['name'] : '',
+            'venue_address' => is_string($venue['address'] ?? null) ? $venue['address'] : '',
+            'show_date' => $pub['presentation']['showDate'],
+            'show_time' => $pub['presentation']['showTime'],
+            'show_venue' => $pub['presentation']['showVenue'],
+            'wall_show_date' => $pub['presentation']['wallShowDate'],
+            'wall_show_venue' => $pub['presentation']['wallShowVenue'],
+            'wall_show_qr' => $pub['presentation']['wallShowQr'],
+            'copy_waiting' => $pub['copy']['waiting'],
+            'copy_ended' => $pub['copy']['ended'],
+            'copy_invitation' => $pub['copy']['invitationNote'],
         ];
     }
 

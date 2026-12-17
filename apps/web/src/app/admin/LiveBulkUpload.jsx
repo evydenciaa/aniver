@@ -5,18 +5,11 @@ import {useVirtualizer} from '@tanstack/react-virtual';
 import {Eye, EyeOff, Pause, Play, RefreshCw, Upload, X} from 'lucide-react';
 import {LIMITS, selectFiles} from '../../features/admin/upload/selection.js';
 import {apiFetch} from '../api/client.js';
+import {UPLOAD_STATE_LABELS, formatBytesPt, labelOf} from './pt-br-labels.js';
 import '../../features/admin/upload/upload.css';
 
 const BATCH_STORAGE_KEY = 'aniver_active_upload_batch_v1';
 const CHUNK_SIZE = 8 * 1024 * 1024; // 8 MiB
-
-const fmtBytes = (n) => {
-  const b = Number(n) || 0;
-  if (b >= 1024 ** 3) return (b / 1024 ** 3).toFixed(2) + ' GiB';
-  if (b >= 1024 ** 2) return (b / 1024 ** 2).toFixed(1) + ' MiB';
-  if (b >= 1024) return (b / 1024).toFixed(0) + ' KiB';
-  return b + ' B';
-};
 
 export default function LiveBulkUpload({eventAutoPublish = false, onMediaMutated}) {
   const inputRef = useRef(null);
@@ -33,6 +26,8 @@ export default function LiveBulkUpload({eventAutoPublish = false, onMediaMutated
   const [expanded, setExpanded] = useState(false);
   const [notice, setNotice] = useState('');
   const prevPublishedRef = useRef(0);
+  const userToggledRef = useRef(false);
+  const autoCollapseDoneRef = useRef(false);
 
   const refreshBatch = useCallback(async (id) => {
     const target = id || batchIdRef.current;
@@ -87,7 +82,7 @@ export default function LiveBulkUpload({eventAutoPublish = false, onMediaMutated
     uppy.use(Tus, {
       endpoint: '/api/admin/uploads/tus',
       chunkSize: CHUNK_SIZE,
-      limit: 3,
+      limit: 4,
       retryDelays: [0, 1000, 3000, 5000, 10000],
       removeFingerprintOnSuccess: true,
       storeFingerprintForResuming: true,
@@ -301,6 +296,9 @@ export default function LiveBulkUpload({eventAutoPublish = false, onMediaMutated
         for (const r of addedRows) map.set(r.id, r);
         return [...map.values()];
       });
+      userToggledRef.current = false;
+      autoCollapseDoneRef.current = false;
+      setExpanded(true);
 
       if (uppy && addedRows.some((r) => r.uppy_id)) {
         void uppy.upload();
@@ -372,6 +370,9 @@ export default function LiveBulkUpload({eventAutoPublish = false, onMediaMutated
     setRows([]);
     setErrors([]);
     setNotice('');
+    setExpanded(false);
+    userToggledRef.current = false;
+    autoCollapseDoneRef.current = false;
   };
 
   const totals = useMemo(() => {
@@ -398,7 +399,25 @@ export default function LiveBulkUpload({eventAutoPublish = false, onMediaMutated
     prevPublishedRef.current = totals.published;
   }, [totals.published, onMediaMutated]);
 
-  const showDetails = expanded || drag || rows.length > 0 || errors.length > 0;
+  // Auto-collapse large completed camera batches (>= 5 files) once 100% published without errors
+  useEffect(() => {
+    if (
+      rows.length >= 5
+      && totals.active === 0
+      && totals.failed === 0
+      && totals.published === totals.count
+      && !userToggledRef.current
+      && !autoCollapseDoneRef.current
+    ) {
+      const t = setTimeout(() => {
+        autoCollapseDoneRef.current = true;
+        setExpanded(false);
+      }, 3000);
+      return () => clearTimeout(t);
+    }
+  }, [rows.length, totals.active, totals.failed, totals.published, totals.count]);
+
+  const showDetails = expanded || drag || errors.length > 0;
 
   const virtualizer = useVirtualizer({
     count: rows.length,
@@ -425,29 +444,35 @@ export default function LiveBulkUpload({eventAutoPublish = false, onMediaMutated
           <Upload size={16} />
           <span>
             <strong>Enviar fotos ou vídeos</strong>
-            <small className="muted"> · Arraste aqui ou clique (até 500 arquivos · auto-publicação ativa)</small>
+            <small className="muted"> · Arraste aqui ou clique (até 500 arquivos · publicação automática)</small>
           </span>
         </button>
 
         <div className="admin-row-wrap">
           {rows.length > 0 && (
             <>
-              <span className="state-pill" data-s={totals.active > 0 ? 'processing' : 'published'}>
-                {totals.published}/{totals.count} publicados
+              <span className="state-pill" data-s={totals.active > 0 ? 'processing' : totals.failed > 0 ? 'failed' : 'published'}>
+                {totals.published}/{totals.count} publicados · {formatBytesPt(totals.totalBytes)}
               </span>
-              <button type="button" className="mini-btn" onClick={togglePause}>
-                {paused ? <Play size={13} /> : <Pause size={13} />} {paused ? 'Retomar' : 'Pausar'}
-              </button>
+              {totals.active > 0 && (
+                <button type="button" className="mini-btn" onClick={togglePause}>
+                  {paused ? <Play size={13} /> : <Pause size={13} />} {paused ? 'Retomar' : 'Pausar'}
+                </button>
+              )}
               <button type="button" className="mini-btn" onClick={startNewBatch}>Limpar lote</button>
             </>
           )}
           <button
             type="button"
             className="mini-btn"
-            onClick={() => setExpanded((v) => !v)}
+            data-testid="upload-toggle-expand"
+            onClick={() => {
+              userToggledRef.current = true;
+              setExpanded((v) => !v);
+            }}
             aria-expanded={showDetails}
           >
-            {showDetails ? 'Compactar' : 'Detalhes'}
+            {showDetails ? 'Compactar' : (rows.length > 0 ? 'Ver fila' : 'Detalhes')}
           </button>
         </div>
       </div>
@@ -468,16 +493,16 @@ export default function LiveBulkUpload({eventAutoPublish = false, onMediaMutated
           onClick={() => inputRef.current?.click()}
         >
           <Upload size={20} />
-          <strong>Solte arquivos da câmera (Canon EOS R6 Mark II 24MP, MP4, MOV)</strong>
-          <small>Chunks retomáveis 8 MiB · processamento imediato sem fila de revisão</small>
+          <strong>Solte fotos da câmera (24MP, JPG, PNG, MP4, MOV)</strong>
+          <small>Envio retomável em partes de 8 MB · publicação automática imediata</small>
         </button>
       )}
 
-      {rows.length > 0 && (
+      {showDetails && rows.length > 0 && (
         <>
           <div className="bulk-summary">
             <strong>
-              {totals.published}/{totals.count} publicados · {fmtBytes(totals.uploadedBytes)} / {fmtBytes(totals.totalBytes)}
+              {totals.published}/{totals.count} publicados · {formatBytesPt(totals.uploadedBytes)} / {formatBytesPt(totals.totalBytes)}
             </strong>
             {totals.failed > 0 && <span className="state-pill" data-s="failed">{totals.failed} falha(s)</span>}
           </div>
@@ -516,18 +541,18 @@ export default function LiveBulkUpload({eventAutoPublish = false, onMediaMutated
                     <div className="upload-row-meta">
                       <strong>{row.name}</strong>
                       <div className="admin-row-wrap">
-                        <span className="state-pill" data-s={row.state}>{row.state}</span>
-                        <span className="muted">{pct}% · {fmtBytes(row.declared_bytes)}</span>
+                        <span className="state-pill" data-s={row.state}>{labelOf(UPLOAD_STATE_LABELS, row.state)}</span>
+                        <span className="muted">{pct}% · {formatBytesPt(row.declared_bytes)}</span>
                         {row.error_message && <span className="muted">{row.error_message}</span>}
                       </div>
                     </div>
                     <div className="upload-row-actions">
-                      {row.media_id && !row.hidden && (
+                      {row.state === 'published' && row.media_id && !row.hidden && (
                         <button type="button" className="mini-btn" data-testid="hide-media" onClick={() => void mutateRowMedia(row, 'hide')}>
                           <EyeOff size={13} /> Ocultar
                         </button>
                       )}
-                      {row.media_id && row.hidden && (
+                      {row.state === 'published' && row.media_id && row.hidden && (
                         <button type="button" className="mini-btn gold" data-testid="restore-media" onClick={() => void mutateRowMedia(row, 'restore')}>
                           <Eye size={13} /> Restaurar
                         </button>

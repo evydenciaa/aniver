@@ -1,6 +1,7 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {Maximize, Star} from 'lucide-react';
-import {PartyBrand, Ornaments} from '../../design-system/PartyBrand.jsx';
+import {Maximize, Smartphone, Star} from 'lucide-react';
+import {PartyBrand, Ornaments, formatEventTitle} from '../../design-system/PartyBrand.jsx';
+import {QrSvg} from '../../design-system/QrSvg.jsx';
 import {Slideshow} from '../../features/wall/engine/slideshow.js';
 import {apiFetch} from '../api/client.js';
 import {applyDelta, applySnapshot, connectRealtime, createStoreState, toVisibleList} from '../store/media-store.js';
@@ -109,6 +110,12 @@ export default function WallPage() {
   }, [loadState]);
 
   useEffect(() => {
+    if (manifest?.event) {
+      document.title = formatEventTitle(manifest.event, 'Telão ao Vivo');
+    }
+  }, [manifest?.event]);
+
+  useEffect(() => {
     if (!hostRef.current) return;
     const p = new Slideshow(hostRef.current, setStatus, {
       checkpointKey: 'aniver-wall-live-checkpoint-v1',
@@ -212,6 +219,18 @@ export default function WallPage() {
 
   const mode = settings.mode || 'live';
   const showMedia = mode === 'live' && status.current && wallItems.some((x) => x.id === status.current && !x.hidden);
+  const eventInfo = manifest?.event ?? {title: 'Nossa celebração', honorees: []};
+  const wallShowDate = eventInfo?.presentation?.wallShowDate !== false;
+  const wallShowVenue = Boolean(eventInfo?.presentation?.wallShowVenue);
+  const wallShowQr = manifest?.access_mode === 'public_link' && eventInfo?.presentation?.wallShowQr !== false;
+  const galleryUrl = typeof window !== 'undefined' ? `${window.location.origin}/` : '';
+  const galleryHost = typeof window !== 'undefined' ? window.location.host : '';
+  const idleHeading = mode === 'ended'
+    ? (eventInfo?.copy?.ended || 'Obrigado por celebrar com a gente!')
+    : (eventInfo?.copy?.waiting || 'Os melhores momentos estão chegando.');
+  const idleSub = mode === 'ended'
+    ? 'Memórias para sempre'
+    : (eventInfo?.copy?.invitationNote || 'Será uma alegria celebrar com você!');
 
   // Public /tela route: strictly read-only, zero admin/demo controls.
   return (
@@ -221,15 +240,36 @@ export default function WallPage() {
           <Ornaments />
           <div ref={hostRef} className={'wall-buffer ' + (mode === 'live' ? '' : 'wall-buffer-off')} aria-label="Reprodução ao vivo" />
           {!showMedia && (
-            <div className="wall-idle wall-idle-overlay">
-              <PartyBrand event={manifest?.event ?? {title: 'Nossa celebração', honorees: []}} />
-              <h1>{mode === 'ended' ? 'Obrigado por celebrar com a gente!' : 'Os melhores momentos estão chegando.'}</h1>
-              <p>{mode === 'ended' ? 'Memórias para sempre' : 'Compartilhe os momentos com quem faz parte da festa.'}</p>
+            <div className={'wall-idle wall-idle-overlay wall-idle-structured' + (wallShowQr && galleryUrl ? ' has-qr' : '')}>
+              <div className="wall-idle-main">
+                <PartyBrand
+                  event={eventInfo}
+                  variant="wall-hero"
+                  showDate={wallShowDate}
+                  showTime={Boolean(eventInfo?.presentation?.showTime)}
+                  showVenue={wallShowVenue}
+                />
+                <h1>{idleHeading}</h1>
+                <p>{idleSub}</p>
+              </div>
+              {wallShowQr && galleryUrl && (
+                <aside className="wall-qr-card" data-testid="wall-qr-card" aria-label="QR Code da galeria ao vivo">
+                  <QrSvg value={galleryUrl} size={184} label="Escaneie para abrir a galeria de fotos ao vivo" />
+                  <div className="wall-qr-caption">
+                    <strong><Smartphone size={14} /> Galeria no celular</strong>
+                    <span>Aponte a câmera para ver e baixar as fotos</span>
+                    {galleryHost && <small>{galleryHost}</small>}
+                  </div>
+                </aside>
+              )}
             </div>
           )}
-          {showMedia && status.featured && (
-            <div className="wall-footer wall-footer-absolute">
-              <span className="wall-star"><Star fill="currentColor" /> Momento especial</span>
+          {showMedia && (
+            <div className="wall-live-ribbon" aria-hidden="true">
+              <PartyBrand event={eventInfo} compact />
+              {status.featured && (
+                <span className="wall-star wall-star-pill"><Star size={14} fill="currentColor" /> Momento especial</span>
+              )}
             </div>
           )}
           <button type="button" className="wall-fs-btn" aria-label="Tela cheia" onClick={toggleFullscreen}>

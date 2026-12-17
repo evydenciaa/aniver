@@ -94,13 +94,17 @@ class PublisherService
                 'updated_at' => now(),
             ]);
 
-            // Update manual upload_files state to published if manual source
+            // Update manual upload_files state to published if manual source & sync batch state
             $source = DB::table('media_sources')->where('id', (int) $media->source_id)->first();
             if ($source !== null && $source->kind === 'manual' && $source->upload_file_id !== null) {
                 DB::table('upload_files')
                     ->where('id', (int) $source->upload_file_id)
                     ->whereNotIn('state', ['canceled'])
                     ->update(['state' => 'published', 'updated_at' => now()]);
+                $batchId = DB::table('upload_files')->where('id', (int) $source->upload_file_id)->value('batch_id');
+                if ($batchId !== null) {
+                    \App\Modules\Upload\Services\UploadService::syncBatchState((int) $batchId);
+                }
             }
 
             // Enqueue WhatsApp emoji reaction / optional auto-reply ONLY on first publication of whatsapp source (never manual!)

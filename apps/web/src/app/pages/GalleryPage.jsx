@@ -1,7 +1,7 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {Lock} from 'lucide-react';
 import GalleryView from '../../features/gallery/GalleryView.jsx';
-import {PartyBrand, Ornaments} from '../../design-system/PartyBrand.jsx';
+import {PartyBrand, Ornaments, formatEventTitle} from '../../design-system/PartyBrand.jsx';
 import {apiFetch} from '../api/client.js';
 import {applyDelta, applySnapshot, connectRealtime, createStoreState, toVisibleList} from '../store/media-store.js';
 
@@ -93,6 +93,12 @@ export default function GalleryPage() {
   useEffect(() => {
     void loadInitial(filter);
   }, [filter, loadInitial]);
+
+  useEffect(() => {
+    if (manifest?.event) {
+      document.title = formatEventTitle(manifest.event, 'Galeria ao Vivo');
+    }
+  }, [manifest?.event]);
 
   useEffect(() => {
     if (denied || !manifest?.realtime?.key || !manifest?.realtime?.channel) return;

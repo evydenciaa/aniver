@@ -79,13 +79,15 @@ Route::middleware(['web'])->group(function (): void {
         Route::post('/whatsapp/react', [WhatsAppAdminController::class, 'react']);
         Route::post('/whatsapp/reply', [WhatsAppAdminController::class, 'reply']);
 
-        // On-demand reconciler trigger
+        // On-demand reconciler trigger & branding inspection
         Route::post('/ops/reconcile', [DiagnosticsController::class, 'triggerReconcile']);
+        Route::get('/event/branding', [DiagnosticsController::class, 'showBranding']);
 
-        // Admin-only event & WhatsApp policy toggles
+        // Admin-only event, branding & WhatsApp policy toggles
         Route::middleware(['role:admin'])->group(function (): void {
             Route::patch('/whatsapp/settings', [WhatsAppAdminController::class, 'updateSettings']);
             Route::patch('/event/settings', [DiagnosticsController::class, 'updateEventSettings']);
+            Route::patch('/event/branding', [DiagnosticsController::class, 'updateBranding']);
         });
     });
 });

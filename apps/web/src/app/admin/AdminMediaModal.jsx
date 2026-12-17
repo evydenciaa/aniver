@@ -1,6 +1,7 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {Eye, EyeOff, RefreshCw, Send, Star, X} from 'lucide-react';
 import {formatDuration, formatSaoPauloFull, getSenderDisplay} from './admin-media-store.js';
+import {ERROR_CODE_LABELS, MEDIA_STATUS_LABELS, WA_INTENT_STATE_LABELS, labelOf} from './pt-br-labels.js';
 
 const QUICK_EMOJIS = ['📸', '🕒', '❤️', '👍', '🎉'];
 
@@ -53,10 +54,10 @@ export function AdminMediaModal({
           <div>
             <h2>
               {media.type === 'video' ? `Vídeo${durationLabel ? ` · ${durationLabel}` : ''}` : 'Foto'} ·{' '}
-              {media.hidden ? 'Ocultada' : media.featured ? 'Destaque' : media.processingStatus}
+              {media.hidden ? 'Ocultada' : media.featured ? 'Destaque' : labelOf(MEDIA_STATUS_LABELS, media.processingStatus)}
             </h2>
             <p className="small muted">
-              {sender} · {media.sourceKind === 'whatsapp' ? 'WhatsApp' : 'Upload profissional'}
+              {sender} · {media.sourceKind === 'whatsapp' ? 'WhatsApp' : 'Envio da câmera'}
             </p>
           </div>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Fechar">
@@ -72,14 +73,14 @@ export function AdminMediaModal({
 
         <div className="admin-row-wrap">
           <span className="state-pill">
-            {media.sourceKind === 'whatsapp' ? 'WhatsApp' : 'Upload profissional'}
+            {media.sourceKind === 'whatsapp' ? 'WhatsApp' : 'Envio da câmera'}
           </span>
           {media.senderFromMe && <span className="state-pill" data-s="published">próprio celular</span>}
-          <span className="state-pill">rev #{media.editorialRevision ?? 0}</span>
+          <span className="state-pill">Versão #{media.editorialRevision ?? 0}</span>
           {media.width && media.height && <span className="state-pill">{media.width}×{media.height}</span>}
           {media.reactionState && (
             <span className="state-pill" data-s={media.reactionState === 'sent' ? 'published' : media.reactionState === 'failed' ? 'failed' : 'processing'}>
-              Reação {media.reactionEmoji || ''}: {media.reactionState}
+              Reação {media.reactionEmoji || ''}: {labelOf(WA_INTENT_STATE_LABELS, media.reactionState)}
             </span>
           )}
         </div>
@@ -114,34 +115,34 @@ export function AdminMediaModal({
         </div>
 
         <div ref={detailsSectionRef} className="adm-details-box" data-testid="modal-timestamps">
-          <strong className="small">Identificação e horários (America/Sao_Paulo)</strong>
+          <strong className="small">Identificação e horários (Horário de Brasília)</strong>
           <dl className="adm-dl">
-            <dt>Remetente</dt>
+            <dt>Enviado por</dt>
             <dd>{sender}</dd>
             {media.originalFilename && (
               <>
-                <dt>Arquivo privado</dt>
+                <dt>Nome do arquivo</dt>
                 <dd>{media.originalFilename}</dd>
               </>
             )}
-            <dt>Captura (EXIF/Vídeo)</dt>
+            <dt>Data da captura</dt>
             <dd>{formatSaoPauloFull(ts.capturedAt)}</dd>
             {media.sourceKind === 'whatsapp' && (
               <>
-                <dt>Envio (WhatsApp)</dt>
+                <dt>Envio no WhatsApp</dt>
                 <dd>{formatSaoPauloFull(ts.sentAt)}</dd>
               </>
             )}
-            <dt>Recebimento</dt>
+            <dt>Recebido em</dt>
             <dd>{formatSaoPauloFull(ts.receivedAt || media.createdAt)}</dd>
-            <dt>Publicação</dt>
+            <dt>Publicado em</dt>
             <dd>{formatSaoPauloFull(ts.publishedAt || media.publishedAt)}</dd>
-            <dt>ID público</dt>
+            <dt>Código da mídia</dt>
             <dd className="adm-mono">{media.id}</dd>
             {media.errorCode && (
               <>
-                <dt>Erro</dt>
-                <dd>{media.errorCode}</dd>
+                <dt>Motivo da falha</dt>
+                <dd>{labelOf(ERROR_CODE_LABELS, media.errorCode)}</dd>
               </>
             )}
           </dl>

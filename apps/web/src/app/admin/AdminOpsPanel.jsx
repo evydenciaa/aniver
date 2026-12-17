@@ -1,17 +1,22 @@
 import React from 'react';
 import {Activity, Globe, Lock, MessageSquare, RefreshCw, Send, Sparkles} from 'lucide-react';
 import {formatSaoPauloCompact} from './admin-media-store.js';
+import {
+  AUDIT_LEVEL_LABELS,
+  IGNORED_REASON_LABELS,
+  QUEUE_LABELS,
+  WA_INTENT_STATE_LABELS,
+  WA_KIND_LABELS,
+  formatAuditAction,
+  formatAuditContextPt,
+  formatBytesPt,
+  formatDurationMsPt,
+  labelOf,
+} from './pt-br-labels.js';
 
 const PROC_EMOJIS = ['🕒', '⏳'];
 const AUTO_EMOJIS = ['📸', '📷', '❤️', '👍', '🎉'];
 const QUICK_EMOJIS = ['📸', '🕒', '❤️', '👍', '🎉'];
-
-function fmtStorage(bytes) {
-  const n = Number(bytes) || 0;
-  if (n >= 1024 ** 3) return (n / 1024 ** 3).toFixed(2) + ' GiB';
-  if (n >= 1024 ** 2) return (n / 1024 ** 2).toFixed(1) + ' MiB';
-  return Math.round(n / 1024) + ' KiB';
-}
 
 export function AdminOpsPanel({
   user,
@@ -51,21 +56,21 @@ export function AdminOpsPanel({
     <div className="adm-ops-grid">
       <div className="admin-panel-card" data-testid="ops-queues-card">
         <div className="admin-row-wrap" style={{justifyContent: 'space-between'}}>
-          <h2><Activity size={16} /> Filas e Saúde na VPS</h2>
+          <h2><Activity size={16} /> Filas e Saúde do Sistema</h2>
           <button type="button" className="mini-btn" onClick={() => void onTriggerReconcile()}>
-            <RefreshCw size={13} /> Reconciliar agora
+            <RefreshCw size={13} /> Verificar agora
           </button>
         </div>
         <p className="small muted">
-          Armazenamento: {fmtStorage(diag?.event?.used_bytes)} / {fmtStorage(diag?.event?.quota_bytes)} ({quotaPct}%) · Outbox: {diag?.outbox_pending ?? 0} · Failed jobs: {diag?.failed_jobs ?? 0}
+          Armazenamento: {formatBytesPt(diag?.event?.used_bytes)} / {formatBytesPt(diag?.event?.quota_bytes)} ({quotaPct}%) · Avisos ao vivo pendentes: {diag?.outbox_pending ?? 0} · Tarefas com falha: {diag?.failed_jobs ?? 0}
         </p>
         <p className="small muted">
-          Scheduler reconciler: {diag?.scheduler_last_run_at ? `último tick ${formatSaoPauloCompact(diag.scheduler_last_run_at)}` : 'aguardando próximo tick (1 min)'}
+          Verificação automática: {diag?.scheduler_last_run_at ? `última execução às ${formatSaoPauloCompact(diag.scheduler_last_run_at)}` : 'aguardando próximo ciclo (1 min)'}
         </p>
         <div className="admin-row-wrap">
           {Object.entries(diag?.queues ?? {}).map(([q, len]) => (
             <span key={q} className="state-pill" data-s={len > 0 ? 'processing' : 'published'}>
-              {q}: {len}
+              {labelOf(QUEUE_LABELS, q)}: {len}
             </span>
           ))}
         </div>
@@ -73,7 +78,7 @@ export function AdminOpsPanel({
           <div className="policy-box" style={{justifyContent: 'space-between'}}>
             <span>
               {diag?.event?.access_mode === 'public_link' ? <Globe size={14} /> : <Lock size={14} />}{' '}
-              Acesso público: <strong>{diag?.event?.access_mode === 'public_link' ? 'Liberado (link)' : 'Privado'}</strong>
+              Acesso à galeria: <strong>{diag?.event?.access_mode === 'public_link' ? 'Aberto por link' : 'Privado (só equipe)'}</strong>
             </span>
             <button type="button" className="mini-btn" onClick={() => void onToggleAccessMode()}>
               Alternar acesso
@@ -84,23 +89,25 @@ export function AdminOpsPanel({
 
       <div className="admin-panel-card" data-testid="ops-whatsapp-card">
         <div className="admin-row-wrap" style={{justifyContent: 'space-between'}}>
-          <h2><Sparkles size={16} /> Respostas com Emojis (Evolution Go 0.7.3)</h2>
+          <h2><Sparkles size={16} /> WhatsApp e Reações Automáticas</h2>
           <button type="button" className="mini-btn" onClick={() => void onRefreshWhatsApp(true)}>
-            <RefreshCw size={13} /> Status
+            <RefreshCw size={13} /> Verificar conexão
           </button>
         </div>
         <div className="admin-row-wrap">
           <span className="state-pill" data-s={waStatus?.connected ? 'published' : 'processing'}>
-            Instância: {waStatus?.connected ? 'conectada' : (waStatus?.state || 'verificando')}
+            WhatsApp: {waStatus?.connected ? 'Conectado' : 'Verificando'}
           </span>
           <span className="state-pill" data-s={diag?.evogo?.live_outbound ? 'published' : 'processing'}>
-            {diag?.evogo?.live_outbound ? 'Envio real ATIVO' : 'Modo DRY-RUN seguro'}
+            {diag?.evogo?.live_outbound ? 'Envio real ativo' : 'Modo simulação (não envia)'}
           </span>
           <span className="state-pill" data-s={diag?.evogo?.allow_from_me ? 'published' : 'processing'}>
-            {diag?.evogo?.allow_from_me ? 'Celular conectado: fotos/vídeos ON' : 'Celular conectado: OFF'}
+            {diag?.evogo?.allow_from_me ? 'Próprio celular: fotos e vídeos ativos' : 'Próprio celular: desativado'}
           </span>
           {Object.entries(diag?.reaction_intents ?? {}).map(([st, count]) => (
-            <span key={st} className="state-pill">intents {st}: {count}</span>
+            <span key={st} className="state-pill">
+              Reações ({labelOf(WA_INTENT_STATE_LABELS, st)}): {count}
+            </span>
           ))}
         </div>
 
@@ -113,7 +120,7 @@ export function AdminOpsPanel({
                   checked={Boolean(waSettings.processing_reaction_enabled)}
                   onChange={(e) => void onSaveWhatsAppSettings({processing_reaction_enabled: e.target.checked})}
                 />
-                Reação ao recepcionar foto/vídeo
+                Reação ao receber foto ou vídeo
               </label>
               <div className="admin-row-wrap">
                 {PROC_EMOJIS.map((em) => (
@@ -135,7 +142,7 @@ export function AdminOpsPanel({
                   checked={Boolean(waSettings.reaction_enabled)}
                   onChange={(e) => void onSaveWhatsAppSettings({reaction_enabled: e.target.checked})}
                 />
-                Reação após processado e publicado
+                Reação após publicado na galeria e telão
               </label>
               <div className="admin-row-wrap">
                 {AUTO_EMOJIS.map((em) => (
@@ -179,7 +186,7 @@ export function AdminOpsPanel({
         )}
 
         <div className="admin-row-wrap" style={{justifyContent: 'space-between'}}>
-          <h3><MessageSquare size={14} /> Inbox WhatsApp (privado)</h3>
+          <h3><MessageSquare size={14} /> Mensagens recebidas no WhatsApp (privado)</h3>
           <div className="admin-row-wrap">
             {[['all', 'Tudo'], ['text', 'Textos'], ['image', 'Fotos'], ['video', 'Vídeos']].map(([k, lbl]) => (
               <button
@@ -195,7 +202,7 @@ export function AdminOpsPanel({
         </div>
 
         {waMessages.length === 0 ? (
-          <p className="small muted">Nenhuma mensagem WhatsApp recebida ainda.</p>
+          <p className="small muted">Nenhuma mensagem do WhatsApp recebida ainda.</p>
         ) : (
           waMessages.map((m) => (
             <div key={m.id} className="wa-msg-card" data-testid="wa-inbox-item">
@@ -203,7 +210,7 @@ export function AdminOpsPanel({
                 {m.thumb_url && <img className="upload-row-thumb" src={m.thumb_url} alt="" loading="lazy" />}
                 <div style={{flex: 1, minWidth: 0}}>
                   <div className="admin-row-wrap">
-                    <span className="state-pill">{m.kind}</span>
+                    <span className="state-pill">{labelOf(WA_KIND_LABELS, m.kind)}</span>
                     {m.sender_name && <span className="state-pill">{m.sender_name}</span>}
                     {m.from_me && <span className="state-pill" data-s="published">próprio celular</span>}
                     {m.last_intent && (
@@ -211,7 +218,7 @@ export function AdminOpsPanel({
                         className="state-pill"
                         data-s={m.last_intent.state === 'sent' ? 'published' : m.last_intent.state === 'failed' ? 'failed' : 'processing'}
                       >
-                        {m.last_intent.emoji || '💬'} {m.last_intent.state}
+                        {m.last_intent.emoji || '💬'} {labelOf(WA_INTENT_STATE_LABELS, m.last_intent.state)}
                       </span>
                     )}
                     <small className="muted">{formatSaoPauloCompact(m.received_at)}</small>
@@ -248,7 +255,7 @@ export function AdminOpsPanel({
                 <input
                   type="text"
                   className="wa-input"
-                  placeholder="Responder citado com emojis…"
+                  placeholder="Responder citando esta mensagem…"
                   value={replyDrafts[m.id] || ''}
                   onChange={(e) => onReplyDraftChange(m.id, e.target.value)}
                 />
@@ -267,20 +274,20 @@ export function AdminOpsPanel({
 
         {waIntents.length > 0 && (
           <>
-            <h3>Últimos envios na fila reaction</h3>
+            <h3>Últimas reações e respostas enviadas</h3>
             <div className="wa-intent-list">
               {waIntents.slice(0, 12).map((it) => (
                 <div key={it.id} className="policy-box" style={{justifyContent: 'space-between'}}>
                   <span className="small">
                     {it.emoji ? `${it.emoji} ` : '💬 '}
-                    {it.preview_text || it.purpose}
+                    {it.preview_text || 'Envio no WhatsApp'}
                     {it.last_error ? ` · ${it.last_error}` : ''}
                   </span>
                   <span
                     className="state-pill"
                     data-s={it.state === 'sent' ? 'published' : it.state === 'failed' || it.state === 'unknown' ? 'failed' : 'processing'}
                   >
-                    {it.state}
+                    {labelOf(WA_INTENT_STATE_LABELS, it.state)}
                   </span>
                 </div>
               ))}
@@ -291,7 +298,7 @@ export function AdminOpsPanel({
 
       <div className="admin-panel-card adm-ops-span" data-testid="ops-audit-card">
         <div className="admin-row-wrap" style={{justifyContent: 'space-between'}}>
-          <h2><Activity size={16} /> Logs de Auditoria &amp; Telemetria (24h)</h2>
+          <h2><Activity size={16} /> Registro de Atividades e Desempenho (24h)</h2>
           <button type="button" className="mini-btn" onClick={() => void onRefreshAudit()}>
             <RefreshCw size={13} /> Atualizar
           </button>
@@ -300,29 +307,29 @@ export function AdminOpsPanel({
         {auditSummary && (
           <>
             <div className="admin-row-wrap">
-              <span className="state-pill" data-s="published">info: {auditSummary.by_level?.info ?? 0}</span>
+              <span className="state-pill" data-s="published">Normais: {auditSummary.by_level?.info ?? 0}</span>
               <span className="state-pill" data-s={(auditSummary.by_level?.warning ?? 0) > 0 ? 'processing' : undefined}>
-                alertas: {auditSummary.by_level?.warning ?? 0}
+                Alertas: {auditSummary.by_level?.warning ?? 0}
               </span>
               <span className="state-pill" data-s={(auditSummary.by_level?.error ?? 0) > 0 ? 'failed' : undefined}>
-                erros: {auditSummary.by_level?.error ?? 0}
+                Erros: {auditSummary.by_level?.error ?? 0}
               </span>
             </div>
 
             <div className="audit-metrics-grid">
               {[
-                ['Foto (libvips)', auditSummary.latency_ms?.photo_processing],
-                ['Vídeo (FFmpeg)', auditSummary.latency_ms?.video_processing],
-                ['Publicação E2E', auditSummary.latency_ms?.publication_e2e],
-                ['WA Reação', auditSummary.latency_ms?.whatsapp_outbound],
-                ['Espera fila proc.', auditSummary.queue_wait_ms?.processing],
-                ['Espera fila WA/WS', auditSummary.queue_wait_ms?.whatsapp_outbound],
+                ['Processamento de foto', auditSummary.latency_ms?.photo_processing],
+                ['Processamento de vídeo', auditSummary.latency_ms?.video_processing],
+                ['Tempo total até publicar', auditSummary.latency_ms?.publication_e2e],
+                ['Envio de reação (WhatsApp)', auditSummary.latency_ms?.whatsapp_outbound],
+                ['Espera na fila de mídia', auditSummary.queue_wait_ms?.processing],
+                ['Espera na fila de envio', auditSummary.queue_wait_ms?.whatsapp_outbound],
               ].map(([label, st]) => (
                 <div key={label} className="audit-metric-box">
                   <span className="small muted">{label}</span>
-                  <strong>{st && st.samples > 0 ? `${st.avg_ms} ms` : '—'}</strong>
+                  <strong>{st && st.samples > 0 ? formatDurationMsPt(st.avg_ms) : '—'}</strong>
                   <small className="muted">
-                    {st && st.samples > 0 ? `p95 ${st.p95_ms} ms · n=${st.samples}` : 'sem amostras 24h'}
+                    {st && st.samples > 0 ? `95% até ${formatDurationMsPt(st.p95_ms)} · ${st.samples} itens` : 'sem amostras em 24h'}
                   </small>
                 </div>
               ))}
@@ -330,9 +337,11 @@ export function AdminOpsPanel({
 
             {Object.keys(auditSummary.ignored_by_reason ?? {}).length > 0 && (
               <div className="admin-row-wrap">
-                <span className="small muted">Webhooks ignorados:</span>
+                <span className="small muted">Mensagens ignoradas:</span>
                 {Object.entries(auditSummary.ignored_by_reason).map(([reason, count]) => (
-                  <span key={reason} className="state-pill">{reason}: {count}</span>
+                  <span key={reason} className="state-pill">
+                    {labelOf(IGNORED_REASON_LABELS, reason)}: {count}
+                  </span>
                 ))}
               </div>
             )}
@@ -340,7 +349,7 @@ export function AdminOpsPanel({
         )}
 
         <div className="admin-row-wrap">
-          {[['all', 'Todos'], ['error', 'Erros'], ['warning', 'Alertas'], ['info', 'Info']].map(([lvl, lbl]) => (
+          {[['all', 'Todos'], ['error', 'Erros'], ['warning', 'Alertas'], ['info', 'Normais']].map(([lvl, lbl]) => (
             <button
               key={lvl}
               type="button"
@@ -356,14 +365,14 @@ export function AdminOpsPanel({
           {[
             ['all', 'Tudo'],
             ['editorial', 'Moderação'],
-            ['webhook', 'Webhook'],
-            ['download', 'Download'],
+            ['webhook', 'Recebimento WA'],
             ['processing', 'Processamento'],
             ['publication', 'Publicação'],
-            ['realtime', 'Realtime'],
-            ['whatsapp_outbound', 'WA Saída'],
-            ['upload', 'Upload'],
-            ['auth', 'Auth'],
+            ['realtime', 'Tempo real'],
+            ['whatsapp_outbound', 'Envio WA'],
+            ['upload', 'Envio câmera'],
+            ['branding', 'Identidade'],
+            ['auth', 'Acesso'],
           ].map(([cat, lbl]) => (
             <button
               key={cat}
@@ -380,7 +389,7 @@ export function AdminOpsPanel({
           <input
             type="text"
             className="wa-input"
-            placeholder="Filtrar por action, media_id ou correlation_id…"
+            placeholder="Buscar por atividade, código da mídia ou rastreio…"
             value={auditQuery}
             onChange={(e) => onAuditQueryChange(e.target.value)}
           />
@@ -392,14 +401,11 @@ export function AdminOpsPanel({
         </div>
 
         {auditLogs.length === 0 ? (
-          <p className="small muted">Nenhum evento de auditoria para este filtro.</p>
+          <p className="small muted">Nenhuma atividade encontrada para este filtro.</p>
         ) : (
           <div className="audit-log-list" data-testid="audit-log-list">
             {auditLogs.map((log) => {
-              const ctxEntries = Object.entries(log.context ?? {})
-                .filter(([, v]) => v !== null && v !== '' && !(Array.isArray(v) && v.length === 0))
-                .slice(0, 8)
-                .map(([k, v]) => `${k}=${Array.isArray(v) ? v.join(',') : typeof v === 'object' ? JSON.stringify(v) : String(v)}`);
+              const friendlyCtx = formatAuditContextPt(log.context);
               return (
                 <div key={log.id} className="audit-log-row" data-level={log.level}>
                   <div className="admin-row-wrap" style={{justifyContent: 'space-between'}}>
@@ -408,18 +414,24 @@ export function AdminOpsPanel({
                         className="state-pill"
                         data-s={log.level === 'error' ? 'failed' : log.level === 'warning' ? 'processing' : 'published'}
                       >
-                        {log.level}
+                        {labelOf(AUDIT_LEVEL_LABELS, log.level)}
                       </span>
-                      <strong className="audit-action">{log.category}.{log.action}</strong>
-                      {log.duration_ms !== null && <span className="state-pill">{log.duration_ms} ms</span>}
+                      <strong className="audit-action-pt" title={`${log.category}.${log.action}`}>
+                        {formatAuditAction(log.category, log.action)}
+                      </strong>
+                      {log.duration_ms !== null && (
+                        <span className="state-pill">{formatDurationMsPt(log.duration_ms)}</span>
+                      )}
                     </div>
                     <small className="muted">{formatSaoPauloCompact(log.created_at)}</small>
                   </div>
-                  <div className="audit-meta small muted">
-                    {log.media_public_id && <span>media={log.media_public_id.slice(0, 12)} </span>}
-                    {log.inbox_id !== null && <span>inbox=#{log.inbox_id} </span>}
-                    {ctxEntries.join(' · ')}
-                  </div>
+                  {(friendlyCtx || log.media_public_id) && (
+                    <div className="audit-meta small muted">
+                      {friendlyCtx}
+                      {log.media_public_id && (friendlyCtx ? ' · ' : '')}
+                      {log.media_public_id && <span>código {log.media_public_id.slice(0, 10)}</span>}
+                    </div>
+                  )}
                 </div>
               );
             })}

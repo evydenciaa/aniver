@@ -93,7 +93,9 @@ class TusHookController
     {
         $filePublicId = (string) ($upload['ID'] ?? $meta['upload_file_id'] ?? '');
         $offset = (int) ($upload['Offset'] ?? 0);
-        if ($filePublicId !== '' && $offset > 0) {
+        $size = (int) ($upload['Size'] ?? 0);
+        // Skip redundant DB write on the final chunk: post-finish runs immediately afterwards and sets received_bytes + state.
+        if ($filePublicId !== '' && $offset > 0 && ($size <= 0 || $offset < $size)) {
             DB::table('upload_files')
                 ->where('public_id', $filePublicId)
                 ->whereIn('state', ['selected', 'uploading'])

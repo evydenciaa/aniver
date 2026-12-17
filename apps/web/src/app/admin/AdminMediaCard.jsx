@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import {responsiveMedia} from '../../features/gallery/feed/model.js';
 import {formatDuration, formatSaoPauloCompact, getSenderDisplay} from './admin-media-store.js';
+import {ERROR_CODE_LABELS, WA_INTENT_STATE_LABELS, labelOf} from './pt-br-labels.js';
 
 function AdminMediaCardInner({media, busy, onQuickAction, onOpenModal}) {
   const isVideo = media.type === 'video';
@@ -72,8 +73,8 @@ function AdminMediaCardInner({media, busy, onQuickAction, onOpenModal}) {
         )}
 
         <div className="adm-card-top-left">
-          <span className="adm-badge source" title={isWa ? 'Recebido via WhatsApp' : 'Upload profissional'}>
-            {isWa ? 'WA' : <><Upload size={10} /> Up</>}
+          <span className="adm-badge source" title={isWa ? 'Recebido pelo WhatsApp' : 'Enviado pela câmera'}>
+            {isWa ? 'WhatsApp' : <><Upload size={10} /> Câmera</>}
           </span>
           {isVideo && (
             <span className="adm-badge video" data-testid="card-duration">
@@ -99,7 +100,7 @@ function AdminMediaCardInner({media, busy, onQuickAction, onOpenModal}) {
             </span>
           )}
           {isFailed && (
-            <span className="adm-badge err" title={media.errorCode || 'Falha'}>
+            <span className="adm-badge err" title={labelOf(ERROR_CODE_LABELS, media.errorCode, 'Falha no processamento')}>
               <AlertTriangle size={11} />
             </span>
           )}
@@ -118,13 +119,13 @@ function AdminMediaCardInner({media, busy, onQuickAction, onOpenModal}) {
             {sender}
           </strong>
           {media.reactionEmoji && (
-            <span className="adm-card-emoji" title={`Reação WhatsApp: ${media.reactionState || ''}`}>
+            <span className="adm-card-emoji" title={`Reação no WhatsApp: ${labelOf(WA_INTENT_STATE_LABELS, media.reactionState, 'Enviada')}`}>
               {media.reactionEmoji}
             </span>
           )}
         </div>
         <div className="adm-card-sub">
-          <span data-testid="card-time" title="Horário de recebimento (America/Sao_Paulo)">
+          <span data-testid="card-time" title="Horário de recebimento (Horário de Brasília)">
             {receivedLabel}
           </span>
           {media.originalFilename && (

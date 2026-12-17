@@ -211,9 +211,54 @@ class UploadService
         ];
     }
 
+    /**
+     * Recompute upload_batches.state cleanly when files transition to terminal states.
+     */
+    public static function syncBatchState(int $batchId): void
+    {
+        $counts = DB::table('upload_files')
+            ->where('batch_id', $batchId)
+            ->selectRaw('state, COUNT(*)::int as total')
+            ->groupBy('state')
+            ->pluck('total', 'state')
+            ->all();
+
+        if ($counts === []) {
+            return;
+        }
+
+        $uploading = (int) ($counts['selected'] ?? 0) + (int) ($counts['uploading'] ?? 0);
+        $processing = (int) ($counts['received'] ?? 0) + (int) ($counts['processing'] ?? 0);
+        $published = (int) ($counts['published'] ?? 0);
+        $failed = (int) ($counts['failed'] ?? 0);
+        $canceled = (int) ($counts['canceled'] ?? 0);
+
+        if ($uploading > 0) {
+            $nextState = 'uploading';
+        } elseif ($processing > 0) {
+            $nextState = 'processing';
+        } elseif ($failed > 0) {
+            $nextState = 'partial_failed';
+        } elseif ($published > 0) {
+            $nextState = 'completed';
+        } elseif ($canceled > 0) {
+            $nextState = 'canceled';
+        } else {
+            return;
+        }
+
+        DB::table('upload_batches')
+            ->where('id', $batchId)
+            ->where('state', '!=', $nextState)
+            ->update(['state' => $nextState, 'updated_at' => now()]);
+    }
+
     private function markFileFailed(int $fileId, int $eventId, int $reservedBytes, string $code, string $message): void
     {
-        DB::transaction(function () use ($fileId, $eventId, $reservedBytes, $code, $message): void {
+        $batchId = null;
+        DB::transaction(function () use ($fileId, $eventId, $reservedBytes, $code, $message, &$batchId): void {
+            $file = DB::table('upload_files')->where('id', $fileId)->first(['batch_id']);
+            $batchId = $file ? (int) $file->batch_id : null;
             $updated = DB::table('upload_files')
                 ->where('id', $fileId)
                 ->whereNotIn('state', ['published', 'failed', 'canceled'])
@@ -232,6 +277,9 @@ class UploadService
                 ], $eventId);
             }
         });
+        if ($batchId !== null) {
+            self::syncBatchState($batchId);
+        }
     }
 
     private function signingKey(): string
