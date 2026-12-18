@@ -16,7 +16,8 @@ function chooseExclusive(all,state,interval,enabled){
   let pool=special.filter(m=>!seen.has(m.id));
   const round=(state.specialRound??0)+(pool.length?0:1);
   if(!pool.length)pool=special;
-  if(pool.length>1)pool=pool.filter(m=>m.id!==state.current?.id);
+  const avoidId=state.lastFeatured??state.current?.id;
+  if(pool.length>1&&avoidId)pool=pool.filter(m=>m.id!==avoidId);
   pool.sort((a,b)=>rank(a.id,state.specialSeed??1,round)-rank(b.id,state.specialSeed??1,round)||a.id.localeCompare(b.id));
   const m=pool[0];
   return {id:m.id,kind:'featured',key:m.id,seq:m.seq,exclusive:true,round};

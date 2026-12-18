@@ -311,3 +311,127 @@ test('ADM09 + ADM10: load > 60 items via keyset cursor pagination and preserve s
   }
 });
 
+test('V18: direct-to-wall upload (So telao), fullscreen exclusive display via show_now, and confirmed permanent deletion with multi-admin sync', async ({browser, request, baseURL}) => {
+  test.setTimeout(180000);
+  const adminCtx1 = await browser.newContext({viewport: {width: 1366, height: 900}});
+  const adminCtx2 = await browser.newContext({viewport: {width: 1280, height: 800}});
+  const mobileCtx = await browser.newContext({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true});
+  const wallCtx = await browser.newContext({viewport: {width: 1920, height: 1080}});
+
+  try {
+    const a1 = await adminCtx1.newPage();
+    const a2 = await adminCtx2.newPage();
+    const g = await mobileCtx.newPage();
+    const w = await wallCtx.newPage();
+
+    await Promise.all([loginAdmin(a1, baseURL), loginAdmin(a2, baseURL)]);
+
+    // Pair wallCtx as official tv-main so show_now renders exclusive media immediately
+    const pairPayload = await a1.evaluate(async () => {
+      const csrfRes = await fetch('/api/csrf', {credentials: 'same-origin'}).then((r) => r.json());
+      const res = await fetch('/api/wall/pair', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrfRes.csrf_token},
+        body: JSON.stringify({wall_id: 'main', player_id: 'tv-main'}),
+      });
+      if (!res.ok) throw new Error('wall_pair_failed_' + res.status);
+      return res.json();
+    });
+    await w.addInitScript((session) => {
+      localStorage.setItem('aniver_wall_session_v1', JSON.stringify(session));
+    }, pairPayload);
+
+    await Promise.all([g.goto(baseURL + '/'), w.goto(baseURL + '/tela')]);
+
+    // Capture public gallery count before direct-to-wall upload
+    const galBefore = await (await request.get('/api/public/gallery/media?limit=24')).json();
+
+    // 1. Select "Só telão" destination and upload disposable synthetic JPEG via Uppy/TUS
+    await a1.getByTestId('upload-dest-wall-only').click();
+    const fileName = 'v18-wall-only-' + randomUUID().slice(0, 8) + '.jpg';
+    await a1.getByTestId('admin-upload').locator('input[type=file]').setInputFiles({
+      name: fileName,
+      mimeType: 'image/jpeg',
+      buffer: await readFile(JPEG_SMALL),
+    });
+
+    const uploadRow = a1.getByTestId('upload-file-state').filter({hasText: fileName});
+    await expect(uploadRow).toHaveAttribute('data-state', 'published', {timeout: 90000});
+    await expect(uploadRow.getByTestId('upload-row-wall-only')).toBeVisible();
+    const wallOnlyId = await uploadRow.getAttribute('data-media-id');
+    expect(wallOnlyId).toMatch(/^[a-zA-Z0-9_-]+$/);
+
+    // 2. Verify wall-only media NEVER entered public gallery or inflated public counts, and IS in wall state
+    const galAfter = await (await request.get('/api/public/gallery/media?limit=24')).json();
+    expect(galAfter.total).toBe(galBefore.total);
+    expect(galAfter.items.some((x) => x.id === wallOnlyId)).toBe(false);
+    expect((await (await request.get('/api/public/gallery/featured')).json()).items).toEqual([]);
+    await expect(g.getByTestId('gallery-media').and(g.locator(`[data-media-id="${wallOnlyId}"]`))).toHaveCount(0);
+
+    const wallState = await (await request.get('/api/public/wall/state')).json();
+    const wallItem = wallState.items.find((x) => x.id === wallOnlyId);
+    expect(wallItem).toBeTruthy();
+    expect(wallItem.wallOnly).toBe(true);
+
+    // 3. Locate card in both admin panels under "Só telão" filter
+    await a1.getByTestId('admin-filter-tab-featured').click();
+    await a2.getByTestId('admin-filter-tab-featured').click();
+    const card1 = a1.locator(`[data-testid="admin-media-card"][data-media-id="${wallOnlyId}"]`);
+    const card2 = a2.locator(`[data-testid="admin-media-card"][data-media-id="${wallOnlyId}"]`);
+    await expect(card1).toBeVisible({timeout: 20000});
+    await expect(card2).toBeVisible({timeout: 20000});
+
+    // 4. Trigger show_now -> wall renders fullscreen exclusive slide with zero frames/overlays
+    await card1.getByTestId('card-show-now').click();
+    const wallCurrent = w.getByTestId('wall-current-media').and(w.locator(`[data-media-id="${wallOnlyId}"]`));
+    await expect(wallCurrent).toBeVisible({timeout: 20000});
+    await expect(w.locator('.wall-canvas.is-exclusive-slide')).toBeVisible();
+    await expect(w.locator('.wall-buffer-layer.is-exclusive.is-visible')).toBeVisible();
+    await expect(w.locator('.orn-frame')).toHaveCount(0);
+    await expect(w.locator('.wall-live-ribbon')).toHaveCount(0);
+    await expect(w.locator('.wall-featured-crown')).toHaveCount(0);
+
+    // 5. Anonymous permanent delete rejected (401)
+    const anonCsrf = await (await request.get('/api/csrf')).json();
+    expect((await request.delete(`/api/admin/media/${wallOnlyId}`, {
+      headers: {'X-CSRF-TOKEN': anonCsrf.csrf_token},
+      data: {confirm: true, expected_revision: 0},
+    })).status()).toBe(401);
+
+    // 6. Confirmed permanent deletion while actively displayed on /tela
+    await card1.getByTestId('card-delete').click();
+    const delModal = a1.getByTestId('admin-delete-modal');
+    await expect(delModal).toBeVisible();
+    await expect(a1.getByTestId('confirm-delete')).toBeDisabled();
+    await delModal.locator('input[type="checkbox"]').check();
+    await expect(a1.getByTestId('confirm-delete')).toBeEnabled();
+    await a1.getByTestId('confirm-delete').click();
+
+    // Immediately gone from admin1, synced out of admin2, vanished from /tela, delivery 404, Cache API purged
+    await expect(delModal).toHaveCount(0, {timeout: 15000});
+    await expect(card1).toHaveCount(0, {timeout: 15000});
+    await expect(card2).toHaveCount(0, {timeout: 15000});
+    await expect(wallCurrent).toHaveCount(0, {timeout: 15000});
+    expect((await request.get(`/media/${wallOnlyId}/wall_1920/1`)).status()).toBe(404);
+
+    const wallAfterDel = await (await request.get('/api/public/wall/state')).json();
+    expect(wallAfterDel.items.some((x) => x.id === wallOnlyId)).toBe(false);
+
+    const wallCacheHits = await w.evaluate(async (id) => {
+      if (!globalThis.caches) return 0;
+      let count = 0;
+      for (const name of await caches.keys()) {
+        const c = await caches.open(name);
+        for (const req of await c.keys()) {
+          if (req.url.includes(id)) count++;
+        }
+      }
+      return count;
+    }, wallOnlyId);
+    expect(wallCacheHits).toBe(0);
+  } finally {
+    await Promise.all([adminCtx1.close(), adminCtx2.close(), mobileCtx.close(), wallCtx.close()]);
+  }
+});
+

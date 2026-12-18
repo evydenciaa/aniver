@@ -554,6 +554,9 @@ export default function AdminPage() {
         await refreshSingleMedia(id);
       } else if (e?.status === 401) {
         setUser(null);
+      } else if (!e?.status) {
+        showToast('Falha de rede ao moderar mídia. Atualizando o estado do servidor.');
+        await refreshSingleMedia(id);
       } else {
         showToast('Não foi possível confirmar a ação. Atualizando o estado do servidor.');
         await refreshSingleMedia(id);

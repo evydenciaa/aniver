@@ -50,3 +50,39 @@ test('V18: confirmed permanent delete removes the admin card in every tab',()=>{
  const item={id:'m',editorialRevision:2};
  for(const tab of ['all','published','hidden','featured'])assert.deepEqual(applyEditorialReceipt([item],{media_id:'m',action:'delete',deleted:true},tab),[]);
 });
+
+test('V18: show_now (forced: true) preserves normalSince, specialSeen, and specialRound without breaking 10-normal cadence',()=>{
+ let s={...initialState(),specialSeed:42,normalSince:7,specialSeen:['s0'],specialRound:1};
+ const forcedNormal={id:'n3',kind:'normal',seq:4,forced:true};
+ const afterForcedNormal=complete(s,forcedNormal,all,10);
+ assert.equal(afterForcedNormal.normalSince,7);
+ assert.deepEqual(afterForcedNormal.specialSeen,['s0']);
+ assert.equal(afterForcedNormal.specialRound,1);
+
+ const forcedExcl={id:'s1',kind:'featured',seq:21,forced:true};
+ const afterForcedExcl=complete(s,forcedExcl,all,10);
+ assert.equal(afterForcedExcl.normalSince,7);
+ assert.deepEqual(afterForcedExcl.specialSeen,['s0']);
+ assert.equal(afterForcedExcl.specialRound,1);
+});
+
+test('V18: 2-video exclusive set rotates fairly without back-to-back repeats across 4 full rounds (all seeds)',()=>{
+ const twoVideos=[
+  {id:'vid1',seq:100,featured:true,wallOnly:true,type:'video',durationMs:18000},
+  {id:'vid2',seq:101,featured:true,wallOnly:true,type:'video',durationMs:24000},
+ ];
+ const pool=[...normal,...twoVideos];
+ for(let seed=0;seed<20;seed++){
+  let s={...initialState(),specialSeed:seed};
+  const playedExcl=[];
+  for(let i=0;i<88;i++){
+   const sel=choose(pool,s,10);
+   assert.ok(sel);
+   if(sel.kind==='featured')playedExcl.push(sel.id);
+   s=complete(s,sel,pool,10);
+  }
+  assert.equal(playedExcl.length,8);
+  for(let i=0;i<playedExcl.length;i+=2)assert.equal(new Set(playedExcl.slice(i,i+2)).size,2);
+  for(let i=1;i<playedExcl.length;i++)assert.notEqual(playedExcl[i],playedExcl[i-1]);
+ }
+});

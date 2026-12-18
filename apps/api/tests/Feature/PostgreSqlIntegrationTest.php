@@ -1325,13 +1325,31 @@ final class PostgreSqlIntegrationTest extends TestCase
         self::assertStringNotContainsString('?v=', (string) $before['src']);
         self::assertStringNotContainsString('?v=', (string) $before['wallSrc']);
 
-        // Feature toggles editorial version WITHOUT changing file URLs or assetVersion
+        // Feature toggles wall-only exclusive mode: removes from public gallery, keeps file URLs & assetVersion unchanged on wall
         $this->actingAs($this->admin)
             ->postJson('/api/admin/media/'.$before['id'].'/feature', ['expected_revision' => 0])
             ->assertOk();
 
+        $galAfterFeature = $this->getJson('/api/public/gallery/media?limit=24')->assertOk()->json('items');
+        self::assertNotContains($before['id'], array_column($galAfterFeature, 'id'));
+
+        $wallItems = $this->getJson('/api/public/wall/state')->assertOk()->json('items');
+        $afterWall = collect($wallItems)->firstWhere('id', $before['id']);
+        self::assertNotNull($afterWall);
+        self::assertTrue((bool) ($afterWall['wallOnly'] ?? false));
+        self::assertGreaterThan((int) $before['version'], (int) $afterWall['version']);
+        self::assertSame($before['assetVersion'], $afterWall['assetVersion']);
+        self::assertSame($before['src'], $afterWall['src']);
+        self::assertSame($before['wallSrc'], $afterWall['wallSrc']);
+
+        // Unfeature returns the media to public gallery while STILL preserving assetVersion and file URLs
+        $this->actingAs($this->admin)
+            ->postJson('/api/admin/media/'.$before['id'].'/unfeature', ['expected_revision' => 1])
+            ->assertOk();
+
         $after = $this->getJson('/api/public/gallery/media?limit=24')->assertOk()->json('items.0');
-        self::assertGreaterThan((int) $before['version'], (int) $after['version']);
+        self::assertSame($before['id'], $after['id']);
+        self::assertGreaterThan((int) $afterWall['version'], (int) $after['version']);
         self::assertSame($before['assetVersion'], $after['assetVersion']);
         self::assertSame($before['src'], $after['src']);
         self::assertSame($before['wallSrc'], $after['wallSrc']);
@@ -1712,33 +1730,230 @@ final class PostgreSqlIntegrationTest extends TestCase
             ], ['X-Webhook-Secret' => 'wh-secret-e2e'])->assertOk();
         }
         $rows = DB::table('media')->orderBy('id')->get();
-        $target = $rows[0]; $neighbor = $rows[1];
+        $target = $rows[0];
+        $neighbor = $rows[1];
         $url = '/api/admin/media/'.$target->public_id;
         $storage = app(StorageService::class);
         $before = (int) DB::table('events')->where('id', $this->event->id)->value('used_bytes');
         self::assertFileExists($storage->absolutePath($target->storage_key));
+
+        // Queue a pending show_now wall command for target to verify cancellation on delete
+        DB::table('wall_commands')->insert([
+            'event_id' => $this->event->id,
+            'command_id' => 'cmd-v18-del-target',
+            'player_id' => 'tv-main',
+            'action' => 'show_now',
+            'payload_json' => json_encode(['media_id' => $target->public_id]),
+            'status' => 'accepted',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        // Security, RBAC, confirmation, and optimistic locking (CAS)
         $this->deleteJson($url, ['confirm' => true, 'expected_revision' => 0])->assertStatus(401);
         $this->actingAs($this->operator)->deleteJson($url, ['confirm' => true, 'expected_revision' => 0])->assertStatus(403);
         $this->actingAs($this->admin)->deleteJson($url, ['expected_revision' => 0])->assertStatus(422);
         $this->deleteJson($url, ['confirm' => true, 'expected_revision' => 99])->assertStatus(409);
+
+        // Confirmed delete + idempotent replay
         $this->deleteJson($url, ['confirm' => true, 'expected_revision' => 0], ['Idempotency-Key' => 'v18-delete'])
             ->assertOk()->assertJsonPath('deleted', true);
         $this->deleteJson($url, ['confirm' => true, 'expected_revision' => 0], ['Idempotency-Key' => 'v18-delete'])
             ->assertOk()->assertJsonPath('deleted', true);
+
+        // Immediate revocation across admin, gallery, wall, delivery, and pending wall commands
         $this->getJson($url)->assertStatus(404);
         $this->postJson($url.'/restore')->assertStatus(404);
         $this->get('/media/'.$target->public_id.'/wall_1920/1')->assertStatus(404);
         self::assertNotContains($target->public_id, array_column($this->getJson('/api/public/wall/state')->assertOk()->json('items'), 'id'));
-        // Advance the synthetic run timestamps past stale-worker grace; no wait or real files.
-        DB::table('processing_runs')->where('media_id', $target->id)->update(['started_at' => now()->subMinutes(8)]);
-        $purge = app(\App\Modules\Media\Services\PermanentMediaPurge::class);
-        self::assertSame(1, $purge->run());
-        self::assertSame(0, $purge->run());
+        self::assertNotContains($target->public_id, array_column($this->getJson('/api/public/gallery/media?limit=24')->assertOk()->json('items'), 'id'));
+
+        // Rollback-safe tombstone guard: safety_status='rejected', show_now expired, outbox carries deleted=true
+        $tomb = DB::table('media')->where('id', $target->id)->first();
+        self::assertSame('rejected', $tomb->safety_status);
+        self::assertSame('expired', DB::table('wall_commands')->where('command_id', 'cmd-v18-del-target')->value('status'));
+        $delOutbox = DB::table('outbox')->where('event_name', 'media.changed')->orderByDesc('id')->first();
+        $outboxPayload = json_decode((string) $delOutbox->payload, true);
+        self::assertTrue((bool) ($outboxPayload['deleted'] ?? false));
+
+        // Clean 1-attempt terminal media is purged immediately via PurgeDeletedMediaJob (sync in PHPUnit)
+        self::assertNotNull($tomb->purged_at);
         self::assertFileDoesNotExist($storage->absolutePath($target->storage_key));
         self::assertFileExists($storage->absolutePath($neighbor->storage_key));
         self::assertSame(0, DB::table('media_variants')->where('media_id', $target->id)->count());
-        self::assertNotNull(DB::table('media')->where('id', $target->id)->value('purged_at'));
         self::assertSame($before - (int) $target->bytes, (int) DB::table('events')->where('id', $this->event->id)->value('used_bytes'));
+
+        // Repeated purge is idempotent and never double-releases quota
+        $purge = app(\App\Modules\Media\Services\PermanentMediaPurge::class);
+        self::assertSame(0, $purge->run());
+        self::assertSame($before - (int) $target->bytes, (int) DB::table('events')->where('id', $this->event->id)->value('used_bytes'));
+
+        // Audit logs capture both delete request and physical purge
+        self::assertTrue(DB::table('audit_logs')->where('media_public_id', $target->public_id)->where('action', 'delete')->exists());
+        self::assertTrue(DB::table('audit_logs')->where('media_public_id', $target->public_id)->where('action', 'purged')->exists());
+    }
+
+    public function testV18PurgeDefersRetriedRecentRunAndRetriesPartialStorageFailureSafely(): void
+    {
+        $this->event->update(['access_mode' => 'public_link']);
+        $b64 = base64_encode($this->createSyntheticJpegBytes(160, 120));
+        foreach (['DEFER', 'PARTIAL'] as $tag) {
+            $this->postJson('/api/webhooks/evolution-go', [
+                'event' => 'Message', 'instanceId' => 'inst-e2e', 'instanceToken' => 'tok-e2e',
+                'data' => [
+                    'Info' => ['ID' => 'WAMID-V18-'.$tag, 'Chat' => '120363000000000001@g.us',
+                        'Sender' => '5548999990002@s.whatsapp.net', 'IsGroup' => true, 'IsFromMe' => false],
+                    'Message' => ['imageMessage' => ['mimetype' => 'image/jpeg'], 'base64' => $b64],
+                ],
+            ], ['X-Webhook-Secret' => 'wh-secret-e2e'])->assertOk();
+        }
+
+        $rows = DB::table('media')->orderBy('id')->get();
+        $deferred = $rows[0];
+        $partial = $rows[1];
+        $storage = app(StorageService::class);
+        $purge = app(\App\Modules\Media\Services\PermanentMediaPurge::class);
+
+        // 1. Retried recent run (attempts > 1 within 7 min): immediate revocation, but physical purge deferred
+        DB::table('processing_runs')->where('media_id', $deferred->id)->update([
+            'attempts' => 2,
+            'started_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $usedBeforeDefer = (int) DB::table('events')->where('id', $this->event->id)->value('used_bytes');
+        $this->actingAs($this->admin)
+            ->deleteJson('/api/admin/media/'.$deferred->public_id, ['confirm' => true, 'expected_revision' => 0])
+            ->assertOk();
+
+        self::assertNull(DB::table('media')->where('id', $deferred->id)->value('purged_at'));
+        self::assertFileExists($storage->absolutePath($deferred->storage_key));
+        self::assertSame($usedBeforeDefer, (int) DB::table('events')->where('id', $this->event->id)->value('used_bytes'));
+
+        // Once grace period passes, reconciler purge completes cleanly and releases exact quota once
+        DB::table('processing_runs')->where('media_id', $deferred->id)->update(['started_at' => now()->subMinutes(8)]);
+        self::assertSame(1, $purge->run());
+        self::assertNotNull(DB::table('media')->where('id', $deferred->id)->value('purged_at'));
+        self::assertFileDoesNotExist($storage->absolutePath($deferred->storage_key));
+        self::assertSame($usedBeforeDefer - (int) $deferred->bytes, (int) DB::table('events')->where('id', $this->event->id)->value('used_bytes'));
+
+        // 2. Partial storage failure: replace original file with a directory so unlink cannot remove it
+        $origPath = $storage->absolutePath($partial->storage_key);
+        $origContents = file_get_contents($origPath);
+        unlink($origPath);
+        mkdir($origPath, 0770, true);
+        file_put_contents($origPath.DIRECTORY_SEPARATOR.'lock.tmp', 'busy');
+
+        $usedBeforePartial = (int) DB::table('events')->where('id', $this->event->id)->value('used_bytes');
+        $this->actingAs($this->admin)
+            ->deleteJson('/api/admin/media/'.$partial->public_id, ['confirm' => true, 'expected_revision' => 0])
+            ->assertOk();
+
+        // Revoked immediately (404), but NOT marked purged and quota NOT released until disk cleanup succeeds
+        $this->get('/media/'.$partial->public_id.'/wall_1920/1')->assertStatus(404);
+        self::assertNull(DB::table('media')->where('id', $partial->id)->value('purged_at'));
+        self::assertSame($usedBeforePartial, (int) DB::table('events')->where('id', $this->event->id)->value('used_bytes'));
+        self::assertTrue(DB::table('audit_logs')->where('media_public_id', $partial->public_id)->where('action', 'purge_retry')->exists());
+
+        // Restore normal file so next reconciler run succeeds cleanly
+        unlink($origPath.DIRECTORY_SEPARATOR.'lock.tmp');
+        rmdir($origPath);
+        file_put_contents($origPath, $origContents);
+
+        self::assertSame(1, $purge->run());
+        self::assertNotNull(DB::table('media')->where('id', $partial->id)->value('purged_at'));
+        self::assertFileDoesNotExist($origPath);
+        self::assertSame($usedBeforePartial - (int) $partial->bytes, (int) DB::table('events')->where('id', $this->event->id)->value('used_bytes'));
+    }
+
+    public function testV18DirectToWallManualUploadPublishesWallOnlyWithoutGalleryExposure(): void
+    {
+        $this->event->update(['access_mode' => 'public_link']);
+        $jpegBytes = $this->createSyntheticJpegBytes(320, 240);
+        $uploadService = app(\App\Modules\Upload\Services\UploadService::class);
+
+        // 1. Pre-publication invariant: even with auto_publish=false, wall_only is stamped in media_editorial BEFORE publish
+        $this->event->update(['auto_publish' => false]);
+        $batchPre = $this->actingAs($this->admin)->postJson('/api/admin/uploads/batches', [
+            'operation_id' => 'v18-wall-pre-1',
+            'total_files' => 1,
+            'wall_only' => true,
+        ])->assertStatus(201)->json('batch');
+        self::assertTrue((bool) ($batchPre['wall_only'] ?? false));
+
+        $regPre = $this->actingAs($this->admin)->postJson('/api/admin/uploads/batches/'.$batchPre['id'].'/files', [
+            'files' => [['client_file_id' => 'c-wall-pre', 'filename' => 'exclusiva-pre.jpg', 'mime' => 'image/jpeg', 'size' => strlen($jpegBytes)]],
+        ])->assertStatus(201)->json('files.0');
+        self::assertTrue((bool) ($regPre['wall_only'] ?? false));
+
+        // Idempotent resume re-registration preserves wall_only=true
+        $regPreDup = $this->actingAs($this->admin)->postJson('/api/admin/uploads/batches/'.$batchPre['id'].'/files', [
+            'files' => [['client_file_id' => 'c-wall-pre', 'filename' => 'exclusiva-pre.jpg', 'mime' => 'image/jpeg', 'size' => strlen($jpegBytes)]],
+        ])->assertStatus(201)->json('files.0');
+        self::assertSame($regPre['id'], $regPreDup['id']);
+        self::assertTrue((bool) ($regPreDup['wall_only'] ?? false));
+
+        $spoolPre = $this->storageRoot.'/spool/tus/'.$regPre['id'];
+        @mkdir(dirname($spoolPre), 0770, true);
+        file_put_contents($spoolPre, $jpegBytes);
+        $finPre = $uploadService->finalizeUploadedFile($regPre['id'], $spoolPre, $regPre['id']);
+        self::assertNotEmpty($finPre['media_id']);
+        $preMediaRow = DB::table('media')->where('public_id', $finPre['media_id'])->first();
+        $preEditorial = DB::table('media_editorial')->where('media_id', $preMediaRow->id)->first();
+        self::assertNull($preMediaRow->published_at);
+        self::assertTrue((bool) $preEditorial->featured, 'media_editorial.featured must be set BEFORE publication');
+        self::assertGreaterThan(0, (int) $preEditorial->feature_sequence);
+
+        // 2. Full auto-publish flow: directly enters wall_state (wallOnly=true), NEVER enters public gallery or gallery changes!
+        $this->event->update(['auto_publish' => true]);
+        $batch = $this->actingAs($this->admin)->postJson('/api/admin/uploads/batches', [
+            'operation_id' => 'v18-wall-live-1',
+            'total_files' => 1,
+            'wall_only' => true,
+        ])->assertStatus(201)->json('batch');
+
+        $reg = $this->actingAs($this->admin)->postJson('/api/admin/uploads/batches/'.$batch['id'].'/files', [
+            'files' => [['client_file_id' => 'c-wall-live', 'filename' => 'exclusiva-telao.jpg', 'mime' => 'image/jpeg', 'size' => strlen($jpegBytes)]],
+        ])->assertStatus(201)->json('files.0');
+
+        $spool = $this->storageRoot.'/spool/tus/'.$reg['id'];
+        file_put_contents($spool, $jpegBytes);
+        $fin = $uploadService->finalizeUploadedFile($reg['id'], $spool, $reg['id']);
+        $pubId = (string) $fin['media_id'];
+
+        $gal = $this->getJson('/api/public/gallery/media?limit=24')->assertOk()->json();
+        self::assertSame(0, (int) $gal['total']);
+        self::assertSame(0, (int) $gal['counts']['all']);
+        self::assertSame([], $this->getJson('/api/public/gallery/featured')->assertOk()->json('items'));
+
+        $galChanges = $this->getJson('/api/public/changes?after=0&limit=50')->assertOk()->json('changes');
+        foreach ($galChanges as $chg) {
+            if ($chg['public_id'] === $pubId) {
+                self::assertSame('remove', $chg['operation'], 'Direct-to-wall upload must NEVER emit gallery upsert');
+            }
+        }
+
+        $wall = $this->getJson('/api/public/wall/state')->assertOk()->json('items');
+        $wallItem = collect($wall)->firstWhere('id', $pubId);
+        self::assertNotNull($wallItem);
+        self::assertTrue((bool) ($wallItem['wallOnly'] ?? false));
+
+        $wallChanges = $this->getJson('/api/public/changes?audience=wall&after=0&limit=50')->assertOk()->json('changes');
+        self::assertContains($pubId, array_column(array_filter($wallChanges, fn ($c) => $c['operation'] === 'upsert'), 'public_id'));
+
+        $adminFeat = $this->actingAs($this->admin)->getJson('/api/admin/media?tab=featured')->assertOk()->json('items');
+        self::assertContains($pubId, array_column($adminFeat, 'id'));
+
+        // 3. Delete the uploaded media permanently -> upload batch reflects state='deleted' and media_id=null
+        $this->actingAs($this->admin)
+            ->deleteJson('/api/admin/media/'.$pubId, ['confirm' => true, 'expected_revision' => 0])
+            ->assertOk();
+        $batchAfter = $this->actingAs($this->admin)
+            ->getJson('/api/admin/uploads/batches/'.$batch['id'])
+            ->assertOk()
+            ->json('files.0');
+        self::assertSame('deleted', $batchAfter['state']);
+        self::assertNull($batchAfter['media_id']);
+        self::assertNull($batchAfter['thumb_url']);
     }
 
     private function createSyntheticJpegBytes(int $w, int $h): string
