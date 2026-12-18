@@ -260,20 +260,29 @@ class EvolutionWebhookController
                     'updated_at' => now(),
                 ]);
 
-                $sourceId = DB::table('media_sources')->insertGetId([
-                    'event_id' => $event->id,
-                    'kind' => 'whatsapp',
-                    'whatsapp_inbox_id' => $inboxId,
-                    'upload_file_id' => null,
-                    'created_at' => now(),
-                ]);
-
                 $mediaPublicId = strtolower((string) Str::ulid());
                 $storageKey = $spoolKey ?? ('pending/'.$mediaPublicId);
 
                 if ($spoolKey !== null) {
                     $absSpool = $this->storage->absolutePath($spoolKey);
                     $sniff = $this->storage->sniffAndValidate($absSpool);
+                    $spoolBytes = (int) (filesize($absSpool) ?: 0);
+                    if ($spoolBytes > 0 && !$this->storage->reserveQuota($event->id, $spoolBytes)) {
+                        @unlink($absSpool);
+                        DB::table('inbox_messages')->where('id', $inboxId)->update([
+                            'status' => 'failed',
+                            'spool_key' => null,
+                            'error_code' => 'quota_exceeded',
+                            'updated_at' => now(),
+                        ]);
+
+                        return [
+                            'quota_exceeded' => true,
+                            'inbox_id' => $inboxId,
+                            'type' => $sniff['kind'],
+                            'bytes' => $spoolBytes,
+                        ];
+                    }
                     $origKey = $this->storage->originalKey($event->id, $mediaPublicId, $sniff['ext']);
                     $stored = $this->storage->atomicMoveIntoStorage($absSpool, $origKey);
                     $storageKey = $stored['storage_key'];
@@ -283,9 +292,6 @@ class EvolutionWebhookController
                     $mediaType = $sniff['kind'];
                     $status = 'queued';
                     $needsDownload = false;
-                    if ($bytes > 0) {
-                        DB::table('events')->where('id', $event->id)->increment('used_bytes', $bytes);
-                    }
                 } else {
                     $bytes = 0;
                     $sha = null;
@@ -294,6 +300,14 @@ class EvolutionWebhookController
                     $status = 'received';
                     $needsDownload = true;
                 }
+
+                $sourceId = DB::table('media_sources')->insertGetId([
+                    'event_id' => $event->id,
+                    'kind' => 'whatsapp',
+                    'whatsapp_inbox_id' => $inboxId,
+                    'upload_file_id' => null,
+                    'created_at' => now(),
+                ]);
 
                 $mediaId = DB::table('media')->insertGetId([
                     'public_id' => $mediaPublicId,
@@ -410,6 +424,16 @@ class EvolutionWebhookController
             ], $event->id, durationMs: (int) round((microtime(true) - $startedAt) * 1000));
 
             return response()->json(['ok' => true, 'deduplicated' => true], 200);
+        }
+
+        if (!empty($dispatched['quota_exceeded'])) {
+            $this->audit->record('webhook', 'quota_exceeded', 'warning', [
+                'media_type' => $dispatched['type'],
+                'bytes' => $dispatched['bytes'],
+                'transport' => $mediaRef['kind'],
+            ], $event->id, inboxId: (int) $dispatched['inbox_id'], durationMs: (int) round((microtime(true) - $startedAt) * 1000));
+
+            return response()->json(['ok' => true, 'decision' => 'quota_exceeded'], 200);
         }
 
         $this->audit->record('webhook', 'accepted', 'info', [

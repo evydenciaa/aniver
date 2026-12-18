@@ -23,6 +23,7 @@ Route::get('/health/ready', [HealthController::class, 'ready']);
 
 // Internal & machine-authenticated endpoints (CSRF excluded in bootstrap/app.php)
 Route::post('/internal/tus/hooks', [TusHookController::class, 'handle']);
+Route::get('/internal/tus/auth', [TusHookController::class, 'authorizeTransport'])->middleware([OptionalSession::class]);
 Route::post('/webhooks/evolution-go', [EvolutionWebhookController::class, 'handle'])->middleware('throttle:webhook');
 
 // Official paired wall session endpoints (Bearer wall session token, never URL key)

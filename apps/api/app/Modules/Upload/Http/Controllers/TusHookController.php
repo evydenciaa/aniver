@@ -7,7 +7,9 @@ use App\Modules\Media\Services\StorageService;
 use App\Modules\Upload\Services\UploadService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Symfony\Component\HttpFoundation\Response;
 use Throwable;
 
 /**
@@ -23,9 +25,10 @@ class TusHookController
 
     public function handle(Request $request): JsonResponse
     {
-        $expectedSecret = (string) config('aniver.tus.hook_secret');
+        // Strict fail-closed: NEVER allow empty hook_secret
+        $expectedSecret = (string) config('aniver.tus.hook_secret', '');
         $provided = (string) ($request->header('X-Tus-Hook-Secret') ?: $request->query('hook_secret', ''));
-        if ($expectedSecret !== '' && !hash_equals($expectedSecret, $provided)) {
+        if ($expectedSecret === '' || $provided === '' || !hash_equals($expectedSecret, $provided)) {
             return $this->reject(401, 'unauthorized_hook');
         }
 
@@ -45,6 +48,91 @@ class TusHookController
         };
     }
 
+    /**
+     * Internal Nginx auth_request verifier for ALL Tus transport methods (POST/PATCH/HEAD/DELETE).
+     * Requires either a valid per-file HMAC upload token matching the target file ID or an active
+     * authenticated admin/operator session with ownership of the target upload file.
+     */
+    public function authorizeTransport(Request $request): Response
+    {
+        $origMethod = strtoupper((string) ($request->header('X-Original-Method') ?: $request->method()));
+        if ($origMethod === 'OPTIONS') {
+            return response('', 204);
+        }
+
+        $origUri = (string) ($request->header('X-Original-URI') ?: $request->getRequestUri());
+        $path = (string) (parse_url($origUri, PHP_URL_PATH) ?? '');
+        $endpoint = rtrim((string) config('aniver.tus.public_endpoint', '/api/admin/uploads/tus'), '/');
+        $fileIdInPath = null;
+        if ($endpoint !== '' && str_starts_with($path, $endpoint.'/')) {
+            $rest = trim(substr($path, strlen($endpoint) + 1), '/');
+            if ($rest !== '') {
+                $fileIdInPath = explode('/', $rest)[0];
+            }
+        }
+
+        // 1. Verify per-file HMAC upload token when provided
+        $token = (string) $request->header('X-Aniver-Upload-Token', '');
+        if ($token !== '') {
+            $claims = $this->uploads->verifyToken($token);
+            if ($claims === null) {
+                return response()->json(['error' => 'invalid_upload_token'], 401);
+            }
+            $claimedFileId = (string) ($claims['f'] ?? '');
+            if ($claimedFileId === '') {
+                return response()->json(['error' => 'invalid_upload_token'], 401);
+            }
+            if ($fileIdInPath !== null && !hash_equals($claimedFileId, $fileIdInPath)) {
+                return response()->json(['error' => 'upload_file_mismatch'], 403);
+            }
+
+            $file = DB::table('upload_files')
+                ->where('public_id', $claimedFileId)
+                ->where('event_id', (int) ($claims['e'] ?? 0))
+                ->where('actor_id', (int) ($claims['a'] ?? 0))
+                ->first(['id', 'state', 'expires_at']);
+
+            if ($file === null) {
+                return response()->json(['error' => 'upload_file_unauthorized'], 403);
+            }
+            if ($file->expires_at !== null && Carbon::parse((string) $file->expires_at)->lte(now())) {
+                return response()->json(['error' => 'upload_file_expired'], 403);
+            }
+            if (!in_array((string) $file->state, ['selected', 'uploading', 'failed'], true)) {
+                return response()->json(['error' => 'upload_file_terminal'], 403);
+            }
+
+            return response('', 204);
+        }
+
+        // 2. Fallback: active authenticated admin/operator session cookie (with ownership check on file paths)
+        $actor = $request->user();
+        if ($actor === null || !$actor->active || !in_array((string) $actor->role, ['admin', 'operator'], true)) {
+            return response()->json(['error' => 'unauthorized_tus_transport'], 401);
+        }
+
+        if ($fileIdInPath !== null) {
+            $file = DB::table('upload_files')
+                ->where('public_id', $fileIdInPath)
+                ->first(['id', 'actor_id', 'state', 'expires_at']);
+
+            if ($file === null) {
+                return response()->json(['error' => 'upload_file_not_found'], 403);
+            }
+            if ((int) $file->actor_id !== (int) $actor->id && $actor->role !== 'admin') {
+                return response()->json(['error' => 'forbidden'], 403);
+            }
+            if ($file->expires_at !== null && Carbon::parse((string) $file->expires_at)->lte(now())) {
+                return response()->json(['error' => 'upload_file_expired'], 403);
+            }
+            if (!in_array((string) $file->state, ['selected', 'uploading', 'failed'], true)) {
+                return response()->json(['error' => 'upload_file_terminal'], 403);
+            }
+        }
+
+        return response('', 204);
+    }
+
     private function preCreate(array $upload, array $meta, array $headers): JsonResponse
     {
         $token = $this->extractHeader($headers, 'X-Aniver-Upload-Token') ?: (string) ($meta['upload_token'] ?? '');
@@ -58,29 +146,41 @@ class TusHookController
             return $this->reject(403, 'upload_file_mismatch');
         }
 
-        $file = DB::table('upload_files')
-            ->where('public_id', $filePublicId)
-            ->where('event_id', (int) $claims['e'])
-            ->where('actor_id', (int) $claims['a'])
-            ->first();
-
-        if ($file === null) {
-            return $this->reject(403, 'upload_file_unauthorized');
-        }
-        if (in_array($file->state, ['canceled', 'published'], true)) {
-            return $this->reject(409, 'upload_file_terminal');
-        }
-
         $declaredSize = (int) ($upload['Size'] ?? -1);
-        if ($declaredSize !== (int) $file->declared_bytes) {
-            return $this->reject(413, 'declared_size_mismatch');
-        }
 
-        DB::table('upload_files')->where('id', (int) $file->id)->update([
-            'state' => 'uploading',
-            'tus_id' => $filePublicId,
-            'updated_at' => now(),
-        ]);
+        $outcome = DB::transaction(function () use ($filePublicId, $claims, $declaredSize): array {
+            $file = DB::table('upload_files')
+                ->where('public_id', $filePublicId)
+                ->where('event_id', (int) $claims['e'])
+                ->where('actor_id', (int) $claims['a'])
+                ->lockForUpdate()
+                ->first();
+
+            if ($file === null) {
+                return ['status' => 403, 'code' => 'upload_file_unauthorized'];
+            }
+            if ($file->expires_at !== null && Carbon::parse((string) $file->expires_at)->lte(now())) {
+                return ['status' => 410, 'code' => 'upload_file_expired'];
+            }
+            if (!in_array((string) $file->state, ['selected', 'uploading', 'failed'], true)) {
+                return ['status' => 409, 'code' => 'upload_file_terminal'];
+            }
+            if ($declaredSize !== (int) $file->declared_bytes) {
+                return ['status' => 413, 'code' => 'declared_size_mismatch'];
+            }
+
+            DB::table('upload_files')->where('id', (int) $file->id)->update([
+                'state' => 'uploading',
+                'tus_id' => $filePublicId,
+                'updated_at' => now(),
+            ]);
+
+            return ['status' => 200, 'code' => 'ok'];
+        });
+
+        if ($outcome['status'] !== 200) {
+            return $this->reject($outcome['status'], $outcome['code']);
+        }
 
         return response()->json([
             'ChangeFileInfo' => [
@@ -135,13 +235,15 @@ class TusHookController
     {
         $filePublicId = (string) ($upload['ID'] ?? $meta['upload_file_id'] ?? '');
         if ($filePublicId !== '') {
-            DB::transaction(function () use ($filePublicId): void {
+            $batchId = null;
+            DB::transaction(function () use ($filePublicId, &$batchId): void {
                 $file = DB::table('upload_files')
                     ->where('public_id', $filePublicId)
-                    ->whereIn('state', ['selected', 'uploading'])
+                    ->whereIn('state', ['selected', 'uploading', 'failed'])
                     ->lockForUpdate()
                     ->first();
                 if ($file !== null) {
+                    $batchId = (int) $file->batch_id;
                     DB::table('upload_files')->where('id', (int) $file->id)->update([
                         'state' => 'canceled',
                         'updated_at' => now(),
@@ -149,6 +251,9 @@ class TusHookController
                     $this->storage->releaseQuota((int) $file->event_id, (int) $file->declared_bytes);
                 }
             });
+            if ($batchId !== null) {
+                UploadService::syncBatchState($batchId);
+            }
         }
 
         return response()->json(['ok' => true]);

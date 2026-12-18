@@ -64,7 +64,24 @@ class UploadService
             throw new RuntimeException('upload_file_not_found');
         }
 
-        // Fast idempotency check if already finalized
+        // Fast idempotency & cancellation check before moving spool bytes
+        if ((string) $file->state === 'canceled') {
+            if (is_file($spoolAbsPath)) {
+                @unlink($spoolAbsPath);
+            }
+            if (is_file($spoolAbsPath.'.info')) {
+                @unlink($spoolAbsPath.'.info');
+            }
+
+            return [
+                'upload_file_id' => $file->public_id,
+                'media_id' => null,
+                'state' => 'canceled',
+                'canceled' => true,
+                'deduplicated' => false,
+            ];
+        }
+
         $existingSource = DB::table('media_sources')->where('upload_file_id', (int) $file->id)->first();
         if ($existingSource !== null) {
             $existingMedia = DB::table('media')->where('source_id', (int) $existingSource->id)->first();
@@ -121,6 +138,17 @@ class UploadService
                 throw new RuntimeException('upload_file_not_found');
             }
 
+            // Serialize against concurrent cancelFile()/postTerminate(): NEVER resurrect a canceled upload whose quota was already released!
+            if ((string) $lockedFile->state === 'canceled') {
+                return [
+                    'media_db_id' => null,
+                    'media_public_id' => null,
+                    'kind' => $sniff['kind'],
+                    'created' => false,
+                    'canceled' => true,
+                ];
+            }
+
             $existingSource = DB::table('media_sources')->where('upload_file_id', (int) $lockedFile->id)->first();
             if ($existingSource !== null) {
                 $existingMedia = DB::table('media')->where('source_id', (int) $existingSource->id)->first();
@@ -129,6 +157,7 @@ class UploadService
                     'media_public_id' => (string) $existingMedia->public_id,
                     'kind' => (string) $existingMedia->media_type,
                     'created' => false,
+                    'canceled' => false,
                 ];
             }
 
@@ -193,6 +222,22 @@ class UploadService
                 'created' => true,
             ];
         });
+
+        if (!empty($committed['canceled'])) {
+            // File was canceled while spool move was in flight: clean up moved file without double-releasing quota
+            @unlink($this->storage->absolutePath($stored['storage_key']));
+            $this->audit->record('upload', 'finalize_aborted_canceled', 'info', [
+                'bytes' => $stored['bytes'],
+            ], (int) $file->event_id, actorId: (int) $file->actor_id);
+
+            return [
+                'upload_file_id' => $uploadFilePublicId,
+                'media_id' => null,
+                'state' => 'canceled',
+                'canceled' => true,
+                'deduplicated' => false,
+            ];
+        }
 
         if ($committed['created']) {
             self::syncBatchState((int) $file->batch_id);

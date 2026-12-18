@@ -1179,6 +1179,114 @@ final class PostgreSqlIntegrationTest extends TestCase
         self::assertFileExists($storage->absolutePath((string) $variant->storage_key));
     }
 
+    public function testPhase19WhatsAppQuotaTusAuthAndCancelFinalizeRace(): void
+    {
+        $jpegBytes = $this->createSyntheticJpegBytes(180, 140);
+        $size = strlen($jpegBytes);
+
+        // 1. WhatsApp inline quota enforcement
+        $this->event->update(['quota_bytes' => 100, 'used_bytes' => 50]);
+        $this->postJson('/api/webhooks/evolution-go', [
+            'event' => 'Message',
+            'instanceId' => 'inst-e2e',
+            'instanceToken' => 'tok-e2e',
+            'data' => [
+                'Info' => [
+                    'ID' => 'WAMID-QUOTA-INLINE-1',
+                    'Chat' => '120363000000000001@g.us',
+                    'Sender' => '5548999994444@s.whatsapp.net',
+                    'IsGroup' => true,
+                    'IsFromMe' => false,
+                ],
+                'Message' => [
+                    'imageMessage' => ['mimetype' => 'image/jpeg'],
+                    'base64' => base64_encode($jpegBytes),
+                ],
+            ],
+        ], ['X-Webhook-Secret' => 'wh-secret-e2e'])
+            ->assertOk()
+            ->assertJson(['ok' => true, 'decision' => 'quota_exceeded']);
+
+        self::assertSame(0, DB::table('media')->count());
+        self::assertSame(50, (int) DB::table('events')->where('id', $this->event->id)->value('used_bytes'));
+        self::assertSame('quota_exceeded', DB::table('inbox_messages')->where('message_id', 'WAMID-QUOTA-INLINE-1')->value('error_code'));
+
+        // Restore generous quota for TUS tests
+        $this->event->update(['quota_bytes' => 100 * 1024 * 1024, 'used_bytes' => 0]);
+
+        // 2. TUS hook MUST fail closed when hook_secret is empty
+        config(['aniver.tus.hook_secret' => '']);
+        $this->postJson('/api/internal/tus/hooks', ['Type' => 'pre-create'])
+            ->assertOk()
+            ->assertJsonPath('RejectUpload', true)
+            ->assertJsonPath('HTTPResponse.StatusCode', 401);
+        config(['aniver.tus.hook_secret' => 'test-tus-secret']);
+
+        // 3. TUS transport auth_request rejects unauthenticated PATCH/HEAD/DELETE and cross-file token reuse
+        $this->withHeaders([
+            'X-Original-Method' => 'PATCH',
+            'X-Original-URI' => '/api/admin/uploads/tus/01fake00000000000000000001',
+        ])->get('/api/internal/tus/auth')->assertStatus(401);
+
+        $this->actingAs($this->operator);
+        $batch = $this->postJson('/api/admin/uploads/batches', ['operation_id' => 'op-p19'])
+            ->assertStatus(201)
+            ->json('batch');
+        $reg = $this->postJson('/api/admin/uploads/batches/'.$batch['id'].'/files', [
+            'files' => [[
+                'client_file_id' => 'cf-race-1',
+                'name' => 'race.jpg',
+                'kind' => 'image',
+                'bytes' => $size,
+            ]],
+        ])->assertStatus(201)->json('accepted.0');
+
+        // Valid upload token allows PATCH for its own file ID, rejects mismatched file ID
+        auth()->guard('web')->logout();
+        $this->app['auth']->forgetGuards();
+        $this->withHeaders([
+            'X-Original-Method' => 'PATCH',
+            'X-Original-URI' => '/api/admin/uploads/tus/'.$reg['id'],
+            'X-Aniver-Upload-Token' => $reg['upload_token'],
+        ])->get('/api/internal/tus/auth')->assertStatus(204);
+
+        $this->withHeaders([
+            'X-Original-Method' => 'DELETE',
+            'X-Original-URI' => '/api/admin/uploads/tus/01other0000000000000000001',
+            'X-Aniver-Upload-Token' => $reg['upload_token'],
+        ])->get('/api/internal/tus/auth')->assertStatus(403);
+
+        // 4. Cancel vs Finalize race: once canceled, finalizeUploadedFile MUST NOT create media or double-release quota
+        $this->actingAs($this->operator)
+            ->deleteJson('/api/admin/uploads/files/'.$reg['id'])
+            ->assertOk()
+            ->assertJson(['state' => 'canceled']);
+        // Duplicate cancel is idempotent and preserves used_bytes = 0
+        $this->actingAs($this->operator)
+            ->deleteJson('/api/admin/uploads/files/'.$reg['id'])
+            ->assertOk();
+        self::assertSame(0, (int) DB::table('events')->where('id', $this->event->id)->value('used_bytes'));
+
+        // Token for canceled file is rejected at transport auth (403)
+        auth()->guard('web')->logout();
+        $this->app['auth']->forgetGuards();
+        $this->withHeaders([
+            'X-Original-Method' => 'PATCH',
+            'X-Original-URI' => '/api/admin/uploads/tus/'.$reg['id'],
+            'X-Aniver-Upload-Token' => $reg['upload_token'],
+        ])->get('/api/internal/tus/auth')->assertStatus(403);
+
+        // Spool arrives late after cancel -> finalizeUploadedFile aborts cleanly without publishing
+        $spoolAbs = $this->storageRoot.'/spool/tus/'.$reg['id'];
+        @mkdir(dirname($spoolAbs), 0770, true);
+        file_put_contents($spoolAbs, $jpegBytes);
+        $res = app(\App\Modules\Upload\Services\UploadService::class)->finalizeUploadedFile($reg['id'], $spoolAbs, $reg['id']);
+        self::assertSame('canceled', $res['state']);
+        self::assertTrue((bool) ($res['canceled'] ?? false));
+        self::assertSame(0, DB::table('media')->count());
+        self::assertFileDoesNotExist($spoolAbs);
+    }
+
     private function createSyntheticJpegBytes(int $w, int $h): string
     {
         $im = imagecreatetruecolor($w, $h);

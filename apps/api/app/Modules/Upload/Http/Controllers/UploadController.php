@@ -316,37 +316,56 @@ class UploadController
         $event = Event::current();
         $actor = $request->user();
 
-        $file = DB::table('upload_files')
-            ->where('public_id', $filePublicId)
-            ->where('event_id', $event?->id ?? 0)
-            ->first();
+        $outcome = DB::transaction(function () use ($event, $actor, $filePublicId): array {
+            $file = DB::table('upload_files')
+                ->where('public_id', $filePublicId)
+                ->where('event_id', $event?->id ?? 0)
+                ->lockForUpdate()
+                ->first();
 
-        if ($file === null) {
-            return response()->json(['error' => 'upload_file_not_found'], 404);
-        }
-        if ((int) $file->actor_id !== (int) $actor->id && $actor->role !== 'admin') {
-            return response()->json(['error' => 'forbidden'], 403);
-        }
+            if ($file === null) {
+                return ['status' => 404, 'body' => ['error' => 'upload_file_not_found']];
+            }
+            if ((int) $file->actor_id !== (int) $actor->id && $actor->role !== 'admin') {
+                return ['status' => 403, 'body' => ['error' => 'forbidden']];
+            }
 
-        // Never delete published media by canceling transport!
-        if (in_array($file->state, ['published', 'received', 'processing'], true)) {
-            return response()->json([
-                'error' => 'already_finalized',
-                'state' => $file->state,
-            ], 409);
-        }
+            // Never delete published/finalized media by canceling transport!
+            if (in_array((string) $file->state, ['published', 'received', 'processing'], true)) {
+                return [
+                    'status' => 409,
+                    'body' => ['error' => 'already_finalized', 'state' => $file->state],
+                ];
+            }
 
-        DB::transaction(function () use ($file): void {
+            if ((string) $file->state === 'canceled') {
+                return [
+                    'status' => 200,
+                    'batch_id' => (int) $file->batch_id,
+                    'body' => ['id' => $filePublicId, 'state' => 'canceled', 'idempotent' => true],
+                ];
+            }
+
             $updated = DB::table('upload_files')
                 ->where('id', (int) $file->id)
                 ->whereIn('state', ['selected', 'uploading', 'failed'])
                 ->update(['state' => 'canceled', 'updated_at' => now()]);
+
             if ($updated === 1) {
                 $this->storage->releaseQuota((int) $file->event_id, (int) $file->declared_bytes);
             }
-        });
-        UploadService::syncBatchState((int) $file->batch_id);
 
-        return response()->json(['id' => $filePublicId, 'state' => 'canceled']);
+            return [
+                'status' => 200,
+                'batch_id' => (int) $file->batch_id,
+                'body' => ['id' => $filePublicId, 'state' => 'canceled'],
+            ];
+        });
+
+        if (isset($outcome['batch_id'])) {
+            UploadService::syncBatchState((int) $outcome['batch_id']);
+        }
+
+        return response()->json($outcome['body'], (int) $outcome['status']);
     }
 }
