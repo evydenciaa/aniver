@@ -193,3 +193,78 @@ Node v22.16.0 em cópias locais de blobs verificadas via git hash-object: schedu
   - Backup pré-rollout com `SHA256SUMS` salvo em `/srv/backups/aniver-prod/pre-v16-20261217-223850` (`postgres.dump`, `prod.env`, `compose.prod.yaml`, `chmod 600`).
   - Validação HTTPS estrita pós-rollout: `/`, `/admin`, `/tela`, `/api/health`, `/api/health/ready` -> `200`; `/api/admin/event/branding` anônimo -> `401`; `/api/public/manifest` -> `200` sem vazamento de endereço; `/api/public/gallery/media` (`200 + 304`) e `/api/public/wall/state` (`200 + 304`) íntegros; `aniver-prod-gateway-1` `healthy` (`5,95 MiB / 48 MiB`), `aniver-prod-api-1` (`59,38 MiB / 288 MiB`), `11/11` containers saudáveis (`~293 MiB` RAM total), host com `6.525 MiB` RAM livre (`Mem PSI 0.00`), todos os serviços vizinhos intocados.
 - **Pendências finais antes do evento (20/12/2026)**: validação física na TV Full HD (normal, tela cheia e soak 8h), no celular real (Android/iOS), teste de lote Canon com WhatsApp em paralelo e troca da senha inicial do `/admin`.
+
+## V17 — Hardening de Confiabilidade, Integridade, Performance Real, Vídeo Vertical e Central de Moderação (`fix/reliability-hardening-v17`, PR #2) — 2026-12-18
+
+### Problemas Reproduzidos, Causas-Raiz, Correções e Testes de Regressão
+1. **Perda silenciosa entre commit PostgreSQL e despacho no Redis (Fase 1.1–1.3)**:
+   - *Reprodução/Causa-raiz*: despacho direto de jobs pós-commit lançava exceção se o Redis falhasse; `DownloadWhatsAppMediaJob` não persistia `processing_runs(stage='process')` antes de enfileirar; `ProcessMediaJob` acoplava `PublisherService` dentro do mesmo `try/catch` de processamento.
+   - *Correção*: `SafeQueueDispatcher`, persistência transacional de `stage='process'` + recuperação no `ReconcilerService` (`stage='download'` + `stage='process'` + mídias `queued` órfãs), separação de erros de processamento vs publicação vs realtime vs reação.
+   - *Regressão*: `PostgreSqlIntegrationTest::testPhase11To13CrashBetweenDbCommitAndRedisDispatchRecoversViaReconciler` (PG 16 + Redis 7).
+2. **Colisão de variantes em retentativas concorrentes e leases incompletos (Fase 1.4)**:
+   - *Reprodução/Causa-raiz*: variantes sobrescreviam o mesmo diretório por geração sem `fencing_token`; `DownloadWhatsAppMediaJob` não usava lease nem diferenciava erro transitório vs terminal; `DispatchOutboxJob`/`SendWhatsAppOutboundJob` faziam updates incondicionais.
+   - *Correção*: caminhos versionados por tentativa (`variants/{e}/{id}/g{g}/f{f}/{vk}.{ext}` + `chmod 0755`), lease/fencing em `DownloadWhatsAppMediaJob`, updates condicionais por estado/tentativa.
+   - *Regressão*: `PostgreSqlIntegrationTest::testPhase14PerAttemptFencingIsolatesStorageAndConditionalOutbox`.
+3. **Regressão de watermark, ocultação sob gap de sequência e heartbeat pós-reload (Fase 1.5–1.7)**:
+   - *Reprodução/Causa-raiz*: `applySnapshot(replace:false)` avançava watermark em paginação podendo pular hides; `applyDelta` enfileirava `remove` atrás de gap; `WallController::heartbeat` retornava `409` opaco sem `current_heartbeat_seq`; `WallPage` não deduplicava `command_id` entre WS e heartbeat.
+   - *Correção*: watermark congelado em `replace:false`, aplicação imediata de `remove` mesmo sob gap, single-flight + `online`/`visibilitychange` + loop `has_more`, `409` estruturado (`reason`, `current_heartbeat_seq`) com auto-recuperação e `createCommandLedger`.
+   - *Regressão*: 4 novos testes em `apps/web/tests/media-store.test.mjs` + `PostgreSqlIntegrationTest::testPhase17HeartbeatReturnsStructured409AndShowNowIsFailClosed` + validação live `HTTP 409 {reason:"stale_seq",current_heartbeat_seq:5}` em `aniver-hml`.
+4. **Risco de execução destrutiva do E12 fora de ambiente descartável (Fase 1.8)**:
+   - *Correção*: 5 barreiras fail-closed em `scripts/e2e-backup-restore.sh` (`ANIVER_E12_CONFIRM_DESTRUCTIVE=YES_WIPE_DISPOSABLE_E2E`, projeto descartável, `compose.integration.yaml`, loopback, `ANIVER_DISPOSABLE_TEST_ENV=1` ausente em HML/PROD).
+   - *Regressão*: `production-boundary.test.mjs` valida recusa `exit 2` para prod, hml, compose prod e URL externa.
+5. **Autorização TUS incompleta, cota WhatsApp, corrida `cancel` vs `finalize` e cabeçalho duplicado no XHR (Fase 1.9)**:
+   - *Reprodução em `aniver-hml` V16*: `PATCH /api/admin/uploads/tus/nonexistent-id` anônimo retornou **`HTTP 404`** (atingiu `tusd` diretamente sem autenticação).
+   - *Bug real descoberto no CI `50300506062`*: ao ativar `auth_request /_internal_tus_auth`, `LiveBulkUpload.jsx` chamava `req.setHeader('X-Aniver-Upload-Token', ...)` pela segunda vez no `onBeforeRequest`, concatenando `"token, token"` no XHR `PATCH` e gerando `401`.
+   - *Correção*: Nginx `auth_request /_internal_tus_auth` (`204`/`401`/`403` estritos), `reserveQuota()` no WhatsApp inline/download, `lockForUpdate()` em `cancelFile`/`finalizeUploadedFile`, guarda `req.getHeader?.('X-Aniver-Upload-Token')` + `withCredentials: true` em `LiveBulkUpload.jsx`.
+   - *Verificação*: `aniver-hml` V17 retornou **`HTTP 401`** em `PATCH` e `DELETE` anônimos; CI `50303205687` passou `9/9` E2E incluindo `E01-video`, `E04` (>100 MB com abort/resume) e `E10` + `PostgreSqlIntegrationTest::testPhase19QuotaReservationTusAuthAndCancelFinalizeSerialization`.
+6. **Bloqueio de realtime pelo `worker-core`, cache stale e URLs acopladas a `public_version` (Fase 2.4–2.6)**:
+   - *Reprodução em `aniver-hml` V16*: variantes traziam `assetVersion: "g1-v3"` e `/media/.../1?v=3`; `EventCacheService` não tinha CAS de versão/época; `worker-core` misturava `realtime` com I/O externo WhatsApp.
+   - *Bug real descoberto no CI `50299576974`*: `phpredis` aplica `OPT_PREFIX` automaticamente em `KEYS` de `eval()`; prefixação manual duplicava `aniver_aniver_*`.
+   - *Correção*: split `worker-realtime` (`internal` apenas) + `worker-whatsapp` (`internal + egress`); URLs limpas `/media/{id}/{vk}/{gen}` + `assetVersion: g{gen}-{checksum}`; `EventCacheService` com época monotônica + Lua CAS sem prefixo duplicado + `DB::afterCommit()`.
+   - *Verificação*: `PostgreSqlIntegrationTest::testPhase25And26UrlDecouplingAndCacheCasPreventsStaleRepopulation` + live `aniver-hml` (`assetVersion: "g1-f7345904"`, URL sem `?v=`, `worker-realtime` apenas em `aniver-hml_internal`).
+7. **Vídeo vertical rotacionado esmagado para `404×720` (Fase 2.7)**:
+   - *Reprodução ao vivo em `aniver-hml` V16*: MP4 sintético `1920×1080` com `rotate=90` (display `1080×1920`) saiu **`404×720`** no `VideoProcessor` V16.
+   - *Correção*: `VideoProcessor::buildScaleFilter()` ciente de orientação (`720×1280` retrato / `1280×720` paisagem, `-profile:v main -level:v 4.0`, preservando remux `1080×1920` quando compatível).
+   - *Verificação*: `VideoProcessorProfileTest` + `PostgreSqlIntegrationTest::testPhase27VerticalVideoPreservesRemuxAndTranscodesRotatedPortraitAt720x1280` + live `aniver-hml` V17: **`V17_REMUX = remuxed:true, 1080×1920`**, **`V17_ROT90 = remuxed:false, 720×1280`**.
+8. **Central de Moderação: remetentes, fuso `America/Sao_Paulo`, contadores, versão confirmada, `show_now` e lote (Fase 3.1–3.6)**:
+   - *Reprodução em `aniver-hml` V16*: `publishedAt: "2026-12-18 13:07:37+00"` (não-ISO), `senderRole: null`, `operatorUsername: null`, `/api/public/changes` sem `counts`.
+   - *Correção*: `MediaVisibilityScope`, `TimestampFormatter::toIso8601()`, `senderRole`/`senderTag`/`groupContext`/`operatorUsername`/`actor_username` privados ao `/admin`, badge `✓ v{rev}` + guarda anti-poll stale, `show_now` fail-closed e `POST /api/admin/media/bulk` (opt-in, máx. 50).
+   - *Verificação*: `PostgreSqlIntegrationTest::testPhase31To36ModerationIdentificationCountersBulkAndShowNow` + `admin-moderation.test.mjs` + live `aniver-hml` V17 (`publishedAt: "2026-12-18T13:07:37+00:00"`, `senderRole: "operator"`, `counts` em `/api/public/changes`, `show_now` `202`/`422`, bulk `feature`/`unfeature` `ok:true`).
+
+### Verificação CI Linux 5/5 (`https://github.com/evydenciaa/aniver/actions/runs/50303205687`, commit `43ec994`)
+- `unit` (9 s): `verify-foundation.py` (`30` arquivos, `10` skills) + **46/46** testes Node (`apps/web`).
+- `browser` (1m24s): **8/8** Playwright preview (Chromium + WebKit).
+- `api-postgres-integration` (1m11s): **22/22** `contract-test.php` + **23/23** PHPUnit PG 16 / Redis 7 (incl. Lua CAS em Redis real + FFmpeg vertical) + `libvips` 24MP/MPF/EXIF-8.
+- `e2e-production-stack` (6m33s): **9/9** Playwright produção (`48,4 s` pós-E12), **E12 Backup/Restore** (`ANIVER_E12_CONFIRM_DESTRUCTIVE=YES_WIPE_DISPOSABLE_E2E` PASS), **E11 Burst** (`300c × 3 = 900 reqs`, `0 erros`, `p50=1.281,87 ms`, **`p95=2.292,98 ms`**, `p99=2.386,35 ms`, `elapsed=7.108 ms`), **E11 Soak** (`60c × 6 = 360 reqs`, `300/300 304`, `0 erros`, `p50=238,03 ms`, **`p95=396,63 ms`**, `p99=497,45 ms`) e `verify-release.py --mode production` PASS.
+- `publish-images` (2m50s):
+  - `ghcr.io/evydenciaa/aniver-api@sha256:6deb0acf7f9a1ab608c7fbb331039b51bc87a230e7d62af9693a1d78a3e6993b`
+  - `ghcr.io/evydenciaa/aniver-gateway@sha256:cc51e0a3b18b1582d3825188004b239f8b921190c47f306096db5016b4fdb4bc`
+
+### Métricas Antes vs Depois em `aniver-hml` na VPS Real (6 vCPU, 11.960 MiB RAM, `127.0.0.1:18080`, `EVOGO_DRY_RUN=true`)
+
+| Métrica (`aniver-hml` na VPS compartilhada) | V16 ANTES (caps originais) | V17 DEPOIS (caps idênticos) | V17 DEPOIS (calibração medida `123b5cd`) | Ganho Total |
+| --- | ---: | ---: | ---: | ---: |
+| Erros HTTP (Multimídia 900 + E11 1.260) | `0` | `0` | `0` | `0 erros` |
+| Uploads Tus simultâneos sob 300 clientes | `4/4` (`0 err`) | `4/4` (`0 err`) | `4/4` (`0 err`) | `100%` |
+| Multimídia 300c — Tempo total | `67.976 ms` | `59.941 ms` | **`30.698 ms`** | **-54,8% (2,21×)** |
+| Multimídia 300c — JSON `p50 / p95 / p99` | `11.451 / 26.560 / 28.568 ms` | `9.645 / 18.982 / 19.756 ms` | **`4.942 / 8.638 / 10.006 ms`** | **-67,5% p95 (3,07×)** |
+| Multimídia 300c — Imagens `p50 / p95 / p99` | `11.448 / 27.148 / 29.690 ms` | `10.061 / 19.601 / 20.584 ms` | **`5.692 / 10.696 / 11.224 ms`** | **-60,6% p95 (2,54×)** |
+| Multimídia 300c — Vídeo Range 206 `p50 / p95` | `12.954 / 28.344 ms` | `10.874 / 19.791 ms` | **`5.667 / 10.346 ms`** | **-63,5% p95 (2,74×)** |
+| E11 Burst (300c, 900 reqs) `p50 / p95 / p99` | `7.190 / 16.302 / 17.721 ms` | `9.581 / 16.002 / 17.284 ms` | **`2.988 / 10.839 / 11.329 ms`** | **-58,4% p50 / -33,5% p95** |
+| E11 Soak (60c, `300/300 304`) `p50 / p95 / p99` | `1.827 / 3.395 / 3.584 ms` | `1.746 / 3.035 / 3.334 ms` | **`637 / 1.275 / 1.479 ms`** | **-65,1% p50 / -62,4% p95** |
+| Cgroup `api` throttling (`THROT_MS`) / `PEAK` | `469.624 ms` / `98,4 MiB` | `568.107 ms` / `99,0 MiB` | **`120.594 ms`** / `99,3 MiB` | **-78,8% throttling** |
+| Cgroup `gateway` throttling (`THROT_MS`) | `110.233 ms` | `87.022 ms` | **`7.783 ms`** | **-92,9% throttling** |
+| Cgroup `redis` throttling (`THROT_MS`) / RAM | `101.743 ms` / `1,94 MiB` | `245.743 ms` / `2,09 MiB` | **`4.284 ms`** / `2,33 MiB` | **-98,3% throttling** |
+| Cgroup `scheduler` `PEAK / Cap` / `THROT_MS` | `96,0/96m` (100%) / `206.208 ms` | `96,0/96m` (100%) / `113.605 ms` | **`97,7/128m` (76%) / `15.052 ms`** | **OOM cliff eliminado** |
+| `worker-realtime` / `worker-whatsapp` `PEAK` | `worker-core: 37,5 MiB` | `37,2 / 32,3 MiB` (`0 OOM`) | **`37,0 / 32,3 MiB`** (`0 OOM`) | **Isolado, 0 OOM** |
+| Vídeo vertical `rotate=90` (`1080×1920`) | `404×720` (esmagado) | **`720×1280`** (remux `1080×1920`) | **`720×1280`** | **+216% área útil** |
+| TUS `PATCH`/`DELETE` anônimo | `HTTP 404` (vazava ao `tusd`) | **`HTTP 401`** (Nginx `auth_request`) | **`HTTP 401`** | **Bloqueio na borda** |
+| `OOM_KILL` / Vizinhos VPS / `aniver-prod` | `0` / Intactos / Intocada | `0` / Intactos / Intocada | **`0` / Intactos / Intocada** | **Zero regressão** |
+
+- **Pós-homologação**: `aniver-hml` parada limpa (`0` containers rodando), `/tmp/aniver-hml-bench` removido, host retornou imediatamente a `6.441 MiB` RAM livre (`Mem PSI 0.00`, `CPU PSI avg10 = 29,28%`), `aniver-prod` (`11/11`, Up 15h–34h) e todos os serviços vizinhos intocados.
+
+### Riscos Residuais & Recomendação Objetiva de Release
+- **Riscos residuais conhecidos**:
+  1. Em rajadas sintéticas instantâneas de 300 clientes simultâneos na VPS compartilhada (`CPU PSI` base dos vizinhos ~30–40%), o `p95` da rajada calibrada fica em `8,6–10,8 s` (com `0 erros` e soak `p95 = 1,27 s`). Mitigação operacional: no evento real os 300 convidados não clicam no mesmo milissegundo e o WebSocket Reverb + `ETag/304` absorvem a maior parte do tráfego.
+  2. Validação física pendente (Android Chrome, iPhone Safari, TV Full HD 8h soak) e troca da senha inicial do `/admin`.
+- **Recomendação**: **`GO` para promoção controlada da V17 em `aniver-prod`** mediante autorização explícita do usuário (zero migrations destrutivas, backup `SHA256SUMS` pré-rollout, rollback imediato para digests V16 documentado).

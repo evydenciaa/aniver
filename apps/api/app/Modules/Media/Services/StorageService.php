@@ -23,19 +23,38 @@ class StorageService
         return $this->root().DIRECTORY_SEPARATOR.str_replace('/', DIRECTORY_SEPARATOR, $clean);
     }
 
-    public function originalKey(int $eventId, string $publicId, string $ext): string
+    public function originalKey(int $eventId, string $publicId, string $ext, int $fencingToken = 0): string
     {
         $safeExt = preg_replace('/[^a-z0-9]/', '', strtolower($ext)) ?: 'bin';
+        $suffix = $fencingToken > 0 ? "_f{$fencingToken}" : '';
 
-        return "originals/{$eventId}/{$publicId}.{$safeExt}";
+        return "originals/{$eventId}/{$publicId}{$suffix}.{$safeExt}";
     }
 
-    public function variantKey(int $eventId, string $publicId, int $generation, string $variant, string $ext): string
+    public function variantKey(int $eventId, string $publicId, int $generation, string $variant, string $ext, int $fencingToken = 0): string
     {
         $safeVar = preg_replace('/[^a-z0-9_]/', '', strtolower($variant));
         $safeExt = preg_replace('/[^a-z0-9]/', '', strtolower($ext)) ?: 'jpg';
+        $attemptSeg = $fencingToken > 0 ? "f{$fencingToken}/" : '';
 
-        return "variants/{$eventId}/{$publicId}/g{$generation}/{$safeVar}.{$safeExt}";
+        return "variants/{$eventId}/{$publicId}/g{$generation}/{$attemptSeg}{$safeVar}.{$safeExt}";
+    }
+
+    public function deleteAttemptVariants(int $eventId, string $publicId, int $generation, int $fencingToken): void
+    {
+        if ($fencingToken <= 0) {
+            return;
+        }
+        $dir = $this->absolutePath("variants/{$eventId}/{$publicId}/g{$generation}/f{$fencingToken}");
+        if (!is_dir($dir)) {
+            return;
+        }
+        foreach (glob($dir.DIRECTORY_SEPARATOR.'*') ?: [] as $f) {
+            if (is_file($f)) {
+                @unlink($f);
+            }
+        }
+        @rmdir($dir);
     }
 
     public function ensureDirFor(string $absolutePath, int $mode = 0770): void
@@ -45,14 +64,18 @@ class StorageService
             throw new RuntimeException("Unable to create directory: {$dir}");
         }
         if ($mode === 0755) {
-            @chmod($dir, 0755);
-            $parent = dirname($dir);
-            if ($parent !== $this->root() && str_starts_with($parent, $this->root())) {
-                @chmod($parent, 0755);
-                $grand = dirname($parent);
-                if ($grand !== $this->root() && str_starts_with($grand, $this->root())) {
-                    @chmod($grand, 0755);
+            $root = $this->root();
+            $cur = $dir;
+            for ($depth = 0; $depth < 8; $depth++) {
+                if ($cur === '' || $cur === $root || !str_starts_with($cur, $root)) {
+                    break;
                 }
+                @chmod($cur, 0755);
+                $next = dirname($cur);
+                if ($next === $cur) {
+                    break;
+                }
+                $cur = $next;
             }
         }
     }

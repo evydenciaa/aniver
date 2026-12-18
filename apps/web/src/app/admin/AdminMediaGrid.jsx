@@ -11,10 +11,15 @@ export function AdminMediaGrid({
   items,
   scrollRef,
   pendingIds,
+  confirmedMap,
+  selectMode = false,
+  selectedIds,
+  onToggleSelect,
   hasMore,
   loadingMore,
   onLoadMore,
   onQuickAction,
+  onShowOnWall,
   onOpenModal,
 }) {
   const containerRef = useRef(null);
@@ -120,7 +125,12 @@ export function AdminMediaGrid({
                   key={media.id}
                   media={media}
                   busy={Boolean(pendingIds?.has(media.id))}
+                  confirmedVersion={confirmedMap?.get(media.id) ?? null}
+                  selectMode={selectMode}
+                  selected={Boolean(selectedIds?.has(media.id))}
+                  onToggleSelect={onToggleSelect}
                   onQuickAction={onQuickAction}
+                  onShowOnWall={onShowOnWall}
                   onOpenModal={onOpenModal}
                 />
               ))}

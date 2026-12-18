@@ -74,7 +74,7 @@ final class Contract
         $text = $kind === 'text' ? ($m['conversation'] ?? $m['extendedTextMessage']['text'] ?? null) : ($media['caption'] ?? null);
         if ($kind === 'text' && !is_string($text)) return $ignore('unsupported');
         $text = is_string($text) ? substr($text,0,4096) : null;
-        $senderName = self::extractSenderName($i);
+        $senderName = self::extractSenderName($i, $d);
         $providerSentAt = self::extractTimestamp($i);
         $key = ['instanceId'=>$instance,'groupJid'=>$group,'messageId'=>$id,'participant'=>$sender,'senderAlt'=>self::jid(self::field($i,'SenderAlt')),'fromMe'=>$fromMe];
         if ($kind === 'text') return ['decision'=>'text','key'=>$key,'text'=>$text,'senderName'=>$senderName,'providerSentAt'=>$providerSentAt,'quotedId'=>is_string($d['quoted']['stanzaID'] ?? null)?$d['quoted']['stanzaID']:null];
@@ -88,13 +88,24 @@ final class Contract
             'fallback'=>['message'=>[$kind.'Message'=>$media]]];
     }
 
-    private static function extractSenderName(array $info): ?string
+    private static function extractSenderName(array $info, array $data = []): ?string
     {
-        $raw = self::field($info, 'PushName');
-        if (!is_string($raw)) return null;
-        $clean = trim((string) preg_replace('/[\x00-\x1F\x7F]+/u', ' ', $raw));
-        if ($clean === '') return null;
-        return function_exists('mb_substr') ? mb_substr($clean, 0, 120) : substr($clean, 0, 120);
+        $candidates = [
+            self::field($info, 'PushName'),
+            self::field($data, 'PushName'),
+            self::field($info, 'VerifiedName'),
+        ];
+        foreach ($candidates as $raw) {
+            if (!is_string($raw)) {
+                continue;
+            }
+            $clean = trim((string) preg_replace('/[\x00-\x1F\x7F]+/u', ' ', $raw));
+            if ($clean !== '') {
+                return function_exists('mb_substr') ? mb_substr($clean, 0, 120) : substr($clean, 0, 120);
+            }
+        }
+
+        return null;
     }
 
     private static function extractTimestamp(array $info): ?string

@@ -8,12 +8,15 @@ use App\Modules\Media\Services\ProjectionBuilder;
 use App\Modules\Operations\Models\Event;
 use App\Modules\Operations\Services\AuditLogService;
 use App\Modules\Operations\Services\EventCacheService;
+use App\Modules\Operations\Services\SafeQueueDispatcher;
+use App\Modules\Publication\Jobs\DispatchOutboxJob;
 use App\Modules\WhatsApp\EvolutionGo\Contract;
 use App\Modules\WhatsApp\EvolutionGo\EvolutionGoClient;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 use RuntimeException;
+use Throwable;
 
 /**
  * Transactional publisher enforcing strict lock order:
@@ -27,6 +30,7 @@ class PublisherService
         private readonly EvolutionGoClient $evogo,
         private readonly AuditLogService $audit,
         private readonly EventCacheService $eventCache,
+        private readonly SafeQueueDispatcher $dispatcher,
     ) {}
 
     /**
@@ -258,7 +262,14 @@ class PublisherService
         }, 5);
 
         if ($result !== null) {
-            $this->eventCache->invalidate((int) $result['event_id']);
+            try {
+                $this->eventCache->invalidate((int) $result['event_id']);
+            } catch (Throwable $cacheErr) {
+                $this->audit->record('publication', 'cache_invalidate_deferred', 'warning', [
+                    'error' => mb_substr($cacheErr->getMessage(), 0, 200),
+                ], $result['event_id'], $result['public_id'], $result['inbox_id']);
+            }
+
             $this->audit->record('publication', 'published', 'info', [
                 'media_type' => $result['media_type'],
                 'source_kind' => $result['source_kind'],
@@ -268,9 +279,24 @@ class PublisherService
                 'outbound_intents_queued' => count($result['outbound_intent_ids'] ?? []),
             ], $result['event_id'], $result['public_id'], $result['inbox_id'], durationMs: $result['e2e_ms']);
 
-            \App\Modules\Publication\Jobs\DispatchOutboxJob::dispatch($result['outbox_id'])->onQueue('realtime');
+            $this->dispatcher->dispatch(
+                new DispatchOutboxJob((int) $result['outbox_id']),
+                'realtime',
+                'realtime',
+                $result['event_id'],
+                $result['public_id'],
+                $result['inbox_id'],
+            );
+
             foreach ($result['outbound_intent_ids'] ?? [] as $intentId) {
-                SendWhatsAppOutboundJob::dispatch((int) $intentId)->onQueue('reaction');
+                $this->dispatcher->dispatch(
+                    new SendWhatsAppOutboundJob((int) $intentId),
+                    'reaction',
+                    'whatsapp_outbound',
+                    $result['event_id'],
+                    $result['public_id'],
+                    $result['inbox_id'],
+                );
             }
         }
 

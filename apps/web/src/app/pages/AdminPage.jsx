@@ -1,5 +1,5 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
-import {Activity, ArrowUp, ChevronRight, Images, LogOut, Monitor, RefreshCw, Search, Tv, Undo2, X} from 'lucide-react';
+import {Activity, ArrowUp, CheckSquare, ChevronRight, Eye, EyeOff, Images, LogOut, Monitor, RefreshCw, Search, Star, Tv, Undo2, X} from 'lucide-react';
 import {apiFetch, setCsrfToken} from '../api/client.js';
 import LiveBulkUpload from '../admin/LiveBulkUpload.jsx';
 import {AdminBrandingPanel} from '../admin/AdminBrandingPanel.jsx';
@@ -91,6 +91,10 @@ export default function AdminPage() {
   const [nextCursorId, setNextCursorId] = useState(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [pendingIds, setPendingIds] = useState(() => new Set());
+  const [confirmedMap, setConfirmedMap] = useState(() => new Map());
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState(() => new Set());
+  const [bulkBusy, setBulkBusy] = useState(false);
   const [modalState, setModalState] = useState(null); // { id, mode }
 
   // Operational & section-specific states
@@ -118,6 +122,7 @@ export default function AdminPage() {
   const mediaAbortRef = useRef(null);
   const pollInFlightRef = useRef(false);
   const pendingIdsRef = useRef(new Set());
+  const confirmTimersRef = useRef(new Map());
   const itemsRef = useRef([]);
   const toastTimerRef = useRef(null);
 
@@ -363,7 +368,31 @@ export default function AdminPage() {
     } catch {}
   }, [tab]);
 
-  // Quick 1-click moderation with per-media double-click lock, CAS receipt, 409 recovery, and Undo toast
+  const markConfirmed = useCallback((mediaId, revision, publicVersion, action) => {
+    const prevTimer = confirmTimersRef.current.get(mediaId);
+    if (prevTimer) clearTimeout(prevTimer);
+    setConfirmedMap((prev) => {
+      const next = new Map(prev);
+      next.set(mediaId, {
+        revision: Number(revision) || 0,
+        publicVersion: Number(publicVersion) || 0,
+        action,
+      });
+      return next;
+    });
+    const t = setTimeout(() => {
+      confirmTimersRef.current.delete(mediaId);
+      setConfirmedMap((prev) => {
+        if (!prev.has(mediaId)) return prev;
+        const next = new Map(prev);
+        next.delete(mediaId);
+        return next;
+      });
+    }, 4500);
+    confirmTimersRef.current.set(mediaId, t);
+  }, []);
+
+  // Quick 1-click moderation with per-media double-click lock, CAS receipt, visual version confirmation, 409 recovery, and Undo toast
   const handleMediaAction = useCallback(async (media, action, overrideRevision = null) => {
     const id = typeof media === 'string' ? media : media?.id;
     if (!id || pendingIdsRef.current.has(id)) return;
@@ -386,24 +415,26 @@ export default function AdminPage() {
       });
 
       setItems((prev) => applyEditorialReceipt(prev, receipt, tab));
+      markConfirmed(id, receipt.revision, receipt.public_version, action);
       void loadDiagnostics();
 
+      const verTag = `rev #${receipt.revision}`;
       if (action === 'hide') {
         showToast(
-          'Mídia ocultada da galeria e do telão.',
+          `Mídia ocultada da galeria e do telão (${verTag}).`,
           {mediaId: id, revision: Number(receipt.revision)},
           6000
         );
       } else if (action === 'restore') {
-        showToast('Mídia restaurada na galeria e no telão.');
+        showToast(`Mídia restaurada na galeria e no telão (${verTag}).`);
       } else if (action === 'feature') {
-        showToast('Mídia destacada na galeria e no telão.');
+        showToast(`Mídia destacada na galeria e no telão (${verTag}).`);
       } else if (action === 'unfeature') {
-        showToast('Destaque retirado.');
+        showToast(`Destaque retirado (${verTag}).`);
       } else if (action === 'reprocess') {
-        showToast('Reprocessamento solicitado.');
+        showToast(`Reprocessamento solicitado (${verTag}).`);
       } else {
-        showToast(`Ação "${labelOf(ACTION_LABELS, action)}" aplicada.`);
+        showToast(`Ação "${labelOf(ACTION_LABELS, action)}" aplicada (${verTag}).`);
       }
     } catch (e) {
       if (e?.status === 409) {
@@ -418,7 +449,7 @@ export default function AdminPage() {
       pendingIdsRef.current.delete(id);
       setPendingIds(new Set(pendingIdsRef.current));
     }
-  }, [tab, loadDiagnostics, refreshSingleMedia, showToast]);
+  }, [tab, loadDiagnostics, markConfirmed, refreshSingleMedia, showToast]);
 
   const handleUndoHide = useCallback(() => {
     const u = toast?.undo;
@@ -426,6 +457,82 @@ export default function AdminPage() {
     setToast(null);
     void handleMediaAction(u.mediaId, 'restore', u.revision);
   }, [toast, handleMediaAction]);
+
+  const toggleSelectId = useCallback((id) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else if (next.size < 50) next.add(id);
+      return next;
+    });
+  }, []);
+
+  const clearSelection = useCallback(() => {
+    setSelectedIds(new Set());
+    setSelectMode(false);
+  }, []);
+
+  const handleBulkAction = useCallback(async (action) => {
+    const ids = [...selectedIds];
+    if (ids.length === 0 || bulkBusy) return;
+    if (action === 'hide' && ids.length > 1) {
+      if (!window.confirm(`Ocultar ${ids.length} mídias selecionadas da galeria e do telão?`)) return;
+    }
+    setBulkBusy(true);
+    try {
+      const res = await apiFetch('/api/admin/media/bulk', {
+        method: 'POST',
+        headers: {'Idempotency-Key': crypto.randomUUID()},
+        body: {media_ids: ids, action},
+      });
+      const receipts = res.succeeded ?? [];
+      if (receipts.length > 0) {
+        setItems((prev) => {
+          let next = prev;
+          for (const r of receipts) {
+            next = applyEditorialReceipt(next, r, tab);
+          }
+          return next;
+        });
+        for (const r of receipts) {
+          markConfirmed(r.media_id, r.revision, r.public_version, action);
+        }
+        void loadDiagnostics();
+      }
+      const failCount = (res.failed ?? []).length;
+      showToast(
+        failCount > 0
+          ? `${receipts.length} mídia(s) atualizada(s) (${labelOf(ACTION_LABELS, action)}); ${failCount} falha(s).`
+          : `${receipts.length} mídia(s) atualizada(s): ${labelOf(ACTION_LABELS, action)}.`
+      );
+      setSelectedIds(new Set());
+      setSelectMode(false);
+    } catch (e) {
+      if (e?.status === 401) setUser(null);
+      else showToast('Falha ao executar ação em lote.');
+    } finally {
+      setBulkBusy(false);
+    }
+  }, [selectedIds, bulkBusy, tab, loadDiagnostics, markConfirmed, showToast]);
+
+  const handleShowOnWall = useCallback(async (media) => {
+    if (!media?.id) return;
+    try {
+      await apiFetch('/api/admin/wall/commands', {
+        method: 'POST',
+        body: {
+          command_id: crypto.randomUUID(),
+          player_id: 'tv-main',
+          action: 'show_now',
+          payload: {media_id: media.id},
+        },
+      });
+      showToast('Mídia enviada para exibição imediata no telão.');
+      if (section === 'wall') void loadWallSnapshot();
+    } catch (e) {
+      showToast(e?.status === 422 ? 'Apenas mídias publicadas e visíveis podem ser enviadas ao telão.' : (e?.message || 'Falha ao enviar para o telão.'));
+    }
+  }, [section, loadWallSnapshot, showToast]);
 
   const handleWhatsAppReact = async (inboxId, emoji) => {
     try {
@@ -644,6 +751,17 @@ export default function AdminPage() {
                     </button>
                   )}
                 </div>
+                <button
+                  type="button"
+                  className={'mini-btn' + (selectMode ? ' gold' : '')}
+                  data-testid="admin-toggle-select-mode"
+                  onClick={() => {
+                    if (selectMode) clearSelection();
+                    else setSelectMode(true);
+                  }}
+                >
+                  <CheckSquare size={13} /> {selectMode ? `Selecionando (${selectedIds.size})` : 'Selecionar'}
+                </button>
                 <button type="button" className="mini-btn" onClick={() => void loadMediaInitial()}>
                   <RefreshCw size={13} /> Atualizar
                 </button>
@@ -667,12 +785,40 @@ export default function AdminPage() {
               items={items}
               scrollRef={scrollRef}
               pendingIds={pendingIds}
+              confirmedMap={confirmedMap}
+              selectMode={selectMode}
+              selectedIds={selectedIds}
+              onToggleSelect={toggleSelectId}
               hasMore={hasMore}
               loadingMore={loadingMore}
               onLoadMore={loadMoreMedia}
               onQuickAction={handleMediaAction}
+              onShowOnWall={handleShowOnWall}
               onOpenModal={(id, mode) => setModalState({id, mode})}
             />
+
+            {selectMode && selectedIds.size > 0 && (
+              <div className="adm-bulk-bar" data-testid="admin-bulk-bar" role="region" aria-label="Ações coletivas">
+                <strong>{selectedIds.size} selecionada(s)</strong>
+                <div className="admin-row-wrap">
+                  <button type="button" className="mini-btn" disabled={bulkBusy} onClick={() => void handleBulkAction('hide')}>
+                    <EyeOff size={13} /> Ocultar
+                  </button>
+                  <button type="button" className="mini-btn" disabled={bulkBusy} onClick={() => void handleBulkAction('restore')}>
+                    <Eye size={13} /> Restaurar
+                  </button>
+                  <button type="button" className="mini-btn gold" disabled={bulkBusy} onClick={() => void handleBulkAction('feature')}>
+                    <Star size={13} /> Destacar
+                  </button>
+                  <button type="button" className="mini-btn" disabled={bulkBusy} onClick={() => void handleBulkAction('unfeature')}>
+                    Retirar destaque
+                  </button>
+                  <button type="button" className="mini-btn" disabled={bulkBusy} onClick={clearSelection}>
+                    <X size={13} /> Limpar
+                  </button>
+                </div>
+              </div>
+            )}
           </>
         )}
 
@@ -751,6 +897,7 @@ export default function AdminPage() {
           templates={templates}
           onClose={() => setModalState(null)}
           onAction={handleMediaAction}
+          onShowOnWall={handleShowOnWall}
           onReact={handleWhatsAppReact}
           onReply={handleWhatsAppReply}
         />

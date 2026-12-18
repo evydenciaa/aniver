@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace App\Modules\Operations\Http\Controllers;
 
+use App\Modules\Media\Support\MediaVisibilityScope;
 use App\Modules\Operations\Models\Event;
 use App\Modules\Operations\Services\AuditLogService;
 use App\Modules\Publication\Services\ReconcilerService;
@@ -36,14 +37,9 @@ class DiagnosticsController
             ->pluck('total', 'processing_status')
             ->all();
 
-        $published = (int) DB::table('media')
-            ->join('media_editorial', 'media_editorial.media_id', '=', 'media.id')
-            ->where('media.event_id', $event->id)
-            ->whereNotNull('media.first_published_at')
-            ->where('media.processing_status', 'ready')
-            ->where('media.safety_status', 'approved')
-            ->where('media_editorial.hidden', false)
-            ->count();
+        $publicCounts = MediaVisibilityScope::publicCounts($event->id);
+        $published = $publicCounts['all'];
+        $featured = $publicCounts['featured'];
 
         $hidden = (int) DB::table('media')
             ->join('media_editorial', 'media_editorial.media_id', '=', 'media.id')
@@ -51,11 +47,8 @@ class DiagnosticsController
             ->where('media_editorial.hidden', true)
             ->count();
 
-        $featured = (int) DB::table('media')
-            ->join('media_editorial', 'media_editorial.media_id', '=', 'media.id')
-            ->where('media.event_id', $event->id)
-            ->where('media_editorial.featured', true)
-            ->where('media_editorial.hidden', false)
+        $totalAll = (int) DB::table('media')
+            ->where('event_id', $event->id)
             ->count();
 
         $queues = [];
@@ -122,7 +115,10 @@ class DiagnosticsController
                 'used_bytes' => $event->used_bytes,
             ],
             'media' => [
+                'total' => $totalAll,
                 'published' => $published,
+                'published_images' => $publicCounts['image'],
+                'published_videos' => $publicCounts['video'],
                 'featured' => $featured,
                 'hidden' => $hidden,
                 'processing' => $processing,

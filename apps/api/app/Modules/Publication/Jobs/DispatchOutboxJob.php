@@ -43,11 +43,14 @@ class DispatchOutboxJob implements ShouldQueue
                 return null;
             }
 
+            $nextAttempts = (int) $item->attempts + 1;
             DB::table('outbox')->where('id', $item->id)->update([
                 'state' => 'processing',
-                'attempts' => (int) $item->attempts + 1,
+                'attempts' => $nextAttempts,
                 'lease_until' => now()->addSeconds(30),
             ]);
+
+            $item->claimed_attempts = $nextAttempts;
 
             return $item;
         });
@@ -56,6 +59,7 @@ class DispatchOutboxJob implements ShouldQueue
             return;
         }
 
+        $claimedAttempts = (int) $row->claimed_attempts;
         $queueWaitMs = $row->created_at
             ? max(0, (int) round(Carbon::parse((string) $row->created_at)->diffInMilliseconds(now())))
             : null;
@@ -68,31 +72,40 @@ class DispatchOutboxJob implements ShouldQueue
                 event(new EventChangedBroadcast($event->slug, (string) $row->kind, $payload));
             }
 
-            DB::table('outbox')->where('id', $row->id)->update([
-                'state' => 'sent',
-                'sent_at' => now(),
-                'lease_until' => null,
-                'last_error' => null,
-            ]);
+            $updated = DB::table('outbox')
+                ->where('id', $row->id)
+                ->where('state', 'processing')
+                ->where('attempts', $claimedAttempts)
+                ->update([
+                    'state' => 'sent',
+                    'sent_at' => now(),
+                    'lease_until' => null,
+                    'last_error' => null,
+                ]);
 
-            $audit->record('realtime', 'dispatched', 'info', [
-                'kind' => (string) $row->kind,
-                'operation' => $payload['operation'] ?? null,
-                'change_sequence' => $payload['change_sequence'] ?? null,
-                'queue_wait_ms' => $queueWaitMs,
-                'attempts' => (int) $row->attempts + 1,
-            ], (int) $row->event_id, is_string($payload['public_id'] ?? null) ? $payload['public_id'] : null, durationMs: (int) round((microtime(true) - $startedAt) * 1000));
+            if ($updated === 1) {
+                $audit->record('realtime', 'dispatched', 'info', [
+                    'kind' => (string) $row->kind,
+                    'operation' => $payload['operation'] ?? null,
+                    'change_sequence' => $payload['change_sequence'] ?? null,
+                    'queue_wait_ms' => $queueWaitMs,
+                    'attempts' => $claimedAttempts,
+                ], (int) $row->event_id, is_string($payload['public_id'] ?? null) ? $payload['public_id'] : null, durationMs: (int) round((microtime(true) - $startedAt) * 1000));
+            }
         } catch (Throwable $e) {
-            $attempts = (int) $row->attempts + 1;
-            DB::table('outbox')->where('id', $row->id)->update([
-                'state' => $attempts >= 10 ? 'failed' : 'pending',
-                'lease_until' => null,
-                'available_at' => now()->addSeconds(min(60, $attempts * 5)),
-                'last_error' => mb_substr($e->getMessage(), 0, 500),
-            ]);
+            DB::table('outbox')
+                ->where('id', $row->id)
+                ->where('state', 'processing')
+                ->where('attempts', $claimedAttempts)
+                ->update([
+                    'state' => $claimedAttempts >= 10 ? 'failed' : 'pending',
+                    'lease_until' => null,
+                    'available_at' => now()->addSeconds(min(60, $claimedAttempts * 5)),
+                    'last_error' => mb_substr($e->getMessage(), 0, 500),
+                ]);
             $audit->record('realtime', 'dispatch_failed', 'error', [
                 'kind' => (string) $row->kind,
-                'attempts' => $attempts,
+                'attempts' => $claimedAttempts,
                 'queue_wait_ms' => $queueWaitMs,
                 'error' => mb_substr($e->getMessage(), 0, 220),
             ], (int) $row->event_id, durationMs: (int) round((microtime(true) - $startedAt) * 1000));

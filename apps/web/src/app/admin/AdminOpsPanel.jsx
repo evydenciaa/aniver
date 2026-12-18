@@ -211,8 +211,13 @@ export function AdminOpsPanel({
                 <div style={{flex: 1, minWidth: 0}}>
                   <div className="admin-row-wrap">
                     <span className="state-pill">{labelOf(WA_KIND_LABELS, m.kind)}</span>
-                    {m.sender_name && <span className="state-pill">{m.sender_name}</span>}
-                    {m.from_me && <span className="state-pill" data-s="published">próprio celular</span>}
+                    {m.group_context && <span className="state-pill">{m.group_context}</span>}
+                    {m.sender_name ? (
+                      <span className="state-pill">{m.sender_name}</span>
+                    ) : m.sender_tag && !m.from_me ? (
+                      <span className="state-pill">Participante {m.sender_tag}</span>
+                    ) : null}
+                    {m.from_me && <span className="state-pill" data-s="published">Conta própria</span>}
                     {m.last_intent && (
                       <span
                         className="state-pill"
@@ -425,8 +430,10 @@ export function AdminOpsPanel({
                     </div>
                     <small className="muted">{formatSaoPauloCompact(log.created_at)}</small>
                   </div>
-                  {(friendlyCtx || log.media_public_id) && (
+                  {(friendlyCtx || log.media_public_id || log.actor_username) && (
                     <div className="audit-meta small muted">
+                      {log.actor_username && <span>Operador: {log.actor_name || log.actor_username}</span>}
+                      {log.actor_username && (friendlyCtx || log.media_public_id) && ' · '}
                       {friendlyCtx}
                       {log.media_public_id && (friendlyCtx ? ' · ' : '')}
                       {log.media_public_id && <span>código {log.media_public_id.slice(0, 10)}</span>}

@@ -1,5 +1,6 @@
 import React from 'react';
 import {Monitor, Pause, Play, SkipForward, SlidersHorizontal, Trash2, Tv} from 'lucide-react';
+import {formatSaoPauloCompact} from './admin-media-store.js';
 import {
   WALL_COMMAND_LABELS,
   WALL_COMMAND_STATUS_LABELS,
@@ -100,7 +101,10 @@ export function AdminWallPanel({wallSnap, onPatchWall, onSendCommand, onPairWall
       ) : (
         wallSnap.reported_sessions.map((s) => (
           <div key={s.session_id} className="policy-box" style={{justifyContent: 'space-between'}}>
-            <span>{s.player_id === 'tv-main' ? 'TV Principal' : s.player_id} · sinal #{s.heartbeat_seq} · há {s.age_seconds}s</span>
+            <span>
+              {s.player_id === 'tv-main' ? 'TV Principal' : s.player_id} · sinal #{s.heartbeat_seq} · há {s.age_seconds}s
+              {s.last_seen_at ? ` (${formatSaoPauloCompact(s.last_seen_at)})` : ''}
+            </span>
             <span className="state-pill" data-s={s.health === 'online' ? 'published' : 'failed'}>
               {labelOf(WALL_HEALTH_LABELS, s.health)}
             </span>
@@ -115,6 +119,7 @@ export function AdminWallPanel({wallSnap, onPatchWall, onSendCommand, onPairWall
             <div key={c.command_id} className="policy-box" style={{justifyContent: 'space-between'}}>
               <span>
                 {c.player_id === 'tv-main' ? 'TV Principal' : c.player_id} · {labelOf(WALL_COMMAND_LABELS, c.action)}
+                {c.created_at ? ` · ${formatSaoPauloCompact(c.created_at)}` : ''}
               </span>
               <span className="state-pill" data-s={c.status === 'acknowledged' ? 'published' : c.status === 'failed' ? 'failed' : 'processing'}>
                 {labelOf(WALL_COMMAND_STATUS_LABELS, c.status)}

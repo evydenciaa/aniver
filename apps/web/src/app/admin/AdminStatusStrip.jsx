@@ -10,7 +10,7 @@ export function AdminStatusStrip({diag, waStatus, onSelectTab}) {
 
   return (
     <section className="adm-status-strip" data-testid="admin-status-strip" aria-label="Indicadores operacionais">
-      <button type="button" className="adm-kpi" onClick={() => onSelectTab?.('all')}>
+      <button type="button" className="adm-kpi" onClick={() => onSelectTab?.('published')}>
         <CheckCircle2 size={14} />
         <strong>{m.published ?? 0}</strong>
         <span>Publicadas</span>

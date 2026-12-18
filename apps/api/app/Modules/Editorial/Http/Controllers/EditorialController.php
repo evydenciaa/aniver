@@ -5,10 +5,11 @@ namespace App\Modules\Editorial\Http\Controllers;
 
 use App\Modules\Editorial\Services\EditorialService;
 use App\Modules\Media\Services\ProjectionBuilder;
+use App\Modules\Media\Support\MediaVisibilityScope;
 use App\Modules\Operations\Models\Event;
+use App\Modules\Operations\Support\TimestampFormatter;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -55,12 +56,10 @@ class EditorialController
         }
 
         if ($tab === 'published') {
-            $query->whereNotNull('media.first_published_at')
-                ->where('media.processing_status', 'ready')
-                ->where('media.safety_status', 'approved')
-                ->where('media_editorial.hidden', false);
+            MediaVisibilityScope::applyPublicVisible($query, $event->id);
         } elseif ($tab === 'featured') {
-            $query->where('media_editorial.featured', true)->where('media_editorial.hidden', false);
+            MediaVisibilityScope::applyPublicVisible($query, $event->id)
+                ->where('media_editorial.featured', true);
         } elseif ($tab === 'hidden') {
             $query->where('media_editorial.hidden', true);
         } elseif ($tab === 'processing') {
@@ -178,6 +177,65 @@ class EditorialController
         }
     }
 
+    /**
+     * Bulk moderation action (up to 50 items per request).
+     * Delegates item-by-item to EditorialService::mutate() with deterministic per-item
+     * operation_id so idempotency, editorial_audit, change_log, and outbox remain 100% consistent.
+     */
+    public function bulkAction(Request $request): JsonResponse
+    {
+        $event = Event::current();
+        if ($event === null) {
+            return response()->json(['error' => 'event_unavailable'], 503);
+        }
+
+        $data = $request->validate([
+            'media_ids' => ['required', 'array', 'min:1', 'max:50'],
+            'media_ids.*' => ['required', 'string', 'max:40'],
+            'action' => ['required', 'in:hide,restore,feature,unfeature'],
+            'operation_id' => ['nullable', 'string', 'max:80'],
+        ]);
+
+        $batchOpId = (string) ($request->header('Idempotency-Key')
+            ?: ($data['operation_id'] ?? Str::uuid()->toString()));
+        $actorId = (int) $request->user()->id;
+        $action = (string) $data['action'];
+        $uniqueIds = array_values(array_unique(array_map('strval', $data['media_ids'])));
+
+        $succeeded = [];
+        $failed = [];
+        foreach ($uniqueIds as $publicId) {
+            $itemOpId = substr($batchOpId, 0, 75).':'.$publicId;
+            try {
+                $succeeded[] = $this->editorial->mutate(
+                    $event->id,
+                    $publicId,
+                    $actorId,
+                    $itemOpId,
+                    $action,
+                    null,
+                );
+            } catch (RuntimeException $e) {
+                $code = (int) $e->getCode();
+                if ($code < 400 || $code > 599) {
+                    $code = 422;
+                }
+                $failed[] = [
+                    'media_id' => $publicId,
+                    'error' => $e->getMessage(),
+                    'status' => $code,
+                ];
+            }
+        }
+
+        return response()->json([
+            'ok' => $failed === [],
+            'action' => $action,
+            'succeeded' => $succeeded,
+            'failed' => $failed,
+        ]);
+    }
+
     private function baseQuery(int $eventId)
     {
         return DB::table('media')
@@ -209,6 +267,9 @@ class EditorialController
                 'media_sources.whatsapp_inbox_id',
                 'inbox_messages.sender_name as wa_sender_name',
                 'inbox_messages.from_me as wa_from_me',
+                'inbox_messages.participant as wa_participant',
+                'inbox_messages.sender_alt as wa_sender_alt',
+                'inbox_messages.group_id as wa_group_id',
                 'inbox_messages.provider_sent_at as wa_sent_at',
                 'inbox_messages.received_at as wa_received_at',
                 'upload_files.original_name_private as manual_filename',
@@ -259,12 +320,34 @@ class EditorialController
             $inboxId = $row->whatsapp_inbox_id !== null ? (int) $row->whatsapp_inbox_id : null;
             $intent = $inboxId !== null ? ($waIntents[$inboxId] ?? null) : null;
             $isWa = (string) $row->source_kind === 'whatsapp';
+            $isFromMe = $isWa && (bool) ($row->wa_from_me ?? false);
+
+            $operatorName = is_string($row->manual_actor_name) && trim($row->manual_actor_name) !== ''
+                ? trim($row->manual_actor_name)
+                : null;
+            $operatorUsername = is_string($row->manual_actor_username) && trim($row->manual_actor_username) !== ''
+                ? trim($row->manual_actor_username)
+                : null;
 
             $senderName = $isWa
                 ? (is_string($row->wa_sender_name) && trim($row->wa_sender_name) !== '' ? trim($row->wa_sender_name) : null)
-                : (is_string($row->manual_actor_name) && trim($row->manual_actor_name) !== ''
-                    ? trim($row->manual_actor_name)
-                    : (is_string($row->manual_actor_username) && trim($row->manual_actor_username) !== '' ? trim($row->manual_actor_username) : null));
+                : ($operatorName ?? $operatorUsername);
+
+            $senderRole = $isWa
+                ? ($isFromMe ? 'own_account' : 'participant')
+                : 'operator';
+
+            // Safe masked last-4 tag for unnamed WhatsApp participants ONLY in authenticated admin view (never full JID/phone)
+            $senderTag = null;
+            if ($isWa && !$isFromMe) {
+                $rawId = (is_string($row->wa_sender_alt) && $row->wa_sender_alt !== '')
+                    ? $row->wa_sender_alt
+                    : (is_string($row->wa_participant) ? $row->wa_participant : '');
+                $digits = preg_replace('/\D+/', '', explode('@', $rawId)[0] ?? '');
+                if (is_string($digits) && strlen($digits) >= 4) {
+                    $senderTag = '••'.substr($digits, -4);
+                }
+            }
 
             $receivedRaw = $isWa
                 ? ($row->wa_received_at ?? $row->created_at)
@@ -273,8 +356,13 @@ class EditorialController
             $items[] = array_merge($projected[$idx], [
                 'cursorId' => (int) $row->id,
                 'sourceKind' => (string) $row->source_kind,
+                'senderRole' => $senderRole,
                 'senderName' => $senderName,
-                'senderFromMe' => $isWa ? (bool) ($row->wa_from_me ?? false) : false,
+                'senderTag' => $senderTag,
+                'senderFromMe' => $isFromMe,
+                'groupContext' => $isWa && !empty($row->wa_group_id) ? 'Grupo autorizado' : null,
+                'operatorName' => !$isWa ? $operatorName : null,
+                'operatorUsername' => !$isWa ? $operatorUsername : null,
                 'originalFilename' => !$isWa && is_string($row->manual_filename) ? $row->manual_filename : null,
                 'whatsappInboxId' => $inboxId,
                 'reactionState' => $intent ? (string) $intent->state : null,
@@ -283,28 +371,16 @@ class EditorialController
                 'safetyStatus' => (string) $row->safety_status,
                 'editorialRevision' => (int) $row->editorial_revision,
                 'errorCode' => $row->error_code,
-                'createdAt' => $this->toIso($row->created_at),
+                'createdAt' => TimestampFormatter::toIso8601($row->created_at),
                 'timestamps' => [
-                    'capturedAt' => $this->toIso($row->captured_at),
-                    'sentAt' => $isWa ? $this->toIso($row->wa_sent_at) : null,
-                    'receivedAt' => $this->toIso($receivedRaw),
-                    'publishedAt' => $this->toIso($row->first_published_at),
+                    'capturedAt' => TimestampFormatter::toIso8601($row->captured_at),
+                    'sentAt' => $isWa ? TimestampFormatter::toIso8601($row->wa_sent_at) : null,
+                    'receivedAt' => TimestampFormatter::toIso8601($receivedRaw),
+                    'publishedAt' => TimestampFormatter::toIso8601($row->first_published_at),
                 ],
             ]);
         }
 
         return $items;
-    }
-
-    private function toIso(mixed $value): ?string
-    {
-        if ($value === null || $value === '') {
-            return null;
-        }
-        try {
-            return Carbon::parse((string) $value)->utc()->toIso8601String();
-        } catch (\Throwable) {
-            return (string) $value;
-        }
     }
 }

@@ -7,6 +7,8 @@ import {
   formatSaoPauloCompact,
   formatSaoPauloFull,
   getSenderDisplay,
+  getSenderRoleInfo,
+  isIncomingStale,
   mergeAdminItems,
   replaceAdminItem,
 } from '../src/app/admin/admin-media-store.js';
@@ -122,4 +124,40 @@ test('ADM09/ADM10/ADM15: 3000-item incremental merge preserves object references
   assert.equal(refresh[1].featured, true);
   assert.strictEqual(refresh[2], big[1]);
   assert.ok(elapsed < 100, `3000-item merge took ${elapsed.toFixed(1)}ms (expected < 100ms)`);
+});
+
+test('Phase 3.1/3.2/3.4: role badges, Safari PG timestamp normalization, and stale-poll monotonic guard', () => {
+  // Legacy PostgreSQL space-separated timestamptz must normalize cleanly to America/Sao_Paulo
+  assert.equal(formatSaoPauloCompact('2026-12-17 11:30:33+00'), '17/12 08:30');
+  assert.equal(formatSaoPauloFull('2026-12-17 11:30:33+00'), '17/12/2026 08:30:33');
+
+  // Distinct sender roles: own_account, participant, operator
+  const ownRole = getSenderRoleInfo({sourceKind: 'whatsapp', senderFromMe: true, groupContext: 'Grupo autorizado'});
+  assert.equal(ownRole.role, 'own_account');
+  assert.equal(ownRole.badgeLabel, 'Conta própria');
+
+  const partRole = getSenderRoleInfo({sourceKind: 'whatsapp', senderFromMe: false, groupContext: 'Grupo autorizado'});
+  assert.equal(partRole.role, 'participant');
+  assert.equal(partRole.badgeLabel, 'Grupo WA');
+
+  const opRole = getSenderRoleInfo({sourceKind: 'manual', operatorUsername: 'admin'});
+  assert.equal(opRole.role, 'operator');
+  assert.match(opRole.fullLabel, /@admin/);
+
+  assert.equal(
+    getSenderDisplay({sourceKind: 'whatsapp', senderName: null, senderFromMe: false, senderTag: '••3954'}),
+    'Participante ••3954'
+  );
+
+  // Stale in-flight poll (rev 0, hidden=false) MUST NOT clobber confirmed receipt (rev 1, hidden=true)
+  const confirmed = makeItem(10, {hidden: true, editorialRevision: 1, version: 2});
+  const stalePoll = makeItem(10, {hidden: false, editorialRevision: 0, version: 1});
+  assert.equal(isIncomingStale(confirmed, stalePoll), true);
+  const afterPoll = mergeAdminItems([confirmed], [stalePoll], 'prepend');
+  assert.equal(afterPoll[0].hidden, true);
+  assert.equal(afterPoll[0].editorialRevision, 1);
+
+  const afterReplaceStale = replaceAdminItem([confirmed], stalePoll, 'all');
+  assert.equal(afterReplaceStale[0].hidden, true);
+  assert.equal(afterReplaceStale[0].editorialRevision, 1);
 });

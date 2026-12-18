@@ -4,7 +4,15 @@ import {PartyBrand, Ornaments, formatEventTitle} from '../../design-system/Party
 import {QrSvg} from '../../design-system/QrSvg.jsx';
 import {Slideshow} from '../../features/wall/engine/slideshow.js';
 import {apiFetch} from '../api/client.js';
-import {applyDelta, applySnapshot, connectRealtime, createStoreState, toVisibleList} from '../store/media-store.js';
+import {
+  applyDelta,
+  applySnapshot,
+  connectRealtime,
+  createCommandLedger,
+  createHeartbeatTracker,
+  createStoreState,
+  toVisibleList,
+} from '../store/media-store.js';
 
 const PAIR_KEY = 'aniver_wall_session_v1';
 
@@ -32,7 +40,16 @@ export default function WallPage() {
   const hostRef = useRef(null);
   const playerRef = useRef(null);
   const watermarkRef = useRef(0);
-  const hbSeqRef = useRef(0);
+  const hbTrackerRef = useRef(null);
+  if (!hbTrackerRef.current) {
+    hbTrackerRef.current = createHeartbeatTracker(typeof localStorage !== 'undefined' ? localStorage : null);
+  }
+  const cmdLedgerRef = useRef(null);
+  if (!cmdLedgerRef.current) {
+    cmdLedgerRef.current = createCommandLedger(typeof sessionStorage !== 'undefined' ? sessionStorage : null);
+  }
+  const syncInFlightRef = useRef(false);
+  const syncRerunRef = useRef(false);
   const statusRef = useRef(status);
   watermarkRef.current = store.watermark;
   statusRef.current = status;
@@ -58,21 +75,39 @@ export default function WallPage() {
   }, []);
 
   const syncChanges = useCallback(async () => {
+    if (syncInFlightRef.current) {
+      syncRerunRef.current = true;
+      return;
+    }
+    syncInFlightRef.current = true;
     try {
-      const res = await apiFetch(`/api/public/changes?after=${watermarkRef.current}&limit=100`);
-      if (res.resync_required) {
-        await loadState();
-        return;
-      }
-      const changes = res.changes ?? [];
-      if (changes.length > 0) {
-        setStore((prev) => {
-          let next = prev;
-          for (const c of changes) next = applyDelta(next, c, {fromRealtime: false});
-          return {...next, watermark: Math.max(next.watermark, Number(res.watermark) || 0), needsGapSync: false};
-        });
-      }
-    } catch {}
+      do {
+        syncRerunRef.current = false;
+        let after = watermarkRef.current;
+        let loops = 0;
+        while (loops < 10) {
+          loops += 1;
+          const res = await apiFetch(`/api/public/changes?after=${after}&limit=100`);
+          if (res.resync_required) {
+            await loadState();
+            return;
+          }
+          const changes = res.changes ?? [];
+          if (changes.length > 0) {
+            setStore((prev) => {
+              let next = prev;
+              for (const c of changes) next = applyDelta(next, c, {fromRealtime: false});
+              return {...next, watermark: Math.max(next.watermark, Number(res.watermark) || 0), needsGapSync: false};
+            });
+          }
+          after = Number(res.watermark) || after;
+          watermarkRef.current = Math.max(watermarkRef.current, after);
+          if (!res.has_more) break;
+        }
+      } while (syncRerunRef.current);
+    } catch {} finally {
+      syncInFlightRef.current = false;
+    }
   }, [loadState]);
 
   const executeRemoteCommand = useCallback(async (cmd) => {
@@ -81,20 +116,31 @@ export default function WallPage() {
     if (cmd.player_id && cmd.player_id !== paired.player_id) return;
     if (cmd.expected_session_id && cmd.expected_session_id !== paired.session_id) return;
 
+    const ledger = cmdLedgerRef.current;
+    const decision = ledger.begin(cmd.command_id);
+    if (decision === 'skip') return;
+
     let applied = true;
-    try {
-      if (cmd.action === 'pause') setSettings((s) => ({...s, paused: true}));
-      else if (cmd.action === 'resume') setSettings((s) => ({...s, paused: false}));
-      else if (cmd.action === 'skip') playerRef.current?.skipNow();
-      else if (cmd.action === 'mode' && cmd.payload?.mode) setSettings((s) => ({...s, mode: cmd.payload.mode}));
-      else if (cmd.action === 'clear_cache') await playerRef.current?.cache.clear();
-      else applied = false;
-    } catch {
-      applied = false;
+    if (decision === 'execute') {
+      try {
+        if (cmd.action === 'pause') setSettings((s) => ({...s, paused: true}));
+        else if (cmd.action === 'resume') setSettings((s) => ({...s, paused: false}));
+        else if (cmd.action === 'skip') playerRef.current?.skipNow();
+        else if (cmd.action === 'mode' && cmd.payload?.mode) setSettings((s) => ({...s, mode: cmd.payload.mode}));
+        else if (cmd.action === 'clear_cache') await playerRef.current?.cache.clear();
+        else if (cmd.action === 'show_now' && cmd.payload?.media_id) {
+          applied = Boolean(playerRef.current?.showNow?.(cmd.payload.media_id));
+        } else applied = false;
+      } catch {
+        applied = false;
+      }
+      ledger.finish(cmd.command_id, applied, false);
+    } else {
+      applied = ledger.statusOf(cmd.command_id)?.status === 'applied';
     }
 
     try {
-      await fetch(`/api/wall/commands/${encodeURIComponent(cmd.command_id)}/ack`, {
+      const ackResp = await fetch(`/api/wall/commands/${encodeURIComponent(cmd.command_id)}/ack`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -102,6 +148,9 @@ export default function WallPage() {
         },
         body: JSON.stringify({status: applied ? 'acknowledged' : 'failed'}),
       });
+      if (ackResp.ok) {
+        ledger.markAcked(cmd.command_id);
+      }
     } catch {}
   }, []);
 
@@ -164,44 +213,74 @@ export default function WallPage() {
     });
   }, [manifest?.realtime?.key, manifest?.realtime?.channel, syncChanges, executeRemoteCommand]);
 
-  // Delta fallback polling + settings refresh
+  // Delta fallback polling + online/visibility resync
   useEffect(() => {
     const id = setInterval(() => {
       void syncChanges();
     }, live ? 10000 : 2000);
-    return () => clearInterval(id);
+    const onVis = () => {
+      if (document.visibilityState === 'visible') void syncChanges();
+    };
+    const onOnline = () => {
+      void syncChanges();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('online', onOnline);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('online', onOnline);
+    };
   }, [live, syncChanges]);
 
-  // Paired official TV heartbeat loop (zero credentials in URL)
+  // Paired official TV heartbeat loop (persistent monotonic seq + automatic 409 stale_seq resync)
   useEffect(() => {
+    const sendBeat = async (paired, retried = false) => {
+      const seq = hbTrackerRef.current.next(paired.session_id);
+      const resp = await fetch('/api/wall/heartbeat', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${paired.session_token}`,
+        },
+        body: JSON.stringify({
+          heartbeat_seq: seq,
+          current_media_id: statusRef.current?.current ?? null,
+          metrics: {
+            cache_entries: statusRef.current?.cache?.entries ?? 0,
+            cache_bytes: statusRef.current?.cache?.bytes ?? 0,
+            skips: statusRef.current?.skips ?? 0,
+          },
+        }),
+      });
+      if (resp.ok) {
+        const j = await resp.json();
+        if (j.settings) setSettings((s) => ({...s, ...j.settings}));
+        for (const cmd of j.commands ?? []) {
+          await executeRemoteCommand(cmd);
+        }
+        return;
+      }
+      if (resp.status === 409) {
+        let j = null;
+        try { j = await resp.json(); } catch {}
+        if (j?.reason === 'session_replaced') {
+          try { localStorage.removeItem(PAIR_KEY); } catch {}
+          hbTrackerRef.current.clear();
+          return;
+        }
+        if (!retried && j?.reason === 'stale_seq' && Number.isFinite(Number(j.current_heartbeat_seq))) {
+          hbTrackerRef.current.fastForward(paired.session_id, Number(j.current_heartbeat_seq));
+          await sendBeat(paired, true);
+        }
+      }
+    };
+
     const tick = async () => {
       const paired = readPairedSession();
       if (!paired) return;
-      hbSeqRef.current += 1;
       try {
-        const resp = await fetch('/api/wall/heartbeat', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${paired.session_token}`,
-          },
-          body: JSON.stringify({
-            heartbeat_seq: hbSeqRef.current,
-            current_media_id: statusRef.current?.current ?? null,
-            metrics: {
-              cache_entries: statusRef.current?.cache?.entries ?? 0,
-              cache_bytes: statusRef.current?.cache?.bytes ?? 0,
-              skips: statusRef.current?.skips ?? 0,
-            },
-          }),
-        });
-        if (resp.ok) {
-          const j = await resp.json();
-          if (j.settings) setSettings((s) => ({...s, ...j.settings}));
-          for (const cmd of j.commands ?? []) {
-            await executeRemoteCommand(cmd);
-          }
-        }
+        await sendBeat(paired, false);
       } catch {}
     };
     void tick();

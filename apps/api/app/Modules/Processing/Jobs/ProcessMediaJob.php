@@ -124,22 +124,25 @@ class ProcessMediaJob implements ShouldQueue
         $queueWaitMs = $claimed['queue_wait_ms'] ?? null;
         $startedAt = microtime(true);
 
+        $shouldPublish = false;
+        $committedProcessing = false;
+
         try {
             // 2. Heavy CPU/IO processing OUTSIDE any DB lock!
             $absSource = $storage->absolutePath((string) $media->storage_key);
             $sniff = $storage->sniffAndValidate($absSource);
 
             if ($sniff['kind'] === 'video') {
-                $res = $videos->process($absSource, (int) $media->event_id, (string) $media->public_id, $this->generation);
+                $res = $videos->process($absSource, (int) $media->event_id, (string) $media->public_id, $this->generation, $fencing);
             } else {
-                $res = $images->generateVariants($absSource, (int) $media->event_id, (string) $media->public_id, $this->generation);
+                $res = $images->generateVariants($absSource, (int) $media->event_id, (string) $media->public_id, $this->generation, ImageProcessor::PROFILES, $fencing);
                 $res['duration_ms'] = null;
             }
 
             $durationMs = (int) round((microtime(true) - $startedAt) * 1000);
 
             // 3. Commit variants & state using fencing token CAS (stale worker cannot overwrite!)
-            $shouldPublish = DB::transaction(function () use ($media, $source, $fencing, $sniff, $res, $durationMs): bool {
+            $commitResult = DB::transaction(function () use ($media, $source, $fencing, $sniff, $res, $durationMs): array {
                 $run = DB::table('processing_runs')
                     ->where('media_id', $this->mediaId)
                     ->where('stage', 'process')
@@ -148,12 +151,12 @@ class ProcessMediaJob implements ShouldQueue
                     ->first();
 
                 if ($run === null || (int) $run->fencing_token !== $fencing) {
-                    return false; // Lost lease to newer worker!
+                    return ['committed' => false, 'should_publish' => false]; // Lost lease to newer worker!
                 }
 
                 $currentMedia = DB::table('media')->where('id', $this->mediaId)->lockForUpdate()->first();
                 if ($currentMedia === null || $this->generation < (int) $currentMedia->active_generation) {
-                    return false;
+                    return ['committed' => false, 'should_publish' => false];
                 }
 
                 foreach ($res['variants'] as $v) {
@@ -221,36 +224,36 @@ class ProcessMediaJob implements ShouldQueue
                         ->update(['status' => 'processed', 'updated_at' => now()]);
                 }
 
-                // Optional test failpoint: simulate worker crash right after commit, before publish dispatch (E07)
-                if (env('ANIVER_FAILPOINT_POST_PROCESS_COMMIT') === '1') {
-                    throw new RuntimeException('failpoint_post_process_commit');
-                }
-
-                return $nextSafety === 'approved';
+                return ['committed' => true, 'should_publish' => $nextSafety === 'approved'];
             });
 
-            $audit->record('processing', 'succeeded', 'info', [
-                'media_type' => $sniff['kind'],
-                'mime' => $sniff['mime'],
-                'width' => $res['width'],
-                'height' => $res['height'],
-                'duration_ms_media' => $res['duration_ms'],
-                'has_captured_at' => !empty($res['captured_at']),
-                'variant_count' => count($res['variants']),
-                'source_kind' => $source?->kind ?? 'unknown',
-                'generation' => $this->generation,
-                'queue_wait_ms' => $queueWaitMs,
-            ], (int) $media->event_id, (string) $media->public_id, $source?->whatsapp_inbox_id ? (int) $source->whatsapp_inbox_id : null, durationMs: $durationMs);
+            $committedProcessing = (bool) $commitResult['committed'];
+            $shouldPublish = (bool) $commitResult['should_publish'];
 
-            // 4. Publish immediately on dedicated publish flow (do not wait for whole batch!)
-            if ($shouldPublish) {
-                $publisher->publishIfEligible($this->mediaId);
+            if ($committedProcessing) {
+                $audit->record('processing', 'succeeded', 'info', [
+                    'media_type' => $sniff['kind'],
+                    'mime' => $sniff['mime'],
+                    'width' => $res['width'],
+                    'height' => $res['height'],
+                    'duration_ms_media' => $res['duration_ms'],
+                    'has_captured_at' => !empty($res['captured_at']),
+                    'variant_count' => count($res['variants']),
+                    'source_kind' => $source?->kind ?? 'unknown',
+                    'generation' => $this->generation,
+                    'fencing_token' => $fencing,
+                    'queue_wait_ms' => $queueWaitMs,
+                ], (int) $media->event_id, (string) $media->public_id, $source?->whatsapp_inbox_id ? (int) $source->whatsapp_inbox_id : null, durationMs: $durationMs);
+            } else {
+                // Lost fencing token to a newer worker: clean up only our isolated attempt directory
+                $storage->deleteAttemptVariants((int) $media->event_id, (string) $media->public_id, $this->generation, $fencing);
+                $audit->record('processing', 'fenced_out', 'warning', [
+                    'generation' => $this->generation,
+                    'fencing_token' => $fencing,
+                    'source_kind' => $source?->kind ?? 'unknown',
+                ], (int) $media->event_id, (string) $media->public_id, $source?->whatsapp_inbox_id ? (int) $source->whatsapp_inbox_id : null, durationMs: $durationMs);
             }
         } catch (Throwable $e) {
-            if ($e->getMessage() === 'failpoint_post_process_commit') {
-                throw $e;
-            }
-
             $code = str_contains($e->getMessage(), 'unknown_color_profile') ? 'unknown_color_profile' : 'processing_failed';
             $quarantine = $code === 'unknown_color_profile';
 
@@ -269,7 +272,7 @@ class ProcessMediaJob implements ShouldQueue
                     ->lockForUpdate()
                     ->first();
 
-                if ($run === null || (int) $run->fencing_token !== $fencing) {
+                if ($run === null || (int) $run->fencing_token !== $fencing || $run->state === 'succeeded') {
                     return;
                 }
 
@@ -283,7 +286,7 @@ class ProcessMediaJob implements ShouldQueue
                     'updated_at' => now(),
                 ]);
 
-                DB::table('media')->where('id', $this->mediaId)->update([
+                DB::table('media')->where('id', $this->mediaId)->where('processing_status', '!=', 'ready')->update([
                     'processing_status' => $terminal ? 'failed' : 'retrying',
                     'safety_status' => $quarantine ? 'quarantined' : DB::raw('safety_status'),
                     'error_code' => $code,
@@ -313,6 +316,30 @@ class ProcessMediaJob implements ShouldQueue
 
             if (!str_contains($e->getMessage(), 'unsupported_') && !str_contains($e->getMessage(), 'invalid_') && !$quarantine) {
                 throw $e;
+            }
+
+            return;
+        }
+
+        // Optional test failpoint: genuine crash AFTER processing commit, BEFORE publication (E07)
+        if (
+            $committedProcessing
+            && (env('ANIVER_FAILPOINT_POST_PROCESS_COMMIT') === '1' || config('aniver.failpoints.post_process_commit') === true)
+            && (app()->environment('testing') || config('aniver.environment') === 'e2e')
+        ) {
+            throw new RuntimeException('failpoint_post_process_commit');
+        }
+
+        // 4. Isolated publication stage: failure here NEVER reverts committed processing_status='ready'
+        // (ReconcilerService step 2 publishes stragglers cleanly).
+        if ($committedProcessing && $shouldPublish) {
+            try {
+                $publisher->publishIfEligible($this->mediaId);
+            } catch (Throwable $pubErr) {
+                $audit->record('publication', 'deferred', 'warning', [
+                    'source_kind' => $source?->kind ?? 'unknown',
+                    'error' => mb_substr($pubErr->getMessage(), 0, 240),
+                ], (int) $media->event_id, (string) $media->public_id, $source?->whatsapp_inbox_id ? (int) $source->whatsapp_inbox_id : null);
             }
         }
     }

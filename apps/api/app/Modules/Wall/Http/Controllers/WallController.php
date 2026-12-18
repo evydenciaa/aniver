@@ -4,8 +4,11 @@ declare(strict_types=1);
 namespace App\Modules\Wall\Http\Controllers;
 
 use App\Modules\Media\Services\ProjectionBuilder;
+use App\Modules\Media\Support\MediaVisibilityScope;
 use App\Modules\Operations\Models\Event;
 use App\Modules\Operations\Services\EventCacheService;
+use App\Modules\Operations\Services\SafeQueueDispatcher;
+use App\Modules\Operations\Support\TimestampFormatter;
 use App\Modules\Publication\Jobs\DispatchOutboxJob;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -13,12 +16,14 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Symfony\Component\HttpFoundation\Response;
+use Throwable;
 
 class WallController
 {
     public function __construct(
         private readonly ProjectionBuilder $projections,
         private readonly EventCacheService $eventCache,
+        private readonly SafeQueueDispatcher $dispatcher,
     ) {}
 
     public function publicState(Request $request): Response
@@ -49,19 +54,20 @@ class WallController
             ]);
         }
 
-        $jsonBody = Cache::remember("wall_state_json:{$eventId}:{$wm}:{$rev}", 60, function () use ($eventId): string {
+        $cacheKey = "wall_state_json:{$eventId}:{$wm}:{$rev}";
+        $slug = (string) ($event['slug'] ?? config('aniver.event_slug', 'aniver-2026'));
+
+        $jsonBody = $this->eventCache->getRaw($cacheKey);
+        if ($jsonBody === null) {
+            $epochBefore = $this->eventCache->epochForSlug($slug);
             $state = DB::transaction(function () use ($eventId): array {
                 $watermark = (int) (DB::table('event_counters')->where('event_id', $eventId)->value('last_change_seq') ?? 0);
                 $settings = DB::table('wall_settings')->where('event_id', $eventId)->first();
 
-                $rows = DB::table('media')
-                    ->join('media_editorial', 'media_editorial.media_id', '=', 'media.id')
-                    ->where('media.event_id', $eventId)
-                    ->whereNotNull('media.published_sequence')
-                    ->whereNotNull('media.first_published_at')
-                    ->where('media.processing_status', 'ready')
-                    ->where('media.safety_status', 'approved')
-                    ->where('media_editorial.hidden', false)
+                $rows = MediaVisibilityScope::applyPublicVisible(
+                    DB::table('media')->join('media_editorial', 'media_editorial.media_id', '=', 'media.id'),
+                    $eventId
+                )
                     ->orderByDesc('media.published_sequence')
                     ->limit(500)
                     ->select([
@@ -102,8 +108,14 @@ class WallController
                 ];
             });
 
-            return (string) json_encode($state, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-        });
+            $jsonBody = (string) json_encode($state, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            $actualWm = (int) $state['watermark'];
+            $actualRev = (int) $state['settings']['revision'];
+            $etag = "W/\"ws-{$eventId}-{$actualWm}-{$actualRev}\"";
+            if ($actualWm === $wm && $actualRev === $rev) {
+                $this->eventCache->putRawIfFresh($cacheKey, $slug, $epochBefore, $jsonBody, 60);
+            }
+        }
 
         return response($jsonBody, 200, [
             'Content-Type' => 'application/json',
@@ -192,13 +204,13 @@ class WallController
             'metrics' => ['nullable', 'array'],
         ]);
 
-        $accepted = DB::transaction(function () use ($session, $data): bool {
+        $outcome = DB::transaction(function () use ($session, $data): array {
             $locked = DB::table('wall_player_sessions')->where('id', (int) $session->id)->lockForUpdate()->first();
             if ($locked === null || $locked->status === 'replaced') {
-                return false;
+                return ['accepted' => false, 'reason' => 'session_replaced', 'current_heartbeat_seq' => (int) ($locked->heartbeat_seq ?? 0)];
             }
             if ((int) $data['heartbeat_seq'] <= (int) $locked->heartbeat_seq) {
-                return false;
+                return ['accepted' => false, 'reason' => 'stale_seq', 'current_heartbeat_seq' => (int) $locked->heartbeat_seq];
             }
 
             DB::table('wall_player_sessions')->where('id', (int) $locked->id)->update([
@@ -211,11 +223,15 @@ class WallController
                 'updated_at' => now(),
             ]);
 
-            return true;
+            return ['accepted' => true, 'reason' => null, 'current_heartbeat_seq' => (int) $data['heartbeat_seq']];
         });
 
-        if (!$accepted) {
-            return response()->json(['error' => 'stale_heartbeat_or_session'], 409);
+        if (!$outcome['accepted']) {
+            return response()->json([
+                'error' => 'stale_heartbeat_or_session',
+                'reason' => $outcome['reason'],
+                'current_heartbeat_seq' => $outcome['current_heartbeat_seq'],
+            ], 409);
         }
 
         $settings = DB::table('wall_settings')->where('event_id', (int) $session->event_id)->first();
@@ -294,7 +310,7 @@ class WallController
                     'player_id' => $s->player_id,
                     'session_epoch' => (int) $s->session_epoch,
                     'heartbeat_seq' => (int) $s->heartbeat_seq,
-                    'last_seen_at' => (string) $s->last_seen_at,
+                    'last_seen_at' => TimestampFormatter::toIso8601($s->last_seen_at),
                     'age_seconds' => $ageSec,
                     'health' => $health,
                     'current_media_id' => $s->current_media_id,
@@ -306,7 +322,17 @@ class WallController
             ->where('event_id', $event->id)
             ->orderByDesc('id')
             ->limit(10)
-            ->get(['command_id', 'player_id', 'action', 'status', 'acknowledged_at', 'created_at']);
+            ->get(['command_id', 'player_id', 'action', 'payload_json', 'status', 'acknowledged_at', 'created_at'])
+            ->map(static fn ($c) => [
+                'command_id' => (string) $c->command_id,
+                'player_id' => (string) $c->player_id,
+                'action' => (string) $c->action,
+                'payload' => $c->payload_json ? json_decode((string) $c->payload_json, true) : null,
+                'status' => (string) $c->status,
+                'acknowledged_at' => TimestampFormatter::toIso8601($c->acknowledged_at),
+                'created_at' => TimestampFormatter::toIso8601($c->created_at),
+            ])
+            ->values();
 
         return response()->json([
             'desired' => $settings,
@@ -376,10 +402,19 @@ class WallController
             return response()->json(['error' => 'revision_conflict', 'current' => $res['current']], 409);
         }
 
-        $this->eventCache->invalidate((int) $event->id, (string) $event->slug);
+        try {
+            $this->eventCache->invalidate((int) $event->id, (string) $event->slug);
+        } catch (Throwable) {
+            // Committed DB settings remain authoritative
+        }
 
         if (!empty($res['outbox_id'])) {
-            DispatchOutboxJob::dispatch((int) $res['outbox_id'])->onQueue('realtime');
+            $this->dispatcher->dispatch(
+                new DispatchOutboxJob((int) $res['outbox_id']),
+                'realtime',
+                'realtime',
+                (int) $event->id,
+            );
         }
 
         return response()->json(['settings' => $res['settings']]);
@@ -396,11 +431,30 @@ class WallController
             'command_id' => ['nullable', 'string', 'max:120'],
             'player_id' => ['required', 'string', 'max:80'],
             'expected_session_id' => ['nullable', 'integer'],
-            'action' => ['required', 'in:pause,resume,skip,mode,clear_cache'],
+            'action' => ['required', 'in:pause,resume,skip,mode,clear_cache,show_now'],
             'payload' => ['nullable', 'array'],
         ]);
 
-        $commandId = $data['command_id'] ?? Str::uuid()->toString();
+        // Fail-closed validation for immediate wall display: ONLY published, approved, visible media may be shown
+        if ($data['action'] === 'show_now') {
+            $targetMediaId = is_string($data['payload']['media_id'] ?? null) ? trim($data['payload']['media_id']) : '';
+            if ($targetMediaId === '' || strlen($targetMediaId) > 40) {
+                return response()->json(['error' => 'missing_media_id'], 422);
+            }
+            $eligible = MediaVisibilityScope::applyPublicVisible(
+                DB::table('media')->join('media_editorial', 'media_editorial.media_id', '=', 'media.id'),
+                $event->id
+            )
+                ->where('media.public_id', $targetMediaId)
+                ->exists();
+
+            if (!$eligible) {
+                return response()->json(['error' => 'media_not_eligible_for_wall'], 422);
+            }
+            $data['payload'] = ['media_id' => $targetMediaId];
+        }
+
+        $commandId = (string) ($data['command_id'] ?? $request->header('Idempotency-Key') ?: Str::uuid()->toString());
 
         $out = DB::transaction(function () use ($event, $request, $data, $commandId): array {
             $existing = DB::table('wall_commands')->where('command_id', $commandId)->first();
@@ -443,7 +497,12 @@ class WallController
         });
 
         if ($out['outbox_id'] !== null) {
-            DispatchOutboxJob::dispatch((int) $out['outbox_id'])->onQueue('realtime');
+            $this->dispatcher->dispatch(
+                new DispatchOutboxJob((int) $out['outbox_id']),
+                'realtime',
+                'realtime',
+                (int) $event->id,
+            );
         }
 
         return response()->json(['command' => $out['command']], 202);

@@ -83,19 +83,18 @@ export default function LiveBulkUpload({eventAutoPublish = false, onMediaMutated
       endpoint: '/api/admin/uploads/tus',
       chunkSize: CHUNK_SIZE,
       limit: 4,
+      withCredentials: true,
       retryDelays: [0, 1000, 3000, 5000, 10000],
       removeFingerprintOnSuccess: true,
       storeFingerprintForResuming: true,
       onBeforeRequest: (req) => {
+        // Guard against duplicate XHR.setRequestHeader() calls, which concatenate values as "tok, tok"
+        if (req.getHeader?.('X-Aniver-Upload-Token')) return;
         const url = req.getURL?.() || '';
-        // Find matching token by uploadFileId in metadata or URL
         for (const meta of tokenMapRef.current.values()) {
-          if (meta.token && (url.includes(meta.uploadFileId) || req.getMethod?.() === 'POST')) {
-            // Note: POST uses per-file header set via uppy.setFileMeta / headers callback below
-            if (url.includes(meta.uploadFileId)) {
-              req.setHeader('X-Aniver-Upload-Token', meta.token);
-              break;
-            }
+          if (meta.token && url.includes(meta.uploadFileId)) {
+            req.setHeader('X-Aniver-Upload-Token', meta.token);
+            break;
           }
         }
       },

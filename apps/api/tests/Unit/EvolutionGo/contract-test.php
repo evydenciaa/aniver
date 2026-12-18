@@ -32,6 +32,8 @@ check($resDataB64['decision']==='media'&&$resDataB64['type']==='video'&&$resData
 $pMeta=fixture('P-META','image');$pMeta['data']['Info']['PushName']='  Ana Paula  ';$pMeta['data']['Info']['Timestamp']='2026-12-17T11:30:29-03:00';
 $resMeta=Contract::normalize($pMeta,$instance,$group);
 check($resMeta['senderName']==='Ana Paula'&&$resMeta['providerSentAt']==='2026-12-17T14:30:29+00:00','PushName and RFC3339 Timestamp extracted');
+$pDataPush=fixture('P-META-2','image');$pDataPush['data']['pushName']='Carlos Evento';
+check(Contract::normalize($pDataPush,$instance,$group)['senderName']==='Carlos Evento','data.pushName fallback extracted');
 $pUnavail=['event'=>'Message','instanceId'=>$instance,'data'=>['Info'=>['ID'=>'U1','IsFromMe'=>true,'IsGroup'=>false],'IsUnavailable'=>true]];
 check(Contract::normalize($pUnavail,$instance,$group,true)['reason']==='unavailable_message','unavailable placeholder classified explicitly');
 $p=fixture('P4','image');$p['data']['Info']['Chat']='200000000000000000@g.us';

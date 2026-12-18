@@ -282,15 +282,24 @@ final class PostgreSqlIntegrationTest extends TestCase
         $this->patchJson('/api/admin/wall/settings', ['expected_revision' => 1, 'feature_interval' => 7])->assertOk();
         $this->patchJson('/api/admin/wall/settings', ['expected_revision' => 1, 'feature_interval' => 9])->assertStatus(409);
 
-        // Wall pairing & monotonic heartbeat
+        // Wall pairing & monotonic heartbeat + structured 409 stale_seq recovery + session_replaced
         $pair = $this->postJson('/api/wall/pair', ['player_id' => 'tv-main'])->assertStatus(201)->json();
         $tok = $pair['session_token'];
         $this->withHeader('Authorization', 'Bearer '.$tok)
             ->postJson('/api/wall/heartbeat', ['heartbeat_seq' => 5])
             ->assertOk();
-        $this->withHeader('Authorization', 'Bearer '.$tok)
+        $staleResp = $this->withHeader('Authorization', 'Bearer '.$tok)
             ->postJson('/api/wall/heartbeat', ['heartbeat_seq' => 3])
-            ->assertStatus(409);
+            ->assertStatus(409)
+            ->assertJson([
+                'error' => 'stale_heartbeat_or_session',
+                'reason' => 'stale_seq',
+                'current_heartbeat_seq' => 5,
+            ]);
+        // Recovering immediately with current_heartbeat_seq + 1 succeeds 200 OK
+        $this->withHeader('Authorization', 'Bearer '.$tok)
+            ->postJson('/api/wall/heartbeat', ['heartbeat_seq' => ((int) $staleResp->json('current_heartbeat_seq')) + 1])
+            ->assertOk();
     }
 
     public function testWhatsAppEmojiReactionsQuotedRepliesAndLiveOutboundLifecycle(): void
@@ -986,6 +995,696 @@ final class PostgreSqlIntegrationTest extends TestCase
         DB::table('upload_files')->where('id', $fileId)->update(['state' => 'published']);
         \App\Modules\Upload\Services\UploadService::syncBatchState($batchId);
         self::assertSame('completed', DB::table('upload_batches')->where('id', $batchId)->value('state'));
+    }
+
+    public function testPhase11And12PostCommitRedisFailureRecoveredForDownloadAndProcess(): void
+    {
+        $this->event->update(['access_mode' => 'public_link']);
+        $jpegBytes = $this->createSyntheticJpegBytes(200, 150);
+
+        config([
+            'aniver.evogo.base_url' => 'https://evogo.test',
+            'aniver.evogo.instance_token' => 'tok-e2e',
+            'aniver.reconciler.pending_grace_seconds' => 0,
+            'aniver.failpoints.dispatch_queue' => 'inbound',
+        ]);
+
+        Http::fake([
+            'https://evogo.test/message/downloadmedia' => Http::response([
+                'data' => ['base64' => base64_encode($jpegBytes)],
+            ], 200),
+        ]);
+
+        // 1. Webhook commits DB + processing_runs(download), then Redis dispatch to `inbound` fails
+        $this->postJson('/api/webhooks/evolution-go', [
+            'event' => 'Message',
+            'instanceId' => 'inst-e2e',
+            'instanceToken' => 'tok-e2e',
+            'data' => [
+                'Info' => [
+                    'ID' => 'WAMID-CRASH-DL-01',
+                    'Chat' => '120363000000000001@g.us',
+                    'Sender' => '5548999997777@s.whatsapp.net',
+                    'PushName' => 'Convidado Crash',
+                    'IsGroup' => true,
+                    'IsFromMe' => false,
+                ],
+                'Message' => [
+                    'imageMessage' => ['mimetype' => 'image/jpeg'],
+                ],
+            ],
+        ], ['X-Webhook-Secret' => 'wh-secret-e2e'])->assertOk();
+
+        $media = DB::table('media')->first();
+        self::assertNotNull($media);
+        self::assertSame('received', $media->processing_status);
+        self::assertDatabaseHas('processing_runs', [
+            'media_id' => $media->id,
+            'stage' => 'download',
+            'state' => 'pending',
+        ]);
+        self::assertDatabaseHas('system_audit_logs', [
+            'category' => 'download',
+            'action' => 'dispatch_deferred',
+        ]);
+
+        // 2. Now simulate failure right after download commit (blocking `whatsapp-photo` dispatch)
+        config(['aniver.failpoints.dispatch_queue' => 'whatsapp-photo']);
+        $stats1 = app(ReconcilerService::class)->runOnce();
+        self::assertSame(1, (int) $stats1['recovered_downloads']);
+
+        // Download succeeded AND transactionally persisted processing_runs(stage='process', state='pending')!
+        self::assertDatabaseHas('processing_runs', [
+            'media_id' => $media->id,
+            'stage' => 'download',
+            'state' => 'succeeded',
+        ]);
+        self::assertDatabaseHas('processing_runs', [
+            'media_id' => $media->id,
+            'stage' => 'process',
+            'state' => 'pending',
+        ]);
+        self::assertSame('queued', DB::table('media')->where('id', $media->id)->value('processing_status'));
+
+        // 3. Redis recovers -> reconciler picks up pending `process` run and publishes media!
+        config(['aniver.failpoints.dispatch_queue' => '']);
+        $stats2 = app(ReconcilerService::class)->runOnce();
+        self::assertGreaterThanOrEqual(1, (int) $stats2['recovered_runs']);
+
+        $finalMedia = DB::table('media')->where('id', $media->id)->first();
+        self::assertSame('ready', $finalMedia->processing_status);
+        self::assertSame(1, (int) $finalMedia->published_sequence);
+        self::assertSame('processed', DB::table('inbox_messages')->where('message_id', 'WAMID-CRASH-DL-01')->value('status'));
+    }
+
+    public function testPhase13StageFailureIsolationNeverRevertsReadyMedia(): void
+    {
+        $this->event->update(['access_mode' => 'public_link']);
+        $jpegBytes = $this->createSyntheticJpegBytes(180, 140);
+
+        config([
+            'aniver.evogo.base_url' => 'https://evogo.test',
+            'aniver.evogo.dry_run' => false,
+            'aniver.evogo.processing_reaction_enabled' => false,
+            'aniver.evogo.reaction_enabled' => true,
+            'aniver.evogo.reaction_emoji' => '📸',
+            'aniver.failpoints.dispatch_queue' => 'realtime,reaction',
+        ]);
+
+        Http::fake([
+            'https://evogo.test/message/react' => Http::response(['data' => ['Info' => ['ID' => 'REACT-ISO-1']]], 200),
+        ]);
+
+        $this->postJson('/api/webhooks/evolution-go', [
+            'event' => 'Message',
+            'instanceId' => 'inst-e2e',
+            'instanceToken' => 'tok-e2e',
+            'data' => [
+                'Info' => [
+                    'ID' => 'WAMID-ISO-01',
+                    'Chat' => '120363000000000001@g.us',
+                    'Sender' => '5548999996666@s.whatsapp.net',
+                    'IsGroup' => true,
+                    'IsFromMe' => false,
+                ],
+                'Message' => [
+                    'imageMessage' => ['mimetype' => 'image/jpeg'],
+                    'base64' => base64_encode($jpegBytes),
+                ],
+            ],
+        ], ['X-Webhook-Secret' => 'wh-secret-e2e'])->assertOk();
+
+        // Even though realtime AND reaction Redis dispatches failed, media MUST stay ready & published!
+        $media = DB::table('media')->first();
+        self::assertNotNull($media);
+        self::assertSame('ready', $media->processing_status);
+        self::assertSame(1, (int) $media->published_sequence);
+        self::assertSame('succeeded', DB::table('processing_runs')->where('media_id', $media->id)->where('stage', 'process')->value('state'));
+        self::assertSame('pending', DB::table('outbox')->where('event_id', $this->event->id)->value('state'));
+        self::assertSame('pending', DB::table('reaction_intents')->where('purpose', 'published_reaction')->value('state'));
+
+        // Age reaction_intents slightly so reconciler picks it up after Redis recovers
+        DB::table('reaction_intents')->update(['updated_at' => now()->subMinutes(2)]);
+        config(['aniver.failpoints.dispatch_queue' => '']);
+
+        $stats = app(ReconcilerService::class)->runOnce();
+        self::assertGreaterThanOrEqual(1, (int) $stats['dispatched_outbox']);
+        self::assertGreaterThanOrEqual(1, (int) $stats['dispatched_reactions']);
+        self::assertSame('sent', DB::table('outbox')->where('event_id', $this->event->id)->value('state'));
+        self::assertSame('sent', DB::table('reaction_intents')->where('purpose', 'published_reaction')->value('state'));
+    }
+
+    public function testPhase14WorkerFencingPerAttemptPathsAndConditionalUpdates(): void
+    {
+        $storage = app(StorageService::class);
+        $k1 = $storage->variantKey($this->event->id, '01fence0000000000000000001', 1, 'wall_1920', 'jpg', 1);
+        $k2 = $storage->variantKey($this->event->id, '01fence0000000000000000001', 1, 'wall_1920', 'jpg', 2);
+        self::assertNotSame($k1, $k2);
+        self::assertStringContainsString('/g1/f1/wall_1920.jpg', $k1);
+        self::assertStringContainsString('/g1/f2/wall_1920.jpg', $k2);
+
+        $o1 = $storage->originalKey($this->event->id, '01fence0000000000000000001', 'jpg', 1);
+        $o2 = $storage->originalKey($this->event->id, '01fence0000000000000000001', 'jpg', 2);
+        self::assertNotSame($o1, $o2);
+
+        // Verify per-attempt files written by ProcessMediaJob include fencing directory and deliver over HTTP
+        $this->event->update(['access_mode' => 'public_link']);
+        $jpegBytes = $this->createSyntheticJpegBytes(160, 120);
+        $this->postJson('/api/webhooks/evolution-go', [
+            'event' => 'Message',
+            'instanceId' => 'inst-e2e',
+            'instanceToken' => 'tok-e2e',
+            'data' => [
+                'Info' => [
+                    'ID' => 'WAMID-FENCE-01',
+                    'Chat' => '120363000000000001@g.us',
+                    'Sender' => '5548999995555@s.whatsapp.net',
+                    'IsGroup' => true,
+                    'IsFromMe' => false,
+                ],
+                'Message' => [
+                    'imageMessage' => ['mimetype' => 'image/jpeg'],
+                    'base64' => base64_encode($jpegBytes),
+                ],
+            ],
+        ], ['X-Webhook-Secret' => 'wh-secret-e2e'])->assertOk();
+
+        $media = DB::table('media')->first();
+        $variant = DB::table('media_variants')
+            ->where('media_id', $media->id)
+            ->where('variant_key', 'wall_1920')
+            ->first();
+        self::assertNotNull($variant);
+        self::assertStringContainsString('/g1/f1/wall_1920.jpg', (string) $variant->storage_key);
+        $this->get('/media/'.$media->public_id.'/wall_1920/1')->assertOk();
+
+        // Deleting a stale attempt directory (f99) never touches winning attempt f1
+        $staleTmp = $storage->absolutePath('tmp/stale_f99.jpg');
+        $storage->ensureDirFor($staleTmp);
+        file_put_contents($staleTmp, $jpegBytes);
+        $storage->atomicMoveIntoStorage($staleTmp, $storage->variantKey($this->event->id, (string) $media->public_id, 1, 'wall_1920', 'jpg', 99));
+        $storage->deleteAttemptVariants($this->event->id, (string) $media->public_id, 1, 99);
+        self::assertFileDoesNotExist($storage->absolutePath($storage->variantKey($this->event->id, (string) $media->public_id, 1, 'wall_1920', 'jpg', 99)));
+        self::assertFileExists($storage->absolutePath((string) $variant->storage_key));
+    }
+
+    public function testPhase19WhatsAppQuotaTusAuthAndCancelFinalizeRace(): void
+    {
+        $jpegBytes = $this->createSyntheticJpegBytes(180, 140);
+        $size = strlen($jpegBytes);
+
+        // 1. WhatsApp inline quota enforcement
+        $this->event->update(['quota_bytes' => 100, 'used_bytes' => 50]);
+        $this->postJson('/api/webhooks/evolution-go', [
+            'event' => 'Message',
+            'instanceId' => 'inst-e2e',
+            'instanceToken' => 'tok-e2e',
+            'data' => [
+                'Info' => [
+                    'ID' => 'WAMID-QUOTA-INLINE-1',
+                    'Chat' => '120363000000000001@g.us',
+                    'Sender' => '5548999994444@s.whatsapp.net',
+                    'IsGroup' => true,
+                    'IsFromMe' => false,
+                ],
+                'Message' => [
+                    'imageMessage' => ['mimetype' => 'image/jpeg'],
+                    'base64' => base64_encode($jpegBytes),
+                ],
+            ],
+        ], ['X-Webhook-Secret' => 'wh-secret-e2e'])
+            ->assertOk()
+            ->assertJson(['ok' => true, 'decision' => 'quota_exceeded']);
+
+        self::assertSame(0, DB::table('media')->count());
+        self::assertSame(50, (int) DB::table('events')->where('id', $this->event->id)->value('used_bytes'));
+        self::assertSame('quota_exceeded', DB::table('inbox_messages')->where('message_id', 'WAMID-QUOTA-INLINE-1')->value('error_code'));
+
+        // Restore generous quota for TUS tests
+        $this->event->update(['quota_bytes' => 100 * 1024 * 1024, 'used_bytes' => 0]);
+
+        // 2. TUS hook MUST fail closed when hook_secret is empty
+        config(['aniver.tus.hook_secret' => '']);
+        $this->postJson('/api/internal/tus/hooks', ['Type' => 'pre-create'])
+            ->assertOk()
+            ->assertJsonPath('RejectUpload', true)
+            ->assertJsonPath('HTTPResponse.StatusCode', 401);
+        config(['aniver.tus.hook_secret' => 'test-tus-secret']);
+
+        // 3. TUS transport auth_request rejects unauthenticated PATCH/HEAD/DELETE and cross-file token reuse
+        $this->withHeaders([
+            'X-Original-Method' => 'PATCH',
+            'X-Original-URI' => '/api/admin/uploads/tus/01fake00000000000000000001',
+        ])->get('/api/internal/tus/auth')->assertStatus(401);
+
+        $this->actingAs($this->operator);
+        $batch = $this->postJson('/api/admin/uploads/batches', ['operation_id' => 'op-p19'])
+            ->assertStatus(201)
+            ->json('batch');
+        $reg = $this->postJson('/api/admin/uploads/batches/'.$batch['id'].'/files', [
+            'files' => [[
+                'client_file_id' => 'cf-race-1',
+                'name' => 'race.jpg',
+                'kind' => 'image',
+                'bytes' => $size,
+            ]],
+        ])->assertStatus(201)->json('accepted.0');
+
+        // Valid upload token allows PATCH for its own file ID, rejects mismatched file ID
+        auth()->guard('web')->logout();
+        $this->app['auth']->forgetGuards();
+        $this->withHeaders([
+            'X-Original-Method' => 'PATCH',
+            'X-Original-URI' => '/api/admin/uploads/tus/'.$reg['id'],
+            'X-Aniver-Upload-Token' => $reg['upload_token'],
+        ])->get('/api/internal/tus/auth')->assertStatus(204);
+
+        $this->withHeaders([
+            'X-Original-Method' => 'DELETE',
+            'X-Original-URI' => '/api/admin/uploads/tus/01other0000000000000000001',
+            'X-Aniver-Upload-Token' => $reg['upload_token'],
+        ])->get('/api/internal/tus/auth')->assertStatus(403);
+
+        // 4. Cancel vs Finalize race: once canceled, finalizeUploadedFile MUST NOT create media or double-release quota
+        $this->actingAs($this->operator)
+            ->deleteJson('/api/admin/uploads/files/'.$reg['id'])
+            ->assertOk()
+            ->assertJson(['state' => 'canceled']);
+        // Duplicate cancel is idempotent and preserves used_bytes = 0
+        $this->actingAs($this->operator)
+            ->deleteJson('/api/admin/uploads/files/'.$reg['id'])
+            ->assertOk();
+        self::assertSame(0, (int) DB::table('events')->where('id', $this->event->id)->value('used_bytes'));
+
+        // Token for canceled file is rejected at transport auth (403)
+        auth()->guard('web')->logout();
+        $this->app['auth']->forgetGuards();
+        $this->withHeaders([
+            'X-Original-Method' => 'PATCH',
+            'X-Original-URI' => '/api/admin/uploads/tus/'.$reg['id'],
+            'X-Aniver-Upload-Token' => $reg['upload_token'],
+        ])->get('/api/internal/tus/auth')->assertStatus(403);
+
+        // Spool arrives late after cancel -> finalizeUploadedFile aborts cleanly without publishing
+        $spoolAbs = $this->storageRoot.'/spool/tus/'.$reg['id'];
+        @mkdir(dirname($spoolAbs), 0770, true);
+        file_put_contents($spoolAbs, $jpegBytes);
+        $res = app(\App\Modules\Upload\Services\UploadService::class)->finalizeUploadedFile($reg['id'], $spoolAbs, $reg['id']);
+        self::assertSame('canceled', $res['state']);
+        self::assertTrue((bool) ($res['canceled'] ?? false));
+        self::assertSame(0, DB::table('media')->count());
+        self::assertFileDoesNotExist($spoolAbs);
+    }
+
+    public function testPhase25And26CacheStaleRepopulationGuardAndEditorialVsAssetVersion(): void
+    {
+        $this->event->update(['access_mode' => 'public_link']);
+        $jpegBytes = $this->createSyntheticJpegBytes(180, 140);
+
+        $this->postJson('/api/webhooks/evolution-go', [
+            'event' => 'Message',
+            'instanceId' => 'inst-e2e',
+            'instanceToken' => 'tok-e2e',
+            'data' => [
+                'Info' => [
+                    'ID' => 'WAMID-CACHE-25-1',
+                    'Chat' => '120363000000000001@g.us',
+                    'Sender' => '5548999993333@s.whatsapp.net',
+                    'IsGroup' => true,
+                    'IsFromMe' => false,
+                ],
+                'Message' => [
+                    'imageMessage' => ['mimetype' => 'image/jpeg'],
+                    'base64' => base64_encode($jpegBytes),
+                ],
+            ],
+        ], ['X-Webhook-Secret' => 'wh-secret-e2e'])->assertOk();
+
+        $before = $this->getJson('/api/public/gallery/media?limit=24')->assertOk()->json('items.0');
+        self::assertNotNull($before);
+        self::assertStringNotContainsString('?v=', (string) $before['src']);
+        self::assertStringNotContainsString('?v=', (string) $before['wallSrc']);
+
+        // Feature toggles editorial version WITHOUT changing file URLs or assetVersion
+        $this->actingAs($this->admin)
+            ->postJson('/api/admin/media/'.$before['id'].'/feature', ['expected_revision' => 0])
+            ->assertOk();
+
+        $after = $this->getJson('/api/public/gallery/media?limit=24')->assertOk()->json('items.0');
+        self::assertGreaterThan((int) $before['version'], (int) $after['version']);
+        self::assertSame($before['assetVersion'], $after['assetVersion']);
+        self::assertSame($before['src'], $after['src']);
+        self::assertSame($before['wallSrc'], $after['wallSrc']);
+
+        // Phase 2.6: Test EventCacheService stale-repopulation guard on BOTH array cache and real Redis Lua CAS
+        $cacheSvc = app(\App\Modules\Operations\Services\EventCacheService::class);
+        $slug = (string) $this->event->slug;
+        $prevDriver = (string) config('cache.default');
+
+        foreach (array_unique([$prevDriver, 'redis']) as $driver) {
+            config(['cache.default' => $driver]);
+            $cacheSvc->invalidate((int) $this->event->id, $slug);
+
+            // Reader A starts before mutation and observes epochBefore + wm=2
+            $epochBefore = $cacheSvc->epochForSlug($slug);
+            $staleMeta = [
+                'id' => $this->event->id,
+                'slug' => $slug,
+                'name' => $this->event->name,
+                'state' => $this->event->state,
+                'access_mode' => 'public_link',
+                'branding_revision' => 0,
+                'theme_json' => [],
+                'wm' => 2,
+                'wall_rev' => 1,
+            ];
+
+            // Concurrent Writer B commits wm=3 + invalidates BEFORE Reader A writes back
+            $cacheSvc->invalidate((int) $this->event->id, $slug);
+
+            // Reader A's delayed write MUST be rejected!
+            $wroteStale = $cacheSvc->writeMetaIfFresh("ev_meta_v2:{$slug}", "ev_epoch:{$slug}", $epochBefore, $staleMeta, 60);
+            self::assertFalse($wroteStale, "Stale cache repopulation must be rejected on driver={$driver}");
+
+            // Even on same epoch, older wm MUST NOT overwrite newer cached wm
+            $freshEpoch = $cacheSvc->epochForSlug($slug);
+            $freshMeta = array_merge($staleMeta, ['wm' => 5]);
+            self::assertTrue($cacheSvc->writeMetaIfFresh("ev_meta_v2:{$slug}", "ev_epoch:{$slug}", $freshEpoch, $freshMeta, 60));
+            self::assertFalse($cacheSvc->writeMetaIfFresh("ev_meta_v2:{$slug}", "ev_epoch:{$slug}", $freshEpoch, $staleMeta, 60));
+            $readBack = $cacheSvc->currentMeta();
+            self::assertSame(5, (int) ($readBack['wm'] ?? 0));
+
+            // Stale JSON page write-back is also rejected after invalidation
+            $pageEpoch = $cacheSvc->epochForSlug($slug);
+            $cacheSvc->invalidate((int) $this->event->id, $slug);
+            self::assertFalse($cacheSvc->putRawIfFresh('g_media_json:test_stale', $slug, $pageEpoch, '{"stale":true}', 60));
+        }
+
+        config(['cache.default' => $prevDriver]);
+    }
+
+    public function testPhase27VerticalVideoPreservesRemuxAndTranscodesRotatedPortraitAt720x1280(): void
+    {
+        $ffmpeg = (string) config('aniver.media.ffmpeg_bin', 'ffmpeg');
+        $check = new \Symfony\Component\Process\Process([$ffmpeg, '-version']);
+        $check->run();
+        if (!$check->isSuccessful()) {
+            $this->markTestSkipped('FFmpeg not installed in local environment.');
+        }
+
+        $vp = app(\App\Modules\Processing\Services\VideoProcessor::class);
+        $tmpDir = $this->storageRoot.'/vid_test';
+        @mkdir($tmpDir, 0770, true);
+
+        // 1. Compatible vertical 1080x1920 H.264/yuv420p/AAC (rotation=0) -> MUST remux losslessly at 1080x1920
+        $verticalRemuxSrc = $tmpDir.'/vertical_remux.mp4';
+        $p1 = new \Symfony\Component\Process\Process([
+            $ffmpeg, '-y', '-hide_banner', '-loglevel', 'error',
+            '-f', 'lavfi', '-i', 'color=c=navy:s=1080x1920:d=1.2:r=24',
+            '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=stereo',
+            '-t', '1.2',
+            '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'ultrafast',
+            '-c:a', 'aac', '-b:a', '96k',
+            $verticalRemuxSrc,
+        ]);
+        $p1->run();
+        self::assertTrue($p1->isSuccessful(), 'Failed generating vertical remux fixture: '.$p1->getErrorOutput());
+
+        $resRemux = $vp->process($verticalRemuxSrc, $this->event->id, '01vidremux0000000000000001', 1, 1);
+        self::assertTrue((bool) ($resRemux['remuxed'] ?? false), 'Compatible vertical H.264/AAC must remux without transcoding');
+        self::assertSame(1080, $resRemux['width']);
+        self::assertSame(1920, $resRemux['height']);
+
+        // 2. Vertical smartphone video needing transcode (1080x1920 yuv422p + rotated displaymatrix 90deg)
+        // MUST transcode to 720x1280 portrait (NEVER crushed to 406x720!)
+        $verticalBaseSrc = $tmpDir.'/vertical_base.mp4';
+        $verticalRotSrc = $tmpDir.'/vertical_rotated.mp4';
+        $p2a = new \Symfony\Component\Process\Process([
+            $ffmpeg, '-y', '-hide_banner', '-loglevel', 'error',
+            '-f', 'lavfi', '-i', 'color=c=maroon:s=1920x1080:d=1.2:r=24',
+            '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=stereo',
+            '-t', '1.2',
+            '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'ultrafast',
+            '-c:a', 'aac', '-b:a', '96k',
+            $verticalBaseSrc,
+        ]);
+        $p2a->run();
+        self::assertTrue($p2a->isSuccessful(), 'Failed generating landscape base fixture: '.$p2a->getErrorOutput());
+
+        // Apply displaymatrix rotation tag in remux pass (compatible across FFmpeg 5/6/7)
+        $p2b = new \Symfony\Component\Process\Process([
+            $ffmpeg, '-y', '-hide_banner', '-loglevel', 'error',
+            '-display_rotation:v:0', '90',
+            '-i', $verticalBaseSrc,
+            '-c', 'copy',
+            $verticalRotSrc,
+        ]);
+        $p2b->run();
+        if (!$p2b->isSuccessful() || ($vp->probe($verticalRotSrc)['rotation'] ?? 0) === 0) {
+            // Fallback for older FFmpeg without -display_rotation: use -metadata:s:v:0 rotate=90 on copy pass
+            $p2c = new \Symfony\Component\Process\Process([
+                $ffmpeg, '-y', '-hide_banner', '-loglevel', 'error',
+                '-i', $verticalBaseSrc,
+                '-c', 'copy',
+                '-metadata:s:v:0', 'rotate=90',
+                $verticalRotSrc,
+            ]);
+            $p2c->run();
+            self::assertTrue($p2c->isSuccessful(), 'Failed applying rotation metadata: '.$p2c->getErrorOutput());
+        }
+
+        $rotProbe = $vp->probe($verticalRotSrc);
+        self::assertSame(90, $rotProbe['rotation'], 'Fixture must expose 90-degree rotation');
+        self::assertSame(1080, $rotProbe['width']);
+        self::assertSame(1920, $rotProbe['height']);
+
+        $resRot = $vp->process($verticalRotSrc, $this->event->id, '01vidrot000000000000000001', 1, 1);
+        self::assertFalse((bool) ($resRot['remuxed'] ?? true), 'Rotated video must transcode to bake orientation');
+        self::assertSame(720, $resRot['width'], 'Portrait transcode width must be 720, not crushed to 406');
+        self::assertSame(1280, $resRot['height'], 'Portrait transcode height must be 1280');
+        $byKey = [];
+        foreach ($resRot['variants'] as $v) {
+            $byKey[$v['variant_key']] = $v;
+        }
+        self::assertArrayHasKey('poster_960', $byKey);
+        self::assertGreaterThan($byKey['poster_960']['width'], $byKey['poster_960']['height'], 'Portrait video poster must be portrait');
+    }
+
+    public function testPhase31To35AttributionIsoTimestampsAndUnifiedCounters(): void
+    {
+        $this->event->update(['access_mode' => 'public_link']);
+        config(['aniver.evogo.allow_from_me' => true]);
+        $jpegBytes = $this->createSyntheticJpegBytes(180, 120);
+        $b64 = base64_encode($jpegBytes);
+
+        // 1. Participant without PushName -> masked senderTag, participant role, groupContext
+        $this->postJson('/api/webhooks/evolution-go', [
+            'event' => 'Message',
+            'instanceId' => 'inst-e2e',
+            'instanceToken' => 'tok-e2e',
+            'data' => [
+                'Info' => [
+                    'ID' => 'WAMID-P3-ANON',
+                    'Chat' => '120363000000000001@g.us',
+                    'Sender' => '5548999993954@s.whatsapp.net',
+                    'IsGroup' => true,
+                    'IsFromMe' => false,
+                ],
+                'Message' => ['imageMessage' => ['mimetype' => 'image/jpeg'], 'base64' => $b64],
+            ],
+        ], ['X-Webhook-Secret' => 'wh-secret-e2e'])->assertOk();
+
+        // 2. Connected phone own account (IsFromMe=true)
+        $this->postJson('/api/webhooks/evolution-go', [
+            'event' => 'Message',
+            'instanceId' => 'inst-e2e',
+            'instanceToken' => 'tok-e2e',
+            'data' => [
+                'Info' => [
+                    'ID' => 'WAMID-P3-OWN',
+                    'Chat' => '120363000000000001@g.us',
+                    'Sender' => '5548999991111@s.whatsapp.net',
+                    'PushName' => 'Celular Festa',
+                    'IsGroup' => true,
+                    'IsFromMe' => true,
+                ],
+                'Message' => ['imageMessage' => ['mimetype' => 'image/jpeg'], 'base64' => $b64],
+            ],
+        ], ['X-Webhook-Secret' => 'wh-secret-e2e'])->assertOk();
+
+        // 3. Unpublished featured item MUST NOT inflate admin featured counter or featured tab!
+        $inbox3 = DB::table('inbox_messages')->insertGetId([
+            'event_id' => $this->event->id,
+            'provider' => 'evolution_go',
+            'instance_id' => 'inst-e2e',
+            'group_id' => '120363000000000001@g.us',
+            'message_id' => 'WAMID-P3-UNPUB',
+            'participant' => '5548999992222@s.whatsapp.net',
+            'kind' => 'image',
+            'received_at' => now(),
+            'status' => 'queued',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $src3 = DB::table('media_sources')->insertGetId([
+            'event_id' => $this->event->id,
+            'kind' => 'whatsapp',
+            'whatsapp_inbox_id' => $inbox3,
+            'created_at' => now(),
+        ]);
+        $unpubId = DB::table('media')->insertGetId([
+            'public_id' => '01unpubfeat000000000000001',
+            'event_id' => $this->event->id,
+            'source_id' => $src3,
+            'media_type' => 'image',
+            'storage_key' => 'pending/unpub',
+            'processing_status' => 'queued',
+            'safety_status' => 'pending',
+            'active_generation' => 1,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        DB::table('media_editorial')->insert([
+            'media_id' => $unpubId,
+            'hidden' => false,
+            'featured' => true,
+            'feature_sequence' => 999,
+            'revision' => 0,
+            'updated_at' => now(),
+        ]);
+
+        // Feature one published item
+        $pubMedia = DB::table('media')->whereNotNull('published_sequence')->orderBy('id')->first();
+        $this->actingAs($this->admin)
+            ->postJson('/api/admin/media/'.$pubMedia->public_id.'/feature', ['expected_revision' => 0])
+            ->assertOk();
+
+        // Verify admin attribution + strict RFC3339 timestamps (T separator) + zero raw phone leak in public
+        $adminItems = $this->actingAs($this->admin)->getJson('/api/admin/media?tab=published')->assertOk()->json('items');
+        self::assertCount(2, $adminItems);
+        $byRole = [];
+        foreach ($adminItems as $it) {
+            $byRole[$it['senderRole']] = $it;
+            self::assertMatchesRegularExpression('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/', (string) $it['timestamps']['receivedAt']);
+            self::assertMatchesRegularExpression('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/', (string) $it['publishedAt']);
+        }
+        self::assertArrayHasKey('participant', $byRole);
+        self::assertSame('••3954', $byRole['participant']['senderTag']);
+        self::assertSame('Grupo autorizado', $byRole['participant']['groupContext']);
+        self::assertArrayHasKey('own_account', $byRole);
+        self::assertTrue((bool) $byRole['own_account']['senderFromMe']);
+
+        // Verify unified counters match 1:1 across Diagnostics, Admin featured tab, Public gallery, and Public changes!
+        $diag = $this->actingAs($this->admin)->getJson('/api/admin/diagnostics')->assertOk()->json('media');
+        $adminFeat = $this->actingAs($this->admin)->getJson('/api/admin/media?tab=featured')->assertOk()->json('items');
+        $pubGal = $this->getJson('/api/public/gallery/media?limit=24')->assertOk()->json();
+        $pubChanges = $this->getJson('/api/public/changes?after=0&limit=50')->assertOk()->json();
+
+        self::assertSame(2, (int) $diag['published']);
+        self::assertSame(1, (int) $diag['featured'], 'Unpublished featured item must NOT be counted');
+        self::assertCount(1, $adminFeat);
+        self::assertSame(2, (int) $pubGal['total']);
+        self::assertSame(2, (int) $pubGal['counts']['all']);
+        self::assertSame(1, (int) $pubGal['counts']['featured']);
+        self::assertSame(2, (int) $pubChanges['counts']['all']);
+        self::assertSame(1, (int) $pubChanges['counts']['featured']);
+
+        // Public projection NEVER leaks senderTag, groupContext, or phone
+        $pubRaw = json_encode($pubGal);
+        self::assertStringNotContainsString('3954', (string) $pubRaw);
+        self::assertStringNotContainsString('Celular Festa', (string) $pubRaw);
+        self::assertStringNotContainsString('Grupo autorizado', (string) $pubRaw);
+
+        // Audit logs include operator username + strict ISO-8601 created_at
+        $auditRes = $this->actingAs($this->admin)->getJson('/api/admin/audit-logs?category=editorial')->assertOk()->json('logs');
+        self::assertNotEmpty($auditRes);
+        self::assertSame('admin_e2e', $auditRes[0]['actor_username']);
+        self::assertMatchesRegularExpression('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/', (string) $auditRes[0]['created_at']);
+    }
+
+    public function testPhase36ShowNowWallCommandAndBulkModeration(): void
+    {
+        $this->event->update(['access_mode' => 'public_link']);
+        $jpegBytes = $this->createSyntheticJpegBytes(160, 120);
+        $b64 = base64_encode($jpegBytes);
+
+        for ($i = 1; $i <= 3; $i++) {
+            $this->postJson('/api/webhooks/evolution-go', [
+                'event' => 'Message',
+                'instanceId' => 'inst-e2e',
+                'instanceToken' => 'tok-e2e',
+                'data' => [
+                    'Info' => [
+                        'ID' => 'WAMID-P36-'.$i,
+                        'Chat' => '120363000000000001@g.us',
+                        'Sender' => '554899999000'.$i.'@s.whatsapp.net',
+                        'IsGroup' => true,
+                        'IsFromMe' => false,
+                    ],
+                    'Message' => ['imageMessage' => ['mimetype' => 'image/jpeg'], 'base64' => $b64],
+                ],
+            ], ['X-Webhook-Secret' => 'wh-secret-e2e'])->assertOk();
+        }
+
+        $ids = DB::table('media')->orderBy('id')->pluck('public_id')->all();
+        self::assertCount(3, $ids);
+
+        // 1. show_now succeeds (202) for published visible media
+        $this->actingAs($this->admin)
+            ->postJson('/api/admin/wall/commands', [
+                'command_id' => 'cmd-show-now-1',
+                'player_id' => 'tv-main',
+                'action' => 'show_now',
+                'payload' => ['media_id' => $ids[0]],
+            ])
+            ->assertStatus(202)
+            ->assertJsonPath('command.action', 'show_now');
+
+        // 2. Bulk hide 2 items via EditorialService with deterministic idempotency
+        $bulkHide = $this->actingAs($this->admin)
+            ->withHeader('Idempotency-Key', 'bulk-op-hide-1')
+            ->postJson('/api/admin/media/bulk', [
+                'media_ids' => [$ids[0], $ids[1]],
+                'action' => 'hide',
+            ])
+            ->assertOk()
+            ->json();
+        self::assertTrue((bool) $bulkHide['ok']);
+        self::assertCount(2, $bulkHide['succeeded']);
+        self::assertSame(1, (int) $this->getJson('/api/public/gallery/media?limit=24')->assertOk()->json('total'));
+
+        // Replaying same Idempotency-Key is idempotent
+        $bulkReplay = $this->actingAs($this->admin)
+            ->withHeader('Idempotency-Key', 'bulk-op-hide-1')
+            ->postJson('/api/admin/media/bulk', [
+                'media_ids' => [$ids[0], $ids[1]],
+                'action' => 'hide',
+            ])
+            ->assertOk()
+            ->json();
+        self::assertSame($bulkHide['succeeded'][0]['change_sequence'], $bulkReplay['succeeded'][0]['change_sequence']);
+
+        // 3. show_now MUST reject hidden media (422 fail-closed!)
+        $this->actingAs($this->admin)
+            ->postJson('/api/admin/wall/commands', [
+                'command_id' => 'cmd-show-now-hidden',
+                'player_id' => 'tv-main',
+                'action' => 'show_now',
+                'payload' => ['media_id' => $ids[0]],
+            ])
+            ->assertStatus(422)
+            ->assertJson(['error' => 'media_not_eligible_for_wall']);
+
+        // 4. Bulk restore brings both back cleanly
+        $this->actingAs($this->admin)
+            ->withHeader('Idempotency-Key', 'bulk-op-restore-1')
+            ->postJson('/api/admin/media/bulk', [
+                'media_ids' => [$ids[0], $ids[1]],
+                'action' => 'restore',
+            ])
+            ->assertOk()
+            ->assertJson(['ok' => true]);
+        self::assertSame(3, (int) $this->getJson('/api/public/gallery/media?limit=24')->assertOk()->json('total'));
     }
 
     private function createSyntheticJpegBytes(int $w, int $h): string

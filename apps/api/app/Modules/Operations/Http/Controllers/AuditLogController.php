@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace App\Modules\Operations\Http\Controllers;
 
 use App\Modules\Operations\Models\Event;
+use App\Modules\Operations\Support\TimestampFormatter;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -36,28 +37,39 @@ class AuditLogController
         $limit = max(1, min(100, (int) $request->query('limit', 50)));
 
         $query = DB::table('system_audit_logs')
+            ->leftJoin('users as actors', 'actors.id', '=', 'system_audit_logs.actor_id')
             ->where(function ($sub) use ($event): void {
-                $sub->where('event_id', $event->id)->orWhereNull('event_id');
+                $sub->where('system_audit_logs.event_id', $event->id)->orWhereNull('system_audit_logs.event_id');
             });
 
         if ($category !== '') {
-            $query->where('category', mb_substr($category, 0, 32));
+            $query->where('system_audit_logs.category', mb_substr($category, 0, 32));
         }
         if ($level !== '') {
-            $query->where('level', $level);
+            $query->where('system_audit_logs.level', $level);
         }
         if ($q !== '') {
             $escaped = str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $q);
             $pattern = '%'.$escaped.'%';
             $query->where(function ($sub) use ($pattern): void {
-                $sub->where('correlation_id', 'ilike', $pattern)
-                    ->orWhere('media_public_id', 'ilike', $pattern)
-                    ->orWhere('action', 'ilike', $pattern)
-                    ->orWhere('category', 'ilike', $pattern);
+                $sub->where('system_audit_logs.correlation_id', 'ilike', $pattern)
+                    ->orWhere('system_audit_logs.media_public_id', 'ilike', $pattern)
+                    ->orWhere('system_audit_logs.action', 'ilike', $pattern)
+                    ->orWhere('system_audit_logs.category', 'ilike', $pattern)
+                    ->orWhere('actors.username', 'ilike', $pattern)
+                    ->orWhere('actors.name', 'ilike', $pattern);
             });
         }
 
-        $rows = $query->orderByDesc('id')->limit($limit)->get();
+        $rows = $query
+            ->orderByDesc('system_audit_logs.id')
+            ->limit($limit)
+            ->select([
+                'system_audit_logs.*',
+                'actors.username as actor_username',
+                'actors.name as actor_name',
+            ])
+            ->get();
 
         $logs = [];
         foreach ($rows as $r) {
@@ -77,9 +89,11 @@ class AuditLogController
                 'media_public_id' => $r->media_public_id,
                 'inbox_id' => $r->inbox_id !== null ? (int) $r->inbox_id : null,
                 'actor_id' => $r->actor_id !== null ? (int) $r->actor_id : null,
+                'actor_username' => $r->actor_username,
+                'actor_name' => $r->actor_name,
                 'duration_ms' => $r->duration_ms !== null ? (int) $r->duration_ms : null,
                 'context' => $ctx,
-                'created_at' => (string) $r->created_at,
+                'created_at' => TimestampFormatter::toIso8601($r->created_at),
             ];
         }
 

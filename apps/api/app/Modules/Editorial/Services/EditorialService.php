@@ -6,10 +6,12 @@ namespace App\Modules\Editorial\Services;
 use App\Modules\Media\Services\ProjectionBuilder;
 use App\Modules\Operations\Services\AuditLogService;
 use App\Modules\Operations\Services\EventCacheService;
+use App\Modules\Operations\Services\SafeQueueDispatcher;
 use App\Modules\Processing\Jobs\ProcessMediaJob;
 use App\Modules\Publication\Jobs\DispatchOutboxJob;
 use Illuminate\Support\Facades\DB;
 use RuntimeException;
+use Throwable;
 
 /**
  * Editorial state transitions with idempotent operation_receipts, revision CAS,
@@ -21,6 +23,7 @@ class EditorialService
         private readonly ProjectionBuilder $projections,
         private readonly AuditLogService $audit,
         private readonly EventCacheService $eventCache,
+        private readonly SafeQueueDispatcher $dispatcher,
     ) {}
 
     public function mutate(
@@ -358,7 +361,11 @@ class EditorialService
         }
 
         if (!$result['replayed']) {
-            $this->eventCache->invalidate($eventId);
+            try {
+                $this->eventCache->invalidate($eventId);
+            } catch (Throwable) {
+                // Cache invalidation error must not fail an already-committed moderation action
+            }
             $p = $result['payload'];
             $this->audit->record('editorial', $action, 'info', [
                 'hidden' => $p['hidden'],
@@ -370,10 +377,22 @@ class EditorialService
         }
 
         if ($result['outbox_id'] !== null) {
-            DispatchOutboxJob::dispatch($result['outbox_id'])->onQueue('realtime');
+            $this->dispatcher->dispatch(
+                new DispatchOutboxJob((int) $result['outbox_id']),
+                'realtime',
+                'realtime',
+                $eventId,
+                $mediaPublicId,
+            );
         }
         if ($result['reprocess_media_id'] !== null && $result['reprocess_queue'] !== null) {
-            ProcessMediaJob::dispatch($result['reprocess_media_id'], (int) $result['reprocess_gen'])->onQueue($result['reprocess_queue']);
+            $this->dispatcher->dispatch(
+                new ProcessMediaJob((int) $result['reprocess_media_id'], (int) $result['reprocess_gen']),
+                (string) $result['reprocess_queue'],
+                'processing',
+                $eventId,
+                $mediaPublicId,
+            );
         }
 
         return $result['payload'];

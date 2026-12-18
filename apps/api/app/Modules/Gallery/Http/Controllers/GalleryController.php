@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace App\Modules\Gallery\Http\Controllers;
 
 use App\Modules\Media\Services\ProjectionBuilder;
+use App\Modules\Media\Support\MediaVisibilityScope;
 use App\Modules\Operations\Services\EventCacheService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -51,25 +52,26 @@ class GalleryController
         }
 
         $cacheKey = "g_media_json:{$eventId}:{$wm}:{$type}:{$limit}:{$cursorKey}";
+        $slug = (string) ($event['slug'] ?? config('aniver.event_slug', 'aniver-2026'));
 
-        $jsonBody = Cache::remember($cacheKey, 60, function () use ($eventId, $type, $limit, $cursorSeq): string {
+        $jsonBody = $this->eventCache->getRaw($cacheKey);
+        if ($jsonBody === null) {
+            $epochBefore = $this->eventCache->epochForSlug($slug);
             $snapshot = DB::transaction(function () use ($eventId, $type, $limit, $cursorSeq): array {
                 $watermark = (int) (DB::table('event_counters')->where('event_id', $eventId)->value('last_change_seq') ?? 0);
 
-                $base = DB::table('media')
-                    ->join('media_editorial', 'media_editorial.media_id', '=', 'media.id')
-                    ->where('media.event_id', $eventId)
-                    ->whereNotNull('media.published_sequence')
-                    ->whereNotNull('media.first_published_at')
-                    ->where('media.processing_status', 'ready')
-                    ->where('media.safety_status', 'approved')
-                    ->where('media_editorial.hidden', false);
+                $base = MediaVisibilityScope::applyPublicVisible(
+                    DB::table('media')->join('media_editorial', 'media_editorial.media_id', '=', 'media.id'),
+                    $eventId
+                );
+
+                $counts = MediaVisibilityScope::publicCounts($eventId);
 
                 if ($type !== 'all') {
                     $base->where('media.media_type', $type);
                 }
 
-                $total = (int) (clone $base)->count();
+                $total = $type === 'image' ? $counts['image'] : ($type === 'video' ? $counts['video'] : $counts['all']);
 
                 if ($cursorSeq !== null) {
                     $base->where('media.published_sequence', '<', $cursorSeq);
@@ -108,14 +110,20 @@ class GalleryController
                 return [
                     'watermark' => $watermark,
                     'total' => $total,
+                    'counts' => $counts,
                     'has_more' => $hasMore,
                     'next_cursor' => $nextCursor,
                     'items' => $this->projections->buildMany($slice),
                 ];
             });
 
-            return (string) json_encode($snapshot, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-        });
+            $jsonBody = (string) json_encode($snapshot, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            $actualWm = (int) $snapshot['watermark'];
+            $etag = "W/\"gm-{$eventId}-{$actualWm}-{$type}-{$limit}-{$cursorKey}\"";
+            if ($actualWm === $wm) {
+                $this->eventCache->putRawIfFresh($cacheKey, $slug, $epochBefore, $jsonBody, 60);
+            }
+        }
 
         return response($jsonBody, 200, [
             'Content-Type' => 'application/json',
@@ -156,58 +164,78 @@ class GalleryController
             ]);
         }
 
-        $jsonBody = Cache::remember("g_feat_json:{$eventId}:{$wm}:{$type}:{$limit}:{$cursorKey}", 60, function () use ($eventId, $type, $limit, $cursorSeq): string {
-            $base = DB::table('media_editorial')
-                ->join('media', 'media.id', '=', 'media_editorial.media_id')
-                ->where('media.event_id', $eventId)
-                ->whereNotNull('media.published_sequence')
-                ->where('media.processing_status', 'ready')
-                ->where('media.safety_status', 'approved')
-                ->where('media_editorial.featured', true)
-                ->where('media_editorial.hidden', false);
+        $cacheKey = "g_feat_json:{$eventId}:{$wm}:{$type}:{$limit}:{$cursorKey}";
+        $slug = (string) ($event['slug'] ?? config('aniver.event_slug', 'aniver-2026'));
 
-            if ($type !== 'all') {
-                $base->where('media.media_type', $type);
+        $jsonBody = $this->eventCache->getRaw($cacheKey);
+        if ($jsonBody === null) {
+            $epochBefore = $this->eventCache->epochForSlug($slug);
+            $featData = DB::transaction(function () use ($eventId, $type, $limit, $cursorSeq): array {
+                $dbWm = (int) (DB::table('event_counters')->where('event_id', $eventId)->value('last_change_seq') ?? 0);
+                $base = DB::table('media_editorial')
+                    ->join('media', 'media.id', '=', 'media_editorial.media_id')
+                    ->where('media.event_id', $eventId)
+                    ->whereNotNull('media.published_sequence')
+                    ->whereNotNull('media.first_published_at')
+                    ->where('media.processing_status', 'ready')
+                    ->where('media.safety_status', 'approved')
+                    ->where('media_editorial.featured', true)
+                    ->where('media_editorial.hidden', false);
+
+                if ($type !== 'all') {
+                    $base->where('media.media_type', $type);
+                }
+                if ($cursorSeq !== null) {
+                    $base->where('media_editorial.feature_sequence', '<', $cursorSeq);
+                }
+
+                $rows = $base
+                    ->orderByDesc('media_editorial.feature_sequence')
+                    ->limit($limit + 1)
+                    ->select([
+                        'media.id',
+                        'media.public_id',
+                        'media.media_type',
+                        'media.mime',
+                        'media.width',
+                        'media.height',
+                        'media.duration_ms',
+                        'media.published_sequence',
+                        'media.public_version',
+                        'media.active_generation',
+                        'media.first_published_at',
+                        'media.processing_status',
+                        'media.safety_status',
+                        'media_editorial.hidden',
+                        'media_editorial.featured',
+                        'media_editorial.feature_sequence',
+                        'media_editorial.revision as editorial_revision',
+                    ])
+                    ->get();
+
+                $hasMore = $rows->count() > $limit;
+                $slice = $hasMore ? $rows->slice(0, $limit)->values() : $rows;
+
+                return [
+                    'db_wm' => $dbWm,
+                    'payload' => [
+                        'watermark' => $dbWm,
+                        'items' => $this->projections->buildMany($slice),
+                        'has_more' => $hasMore,
+                        'next_cursor' => $hasMore && $slice->isNotEmpty()
+                            ? $this->encodeCursor((int) $slice->last()->feature_sequence)
+                            : null,
+                    ],
+                ];
+            });
+
+            $jsonBody = (string) json_encode($featData['payload'], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            $actualWm = (int) $featData['db_wm'];
+            $etag = "W/\"gf-{$eventId}-{$actualWm}-{$type}-{$limit}-{$cursorKey}\"";
+            if ($actualWm === $wm) {
+                $this->eventCache->putRawIfFresh($cacheKey, $slug, $epochBefore, $jsonBody, 60);
             }
-            if ($cursorSeq !== null) {
-                $base->where('media_editorial.feature_sequence', '<', $cursorSeq);
-            }
-
-            $rows = $base
-                ->orderByDesc('media_editorial.feature_sequence')
-                ->limit($limit + 1)
-                ->select([
-                    'media.id',
-                    'media.public_id',
-                    'media.media_type',
-                    'media.mime',
-                    'media.width',
-                    'media.height',
-                    'media.duration_ms',
-                    'media.published_sequence',
-                    'media.public_version',
-                    'media.active_generation',
-                    'media.first_published_at',
-                    'media.processing_status',
-                    'media.safety_status',
-                    'media_editorial.hidden',
-                    'media_editorial.featured',
-                    'media_editorial.feature_sequence',
-                    'media_editorial.revision as editorial_revision',
-                ])
-                ->get();
-
-            $hasMore = $rows->count() > $limit;
-            $slice = $hasMore ? $rows->slice(0, $limit)->values() : $rows;
-
-            return (string) json_encode([
-                'items' => $this->projections->buildMany($slice),
-                'has_more' => $hasMore,
-                'next_cursor' => $hasMore && $slice->isNotEmpty()
-                    ? $this->encodeCursor((int) $slice->last()->feature_sequence)
-                    : null,
-            ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-        });
+        }
 
         return response($jsonBody, 200, [
             'Content-Type' => 'application/json',
@@ -243,10 +271,23 @@ class GalleryController
         }
 
         if ($after >= $wm && $wm > 0) {
+            $countsKey = "g_counts_json:{$eventId}:{$wm}";
+            $slug = (string) ($event['slug'] ?? config('aniver.event_slug', 'aniver-2026'));
+            $countsJson = $this->eventCache->getRaw($countsKey);
+            if ($countsJson === null) {
+                $epochBefore = $this->eventCache->epochForSlug($slug);
+                $counts = MediaVisibilityScope::publicCounts($eventId);
+                $countsJson = (string) json_encode($counts, JSON_UNESCAPED_UNICODE);
+                $this->eventCache->putRawIfFresh($countsKey, $slug, $epochBefore, $countsJson, 60);
+            } else {
+                $counts = json_decode($countsJson, true) ?: MediaVisibilityScope::publicCounts($eventId);
+            }
+
             return response()->json([
                 'resync_required' => false,
                 'watermark' => $wm,
                 'latest_watermark' => $wm,
+                'counts' => $counts,
                 'has_more' => false,
                 'changes' => [],
             ])->withHeaders([
@@ -255,7 +296,12 @@ class GalleryController
             ]);
         }
 
-        $jsonBody = Cache::remember("g_chg_json:{$eventId}:{$wm}:{$after}:{$limit}", 60, function () use ($eventId, $after, $limit): string {
+        $cacheKey = "g_chg_json:{$eventId}:{$wm}:{$after}:{$limit}";
+        $slug = (string) ($event['slug'] ?? config('aniver.event_slug', 'aniver-2026'));
+
+        $jsonBody = $this->eventCache->getRaw($cacheKey);
+        if ($jsonBody === null) {
+            $epochBefore = $this->eventCache->epochForSlug($slug);
             $result = DB::transaction(function () use ($eventId, $after, $limit): array {
                 $watermark = (int) (DB::table('event_counters')->where('event_id', $eventId)->value('last_change_seq') ?? 0);
                 $minAvailable = DB::table('media_change_log')->where('event_id', $eventId)->min('change_sequence');
@@ -264,6 +310,7 @@ class GalleryController
                     return [
                         'resync_required' => true,
                         'watermark' => $watermark,
+                        'latest_watermark' => $watermark,
                         'changes' => [],
                         'has_more' => false,
                     ];
@@ -290,18 +337,25 @@ class GalleryController
                 ])->all();
 
                 $nextWatermark = $slice->isNotEmpty() ? (int) $slice->last()->change_sequence : $watermark;
+                $counts = MediaVisibilityScope::publicCounts($eventId);
 
                 return [
                     'resync_required' => false,
                     'watermark' => $nextWatermark,
                     'latest_watermark' => $watermark,
+                    'counts' => $counts,
                     'has_more' => $hasMore,
                     'changes' => $changes,
                 ];
             });
 
-            return (string) json_encode($result, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-        });
+            $jsonBody = (string) json_encode($result, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            $actualWm = (int) ($result['latest_watermark'] ?? $result['watermark']);
+            $etag = "W/\"gc-{$eventId}-{$actualWm}-{$after}-{$limit}\"";
+            if ($actualWm === $wm) {
+                $this->eventCache->putRawIfFresh($cacheKey, $slug, $epochBefore, $jsonBody, 60);
+            }
+        }
 
         return response($jsonBody, 200, [
             'Content-Type' => 'application/json',

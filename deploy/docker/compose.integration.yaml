@@ -9,6 +9,7 @@ x-api-env: &api-env
   APP_KEY: ${APP_KEY:?APP_KEY required}
   ANIVER_MODE: production
   ANIVER_ENVIRONMENT: ${ANIVER_ENVIRONMENT:-e2e}
+  ANIVER_DISPOSABLE_TEST_ENV: "1"
   ANIVER_EVENT_SLUG: aniver-2026
   GALLERY_ACCESS_MODE: ${GALLERY_ACCESS_MODE:-public_link}
   ANIVER_MANUAL_AUTO_PUBLISH: ${ANIVER_MANUAL_AUTO_PUBLISH:-true}
@@ -164,9 +165,9 @@ services:
     mem_limit: 128m
     cpus: 0.25
 
-  worker-core:
+  worker-realtime:
     image: ${ANIVER_API_IMAGE:-aniver-api:integration}
-    command: ["php", "artisan", "queue:work", "redis", "--queue=realtime,reaction,publish,inbound,reconcile", "--tries=5", "--timeout=60", "--sleep=0.25"]
+    command: ["php", "artisan", "queue:work", "redis", "--queue=realtime,publish,reconcile", "--tries=5", "--timeout=45", "--sleep=0.2"]
     environment: *api-env
     volumes:
       - mediadata:/var/aniver-media
@@ -175,8 +176,22 @@ services:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
     networks: [internal]
-    mem_limit: 192m
-    cpus: 0.25
+    mem_limit: 96m
+    cpus: 0.15
+
+  worker-whatsapp:
+    image: ${ANIVER_API_IMAGE:-aniver-api:integration}
+    command: ["php", "artisan", "queue:work", "redis", "--queue=reaction,inbound", "--tries=5", "--timeout=90", "--sleep=0.25"]
+    environment: *api-env
+    volumes:
+      - mediadata:/var/aniver-media
+    depends_on:
+      init-storage: { condition: service_completed_successfully }
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    networks: [internal]
+    mem_limit: 96m
+    cpus: 0.15
 
   worker-photo-manual:
     image: ${ANIVER_API_IMAGE:-aniver-api:integration}

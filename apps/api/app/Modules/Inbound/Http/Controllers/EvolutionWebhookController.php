@@ -8,6 +8,7 @@ use App\Modules\Inbound\Jobs\SendWhatsAppOutboundJob;
 use App\Modules\Media\Services\StorageService;
 use App\Modules\Operations\Models\Event;
 use App\Modules\Operations\Services\AuditLogService;
+use App\Modules\Operations\Services\SafeQueueDispatcher;
 use App\Modules\Processing\Jobs\ProcessMediaJob;
 use App\Modules\WhatsApp\EvolutionGo\Contract;
 use App\Modules\WhatsApp\EvolutionGo\EvolutionGoClient;
@@ -32,6 +33,7 @@ class EvolutionWebhookController
         private readonly StorageService $storage,
         private readonly EvolutionGoClient $evogo,
         private readonly AuditLogService $audit,
+        private readonly SafeQueueDispatcher $dispatcher,
     ) {}
 
     public function handle(Request $request): JsonResponse
@@ -258,20 +260,29 @@ class EvolutionWebhookController
                     'updated_at' => now(),
                 ]);
 
-                $sourceId = DB::table('media_sources')->insertGetId([
-                    'event_id' => $event->id,
-                    'kind' => 'whatsapp',
-                    'whatsapp_inbox_id' => $inboxId,
-                    'upload_file_id' => null,
-                    'created_at' => now(),
-                ]);
-
                 $mediaPublicId = strtolower((string) Str::ulid());
                 $storageKey = $spoolKey ?? ('pending/'.$mediaPublicId);
 
                 if ($spoolKey !== null) {
                     $absSpool = $this->storage->absolutePath($spoolKey);
                     $sniff = $this->storage->sniffAndValidate($absSpool);
+                    $spoolBytes = (int) (filesize($absSpool) ?: 0);
+                    if ($spoolBytes > 0 && !$this->storage->reserveQuota($event->id, $spoolBytes)) {
+                        @unlink($absSpool);
+                        DB::table('inbox_messages')->where('id', $inboxId)->update([
+                            'status' => 'failed',
+                            'spool_key' => null,
+                            'error_code' => 'quota_exceeded',
+                            'updated_at' => now(),
+                        ]);
+
+                        return [
+                            'quota_exceeded' => true,
+                            'inbox_id' => $inboxId,
+                            'type' => $sniff['kind'],
+                            'bytes' => $spoolBytes,
+                        ];
+                    }
                     $origKey = $this->storage->originalKey($event->id, $mediaPublicId, $sniff['ext']);
                     $stored = $this->storage->atomicMoveIntoStorage($absSpool, $origKey);
                     $storageKey = $stored['storage_key'];
@@ -281,9 +292,6 @@ class EvolutionWebhookController
                     $mediaType = $sniff['kind'];
                     $status = 'queued';
                     $needsDownload = false;
-                    if ($bytes > 0) {
-                        DB::table('events')->where('id', $event->id)->increment('used_bytes', $bytes);
-                    }
                 } else {
                     $bytes = 0;
                     $sha = null;
@@ -292,6 +300,14 @@ class EvolutionWebhookController
                     $status = 'received';
                     $needsDownload = true;
                 }
+
+                $sourceId = DB::table('media_sources')->insertGetId([
+                    'event_id' => $event->id,
+                    'kind' => 'whatsapp',
+                    'whatsapp_inbox_id' => $inboxId,
+                    'upload_file_id' => null,
+                    'created_at' => now(),
+                ]);
 
                 $mediaId = DB::table('media')->insertGetId([
                     'public_id' => $mediaPublicId,
@@ -410,6 +426,16 @@ class EvolutionWebhookController
             return response()->json(['ok' => true, 'deduplicated' => true], 200);
         }
 
+        if (!empty($dispatched['quota_exceeded'])) {
+            $this->audit->record('webhook', 'quota_exceeded', 'warning', [
+                'media_type' => $dispatched['type'],
+                'bytes' => $dispatched['bytes'],
+                'transport' => $mediaRef['kind'],
+            ], $event->id, inboxId: (int) $dispatched['inbox_id'], durationMs: (int) round((microtime(true) - $startedAt) * 1000));
+
+            return response()->json(['ok' => true, 'decision' => 'quota_exceeded'], 200);
+        }
+
         $this->audit->record('webhook', 'accepted', 'info', [
             'auth_via' => $authVia,
             'media_type' => $dispatched['type'],
@@ -424,14 +450,35 @@ class EvolutionWebhookController
 
         // React immediately with reception clock (🕒) before/alongside media processing
         if (!empty($dispatched['processing_intent_id'])) {
-            SendWhatsAppOutboundJob::dispatch((int) $dispatched['processing_intent_id'])->onQueue('reaction');
+            $this->dispatcher->dispatch(
+                new SendWhatsAppOutboundJob((int) $dispatched['processing_intent_id']),
+                'reaction',
+                'whatsapp_outbound',
+                $event->id,
+                $dispatched['media_public_id'],
+                $dispatched['inbox_id'],
+            );
         }
         if ($dispatched['needs_download']) {
-            // Always download on `inbound` (worker-core has isolated egress; worker-video stays internal-only)
-            DownloadWhatsAppMediaJob::dispatch($dispatched['inbox_id'], $dispatched['media_id'])->onQueue('inbound');
+            // Always download on `inbound` (isolated egress worker; video worker stays internal-only)
+            $this->dispatcher->dispatch(
+                new DownloadWhatsAppMediaJob($dispatched['inbox_id'], $dispatched['media_id']),
+                'inbound',
+                'download',
+                $event->id,
+                $dispatched['media_public_id'],
+                $dispatched['inbox_id'],
+            );
         } else {
             $q = $dispatched['type'] === 'video' ? 'video' : 'whatsapp-photo';
-            ProcessMediaJob::dispatch($dispatched['media_id'], 1)->onQueue($q);
+            $this->dispatcher->dispatch(
+                new ProcessMediaJob($dispatched['media_id'], 1),
+                $q,
+                'processing',
+                $event->id,
+                $dispatched['media_public_id'],
+                $dispatched['inbox_id'],
+            );
         }
 
         return response()->json(['ok' => true], 200);
