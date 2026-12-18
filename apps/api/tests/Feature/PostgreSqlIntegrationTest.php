@@ -988,6 +988,143 @@ final class PostgreSqlIntegrationTest extends TestCase
         self::assertSame('completed', DB::table('upload_batches')->where('id', $batchId)->value('state'));
     }
 
+    public function testPhase11And12PostCommitRedisFailureRecoveredForDownloadAndProcess(): void
+    {
+        $this->event->update(['access_mode' => 'public_link']);
+        $jpegBytes = $this->createSyntheticJpegBytes(200, 150);
+
+        config([
+            'aniver.evogo.base_url' => 'https://evogo.test',
+            'aniver.evogo.instance_token' => 'tok-e2e',
+            'aniver.reconciler.pending_grace_seconds' => 0,
+            'aniver.failpoints.dispatch_queue' => 'inbound',
+        ]);
+
+        Http::fake([
+            'https://evogo.test/message/downloadmedia' => Http::response([
+                'data' => ['base64' => base64_encode($jpegBytes)],
+            ], 200),
+        ]);
+
+        // 1. Webhook commits DB + processing_runs(download), then Redis dispatch to `inbound` fails
+        $this->postJson('/api/webhooks/evolution-go', [
+            'event' => 'Message',
+            'instanceId' => 'inst-e2e',
+            'instanceToken' => 'tok-e2e',
+            'data' => [
+                'Info' => [
+                    'ID' => 'WAMID-CRASH-DL-01',
+                    'Chat' => '120363000000000001@g.us',
+                    'Sender' => '5548999997777@s.whatsapp.net',
+                    'PushName' => 'Convidado Crash',
+                    'IsGroup' => true,
+                    'IsFromMe' => false,
+                ],
+                'Message' => [
+                    'imageMessage' => ['mimetype' => 'image/jpeg'],
+                ],
+            ],
+        ], ['X-Webhook-Secret' => 'wh-secret-e2e'])->assertOk();
+
+        $media = DB::table('media')->first();
+        self::assertNotNull($media);
+        self::assertSame('received', $media->processing_status);
+        self::assertDatabaseHas('processing_runs', [
+            'media_id' => $media->id,
+            'stage' => 'download',
+            'state' => 'pending',
+        ]);
+        self::assertDatabaseHas('system_audit_logs', [
+            'category' => 'download',
+            'action' => 'dispatch_deferred',
+        ]);
+
+        // 2. Now simulate failure right after download commit (blocking `whatsapp-photo` dispatch)
+        config(['aniver.failpoints.dispatch_queue' => 'whatsapp-photo']);
+        $stats1 = app(ReconcilerService::class)->runOnce();
+        self::assertSame(1, (int) $stats1['recovered_downloads']);
+
+        // Download succeeded AND transactionally persisted processing_runs(stage='process', state='pending')!
+        self::assertDatabaseHas('processing_runs', [
+            'media_id' => $media->id,
+            'stage' => 'download',
+            'state' => 'succeeded',
+        ]);
+        self::assertDatabaseHas('processing_runs', [
+            'media_id' => $media->id,
+            'stage' => 'process',
+            'state' => 'pending',
+        ]);
+        self::assertSame('queued', DB::table('media')->where('id', $media->id)->value('processing_status'));
+
+        // 3. Redis recovers -> reconciler picks up pending `process` run and publishes media!
+        config(['aniver.failpoints.dispatch_queue' => '']);
+        $stats2 = app(ReconcilerService::class)->runOnce();
+        self::assertGreaterThanOrEqual(1, (int) $stats2['recovered_runs']);
+
+        $finalMedia = DB::table('media')->where('id', $media->id)->first();
+        self::assertSame('ready', $finalMedia->processing_status);
+        self::assertSame(1, (int) $finalMedia->published_sequence);
+        self::assertSame('processed', DB::table('inbox_messages')->where('message_id', 'WAMID-CRASH-DL-01')->value('status'));
+    }
+
+    public function testPhase13StageFailureIsolationNeverRevertsReadyMedia(): void
+    {
+        $this->event->update(['access_mode' => 'public_link']);
+        $jpegBytes = $this->createSyntheticJpegBytes(180, 140);
+
+        config([
+            'aniver.evogo.base_url' => 'https://evogo.test',
+            'aniver.evogo.dry_run' => false,
+            'aniver.evogo.processing_reaction_enabled' => false,
+            'aniver.evogo.reaction_enabled' => true,
+            'aniver.evogo.reaction_emoji' => '📸',
+            'aniver.failpoints.dispatch_queue' => 'realtime,reaction',
+        ]);
+
+        Http::fake([
+            'https://evogo.test/message/react' => Http::response(['data' => ['Info' => ['ID' => 'REACT-ISO-1']]], 200),
+        ]);
+
+        $this->postJson('/api/webhooks/evolution-go', [
+            'event' => 'Message',
+            'instanceId' => 'inst-e2e',
+            'instanceToken' => 'tok-e2e',
+            'data' => [
+                'Info' => [
+                    'ID' => 'WAMID-ISO-01',
+                    'Chat' => '120363000000000001@g.us',
+                    'Sender' => '5548999996666@s.whatsapp.net',
+                    'IsGroup' => true,
+                    'IsFromMe' => false,
+                ],
+                'Message' => [
+                    'imageMessage' => ['mimetype' => 'image/jpeg'],
+                    'base64' => base64_encode($jpegBytes),
+                ],
+            ],
+        ], ['X-Webhook-Secret' => 'wh-secret-e2e'])->assertOk();
+
+        // Even though realtime AND reaction Redis dispatches failed, media MUST stay ready & published!
+        $media = DB::table('media')->first();
+        self::assertNotNull($media);
+        self::assertSame('ready', $media->processing_status);
+        self::assertSame(1, (int) $media->published_sequence);
+        self::assertSame('succeeded', DB::table('processing_runs')->where('media_id', $media->id)->where('stage', 'process')->value('state'));
+        self::assertSame('pending', DB::table('outbox')->where('event_id', $this->event->id)->value('state'));
+        self::assertSame('pending', DB::table('reaction_intents')->where('purpose', 'published_reaction')->value('state'));
+
+        // Age reaction_intents slightly so reconciler picks it up after Redis recovers
+        DB::table('reaction_intents')->update(['updated_at' => now()->subMinutes(2)]);
+        config(['aniver.failpoints.dispatch_queue' => '']);
+
+        $stats = app(ReconcilerService::class)->runOnce();
+        self::assertGreaterThanOrEqual(1, (int) $stats['dispatched_outbox']);
+        self::assertGreaterThanOrEqual(1, (int) $stats['dispatched_reactions']);
+        self::assertSame('sent', DB::table('outbox')->where('event_id', $this->event->id)->value('state'));
+        self::assertSame('sent', DB::table('reaction_intents')->where('purpose', 'published_reaction')->value('state'));
+    }
+
     private function createSyntheticJpegBytes(int $w, int $h): string
     {
         $im = imagecreatetruecolor($w, $h);

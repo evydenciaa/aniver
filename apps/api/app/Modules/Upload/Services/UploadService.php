@@ -5,6 +5,7 @@ namespace App\Modules\Upload\Services;
 
 use App\Modules\Media\Services\StorageService;
 use App\Modules\Operations\Services\AuditLogService;
+use App\Modules\Operations\Services\SafeQueueDispatcher;
 use App\Modules\Processing\Jobs\ProcessMediaJob;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -15,6 +16,7 @@ class UploadService
     public function __construct(
         private readonly StorageService $storage,
         private readonly AuditLogService $audit,
+        private readonly SafeQueueDispatcher $dispatcher,
     ) {}
 
     public function signToken(int $eventId, int $actorId, string $batchPublicId, string $filePublicId): string
@@ -193,6 +195,7 @@ class UploadService
         });
 
         if ($committed['created']) {
+            self::syncBatchState((int) $file->batch_id);
             $this->audit->record('upload', 'finalized', 'info', [
                 'media_type' => $committed['kind'],
                 'mime' => $sniff['mime'],
@@ -200,7 +203,13 @@ class UploadService
             ], (int) $file->event_id, $committed['media_public_id'], actorId: (int) $file->actor_id);
 
             $queue = $committed['kind'] === 'video' ? 'video' : 'manual-photo';
-            ProcessMediaJob::dispatch($committed['media_db_id'], 1)->onQueue($queue);
+            $this->dispatcher->dispatch(
+                new ProcessMediaJob($committed['media_db_id'], 1),
+                $queue,
+                'processing',
+                (int) $file->event_id,
+                $committed['media_public_id'],
+            );
         }
 
         return [

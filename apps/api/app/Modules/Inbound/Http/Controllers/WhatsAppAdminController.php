@@ -6,6 +6,7 @@ namespace App\Modules\Inbound\Http\Controllers;
 use App\Modules\Inbound\Jobs\SendWhatsAppOutboundJob;
 use App\Modules\Media\Services\ProjectionBuilder;
 use App\Modules\Operations\Models\Event;
+use App\Modules\Operations\Services\SafeQueueDispatcher;
 use App\Modules\WhatsApp\EvolutionGo\Contract;
 use App\Modules\WhatsApp\EvolutionGo\EvolutionGoClient;
 use Illuminate\Http\JsonResponse;
@@ -23,6 +24,7 @@ class WhatsAppAdminController
     public function __construct(
         private readonly EvolutionGoClient $evogo,
         private readonly ProjectionBuilder $projections,
+        private readonly SafeQueueDispatcher $dispatcher,
     ) {}
 
     public function messages(Request $request): JsonResponse
@@ -245,7 +247,14 @@ class WhatsAppAdminController
         });
 
         if ($live && $intent->state === 'pending') {
-            SendWhatsAppOutboundJob::dispatch((int) $intent->id)->onQueue('reaction');
+            $this->dispatcher->dispatch(
+                new SendWhatsAppOutboundJob((int) $intent->id),
+                'reaction',
+                'whatsapp_outbound',
+                $event->id,
+                null,
+                (int) $inbox->id,
+            );
         }
 
         return response()->json([
@@ -334,7 +343,14 @@ class WhatsAppAdminController
         });
 
         if ($live && $intent->state === 'pending') {
-            SendWhatsAppOutboundJob::dispatch((int) $intent->id)->onQueue('reaction');
+            $this->dispatcher->dispatch(
+                new SendWhatsAppOutboundJob((int) $intent->id),
+                'reaction',
+                'whatsapp_outbound',
+                $event->id,
+                null,
+                (int) $inbox->id,
+            );
         }
 
         return response()->json([

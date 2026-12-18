@@ -6,6 +6,7 @@ namespace App\Modules\Wall\Http\Controllers;
 use App\Modules\Media\Services\ProjectionBuilder;
 use App\Modules\Operations\Models\Event;
 use App\Modules\Operations\Services\EventCacheService;
+use App\Modules\Operations\Services\SafeQueueDispatcher;
 use App\Modules\Publication\Jobs\DispatchOutboxJob;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -13,12 +14,14 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Symfony\Component\HttpFoundation\Response;
+use Throwable;
 
 class WallController
 {
     public function __construct(
         private readonly ProjectionBuilder $projections,
         private readonly EventCacheService $eventCache,
+        private readonly SafeQueueDispatcher $dispatcher,
     ) {}
 
     public function publicState(Request $request): Response
@@ -376,10 +379,19 @@ class WallController
             return response()->json(['error' => 'revision_conflict', 'current' => $res['current']], 409);
         }
 
-        $this->eventCache->invalidate((int) $event->id, (string) $event->slug);
+        try {
+            $this->eventCache->invalidate((int) $event->id, (string) $event->slug);
+        } catch (Throwable) {
+            // Committed DB settings remain authoritative
+        }
 
         if (!empty($res['outbox_id'])) {
-            DispatchOutboxJob::dispatch((int) $res['outbox_id'])->onQueue('realtime');
+            $this->dispatcher->dispatch(
+                new DispatchOutboxJob((int) $res['outbox_id']),
+                'realtime',
+                'realtime',
+                (int) $event->id,
+            );
         }
 
         return response()->json(['settings' => $res['settings']]);
@@ -443,7 +455,12 @@ class WallController
         });
 
         if ($out['outbox_id'] !== null) {
-            DispatchOutboxJob::dispatch((int) $out['outbox_id'])->onQueue('realtime');
+            $this->dispatcher->dispatch(
+                new DispatchOutboxJob((int) $out['outbox_id']),
+                'realtime',
+                'realtime',
+                (int) $event->id,
+            );
         }
 
         return response()->json(['command' => $out['command']], 202);

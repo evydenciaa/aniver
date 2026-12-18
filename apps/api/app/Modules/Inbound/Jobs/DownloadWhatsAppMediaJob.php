@@ -5,6 +5,7 @@ namespace App\Modules\Inbound\Jobs;
 
 use App\Modules\Media\Services\StorageService;
 use App\Modules\Operations\Services\AuditLogService;
+use App\Modules\Operations\Services\SafeQueueDispatcher;
 use App\Modules\Processing\Jobs\ProcessMediaJob;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -31,8 +32,12 @@ class DownloadWhatsAppMediaJob implements ShouldQueue
         public readonly int $mediaId,
     ) {}
 
-    public function handle(StorageService $storage, AuditLogService $audit): void
-    {
+    public function handle(
+        StorageService $storage,
+        AuditLogService $audit,
+        ?SafeQueueDispatcher $dispatcher = null,
+    ): void {
+        $dispatcher ??= app(SafeQueueDispatcher::class);
         $startedAt = microtime(true);
         $inbox = DB::table('inbox_messages')->where('id', $this->inboxId)->first();
         $media = DB::table('media')->where('id', $this->mediaId)->first();
@@ -119,7 +124,7 @@ class DownloadWhatsAppMediaJob implements ShouldQueue
                     DB::table('events')->where('id', (int) $locked->event_id)->increment('used_bytes', $byteDelta);
                 }
                 DB::table('inbox_messages')->where('id', $this->inboxId)->update([
-                    'status' => 'processed',
+                    'status' => 'queued',
                     'media_ref_encrypted' => null,
                     'updated_at' => now(),
                 ]);
@@ -128,10 +133,23 @@ class DownloadWhatsAppMediaJob implements ShouldQueue
                     'stage' => 'download',
                     'generation' => 1,
                     'state' => 'succeeded',
+                    'lease_until' => null,
                     'finished_at' => now(),
                     'created_at' => now(),
                     'updated_at' => now(),
-                ], ['media_id', 'stage', 'generation'], ['state', 'finished_at', 'updated_at']);
+                ], ['media_id', 'stage', 'generation'], ['state', 'lease_until', 'finished_at', 'updated_at']);
+
+                // Transactional persistence of next stage: guarantees ReconcilerService recovers even if Redis dispatch fails
+                DB::table('processing_runs')->insertOrIgnore([
+                    'media_id' => $this->mediaId,
+                    'stage' => 'process',
+                    'generation' => 1,
+                    'state' => 'pending',
+                    'attempts' => 0,
+                    'fencing_token' => 0,
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
 
                 return true;
             });
@@ -149,7 +167,14 @@ class DownloadWhatsAppMediaJob implements ShouldQueue
             ], (int) $media->event_id, (string) $media->public_id, $this->inboxId, durationMs: (int) round((microtime(true) - $startedAt) * 1000));
 
             $queue = $sniff['kind'] === 'video' ? 'video' : 'whatsapp-photo';
-            ProcessMediaJob::dispatch($this->mediaId, 1)->onQueue($queue);
+            $dispatcher->dispatch(
+                new ProcessMediaJob($this->mediaId, 1),
+                $queue,
+                'processing',
+                (int) $media->event_id,
+                (string) $media->public_id,
+                $this->inboxId,
+            );
         } catch (Throwable $e) {
             @unlink($tmpAbs);
             DB::table('media')->where('id', $this->mediaId)->update([

@@ -8,6 +8,7 @@ use App\Modules\Inbound\Jobs\SendWhatsAppOutboundJob;
 use App\Modules\Media\Services\StorageService;
 use App\Modules\Operations\Models\Event;
 use App\Modules\Operations\Services\AuditLogService;
+use App\Modules\Operations\Services\SafeQueueDispatcher;
 use App\Modules\Processing\Jobs\ProcessMediaJob;
 use App\Modules\WhatsApp\EvolutionGo\Contract;
 use App\Modules\WhatsApp\EvolutionGo\EvolutionGoClient;
@@ -32,6 +33,7 @@ class EvolutionWebhookController
         private readonly StorageService $storage,
         private readonly EvolutionGoClient $evogo,
         private readonly AuditLogService $audit,
+        private readonly SafeQueueDispatcher $dispatcher,
     ) {}
 
     public function handle(Request $request): JsonResponse
@@ -424,14 +426,35 @@ class EvolutionWebhookController
 
         // React immediately with reception clock (🕒) before/alongside media processing
         if (!empty($dispatched['processing_intent_id'])) {
-            SendWhatsAppOutboundJob::dispatch((int) $dispatched['processing_intent_id'])->onQueue('reaction');
+            $this->dispatcher->dispatch(
+                new SendWhatsAppOutboundJob((int) $dispatched['processing_intent_id']),
+                'reaction',
+                'whatsapp_outbound',
+                $event->id,
+                $dispatched['media_public_id'],
+                $dispatched['inbox_id'],
+            );
         }
         if ($dispatched['needs_download']) {
-            // Always download on `inbound` (worker-core has isolated egress; worker-video stays internal-only)
-            DownloadWhatsAppMediaJob::dispatch($dispatched['inbox_id'], $dispatched['media_id'])->onQueue('inbound');
+            // Always download on `inbound` (isolated egress worker; video worker stays internal-only)
+            $this->dispatcher->dispatch(
+                new DownloadWhatsAppMediaJob($dispatched['inbox_id'], $dispatched['media_id']),
+                'inbound',
+                'download',
+                $event->id,
+                $dispatched['media_public_id'],
+                $dispatched['inbox_id'],
+            );
         } else {
             $q = $dispatched['type'] === 'video' ? 'video' : 'whatsapp-photo';
-            ProcessMediaJob::dispatch($dispatched['media_id'], 1)->onQueue($q);
+            $this->dispatcher->dispatch(
+                new ProcessMediaJob($dispatched['media_id'], 1),
+                $q,
+                'processing',
+                $event->id,
+                $dispatched['media_public_id'],
+                $dispatched['inbox_id'],
+            );
         }
 
         return response()->json(['ok' => true], 200);
