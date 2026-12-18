@@ -1,5 +1,5 @@
 import React, {useEffect, useRef, useState} from 'react';
-import {Eye, EyeOff, RefreshCw, Send, Star, Tv, X} from 'lucide-react';
+import {Eye, EyeOff, RefreshCw, Send, MonitorPlay, Trash2, Tv, X} from 'lucide-react';
 import {formatDuration, formatSaoPauloFull, getSenderDisplay, getSenderRoleInfo} from './admin-media-store.js';
 import {ERROR_CODE_LABELS, MEDIA_STATUS_LABELS, WA_INTENT_STATE_LABELS, labelOf} from './pt-br-labels.js';
 
@@ -9,9 +9,11 @@ export function AdminMediaModal({
   media,
   initialMode = 'viewer',
   busy = false,
+  canDelete = false,
   templates = [],
   onClose,
   onAction,
+  onRequestDelete,
   onShowOnWall,
   onReact,
   onReply,
@@ -41,6 +43,7 @@ export function AdminMediaModal({
   const roleInfo = getSenderRoleInfo(media);
   const ts = media.timestamps || {};
   const durationLabel = media.type === 'video' ? formatDuration(media.durationMs) : null;
+  const canShowOnWall = !media.hidden && media.processingStatus === 'ready' && media.safetyStatus === 'approved' && Boolean(media.publishedAt);
 
   return (
     <dialog
@@ -56,7 +59,7 @@ export function AdminMediaModal({
           <div>
             <h2>
               {media.type === 'video' ? `Vídeo${durationLabel ? ` · ${durationLabel}` : ''}` : 'Foto'} ·{' '}
-              {media.hidden ? 'Ocultada' : media.featured ? 'Destaque' : labelOf(MEDIA_STATUS_LABELS, media.processingStatus)}
+              {media.hidden ? 'Ocultada' : media.featured ? 'Só telão' : labelOf(MEDIA_STATUS_LABELS, media.processingStatus)}
             </h2>
             <p className="small muted">
               {sender} · {roleInfo.fullLabel}
@@ -90,7 +93,7 @@ export function AdminMediaModal({
         </div>
 
         <div className="adm-modal-actions">
-          {onShowOnWall && !media.hidden && media.processingStatus === 'ready' && media.safetyStatus === 'approved' && media.publishedAt && (
+          {onShowOnWall && canShowOnWall && (
             <button
               type="button"
               className="action gold"
@@ -104,11 +107,11 @@ export function AdminMediaModal({
           <button
             type="button"
             className="action gold"
-            disabled={busy || media.hidden}
+            disabled={busy || media.hidden || !canShowOnWall}
             onClick={() => onAction(media, media.featured ? 'unfeature' : 'feature')}
           >
-            <Star fill={media.featured ? 'currentColor' : 'none'} />
-            {media.featured ? 'Retirar destaque' : 'Destacar nos dois destinos'}
+            <MonitorPlay />
+            {media.featured ? 'Voltar à galeria' : 'Exclusiva do telão'}
           </button>
           <button
             type="button"
@@ -127,6 +130,17 @@ export function AdminMediaModal({
           >
             <RefreshCw size={16} /> Reprocessar variantes
           </button>
+          {canDelete && onRequestDelete && (
+            <button
+              type="button"
+              className="action secondary adm-danger-btn"
+              data-testid="modal-delete-btn"
+              disabled={busy || !['ready', 'failed'].includes(media.processingStatus)}
+              onClick={() => onRequestDelete(media.id)}
+            >
+              <Trash2 size={16} /> Excluir permanentemente
+            </button>
+          )}
         </div>
 
         <div ref={detailsSectionRef} className="adm-details-box" data-testid="modal-timestamps">
@@ -211,3 +225,4 @@ export function AdminMediaModal({
     </dialog>
   );
 }
+

@@ -1373,3 +1373,39 @@
   gap: 6px;
   cursor: pointer;
 }
+
+
+/* V18: institutional/event inserts fill the screen, with no overlay or crop. */
+.wall-live-stage .wall-canvas.is-exclusive-slide,
+.wall-live-stage:fullscreen .wall-canvas.is-exclusive-slide { background: #000; }
+.wall-live-stage .is-exclusive-slide .wall-buffer,
+.wall-live-stage:fullscreen .is-exclusive-slide .wall-buffer { inset: 0; top: 0; bottom: 0; left: 0; right: 0; overflow: hidden; }
+.wall-live-stage .wall-buffer-layer.is-exclusive,
+.wall-live-stage:fullscreen .wall-buffer-layer.is-exclusive {
+  inset: 0; top: 0; left: 0; right: 0; bottom: 0;
+  width: 100%; height: 100%; max-width: 100%; max-height: 100%;
+  object-fit: contain; border: 0; border-radius: 0; outline: none; box-shadow: none;
+  background: #000; transform: none; aspect-ratio: auto !important;
+}
+.wall-live-stage .wall-buffer-layer.is-exclusive.is-visible,
+.wall-live-stage .wall-buffer-layer.is-exclusive.is-retiring,
+.wall-live-stage:fullscreen .wall-buffer-layer.is-exclusive.is-visible,
+.wall-live-stage:fullscreen .wall-buffer-layer.is-exclusive.is-retiring {
+  transform: none;
+}
+.wall-live-stage .is-exclusive-slide .wall-fs-btn { opacity: 0; }
+.wall-live-stage .is-exclusive-slide .wall-fs-btn:hover,
+.wall-live-stage .is-exclusive-slide .wall-fs-btn:focus-visible { opacity: 1; }
+.adm-act-btn.is-delete { color: #f0a6a6; margin-left: 3px; border-color: #f0a6a633; }
+.adm-act-btn.is-delete:hover:not(:disabled) { background: #55252a; border-color: #e98787; }
+.adm-card-actions .adm-act-btn { min-width: 0; }
+.adm-delete-dialog { max-width: min(430px, 95vw); }
+.adm-delete-dialog h2 { display:flex; align-items:center; gap:8px; color:#f0a6a6; }
+.adm-delete-dialog img { display:block; max-width:100%; max-height:150px; object-fit:contain; margin:12px auto; border-radius:8px; }
+.adm-delete-meta { display:flex; flex-direction:column; gap:2px; margin-bottom:10px; }
+.adm-delete-check { display:flex; align-items:center; gap:8px; margin:16px 0; }
+.adm-danger-btn { background:#a3212c!important; color:white!important; border-color:#ec8c8c!important; }
+.adm-danger-btn:disabled { opacity:.4; }
+.adm-upload-dest { display:inline-flex; align-items:center; gap:4px; padding:2px; border-radius:10px; background:#141724; border:1px solid #ffffff1a; }
+.adm-upload-dest .mini-btn { min-height:28px; padding:4px 9px; font-size:11.5px; }
+.state-pill.is-wall-only { background:#3a2f14; color:#f3d28e; gap:4px; }

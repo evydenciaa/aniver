@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace App\Modules\Editorial\Services;
 
+use App\Modules\Media\Jobs\PurgeDeletedMediaJob;
 use App\Modules\Media\Services\ProjectionBuilder;
 use App\Modules\Operations\Services\AuditLogService;
 use App\Modules\Operations\Services\EventCacheService;
@@ -76,7 +77,7 @@ class EditorialService
                 ->lockForUpdate()
                 ->first();
 
-            if ($media === null) {
+            if ($media === null || $media->deleted_at !== null) {
                 throw new RuntimeException('media_not_found', 404);
             }
 
@@ -124,6 +125,38 @@ class EditorialService
             $reprocessQueue = null;
 
             switch ($action) {
+                case 'delete':
+                    // Only terminal, quiescent work can be purged. Active work is never interrupted under a filesystem race.
+                    if ($expectedRevision === null || !in_array($media->processing_status, ['ready', 'failed'], true)
+                        || DB::table('processing_runs')->where('media_id', $media->id)
+                            ->whereIn('state', ['pending', 'running', 'retrying'])->exists()) {
+                        throw new RuntimeException('media_busy_delete', 409);
+                    }
+                    $nextHidden = true;
+                    $nextFeatured = false;
+                    $nextFeatureSeq = null;
+                    $nextSafety = 'rejected';
+                    $changedEditorial = true;
+                    DB::table('media')->where('id', $media->id)->update(['deleted_at' => now()]);
+                    // Preserve the inbox/source for provider redelivery dedupe; erase projections without deleting sequence rows.
+                    DB::table('media_change_log')->where('media_id', $media->id)
+                        ->update(['operation' => 'remove', 'projection_json' => null]);
+                    DB::table('outbox')->where('event_id', $eventId)->where('kind', 'media.changed')
+                        ->whereRaw("payload->>'public_id' = ?", [$mediaPublicId])
+                        ->update(['payload' => DB::raw("jsonb_set(jsonb_set(jsonb_set(payload, '{operation}', to_jsonb('remove'::text)), '{media}', 'null'::jsonb), '{deleted}', 'true'::jsonb)")]);
+                    DB::table('wall_commands')
+                        ->where('event_id', $eventId)
+                        ->where('action', 'show_now')
+                        ->where('status', 'accepted')
+                        ->whereRaw("payload_json->>'media_id' = ?", [$mediaPublicId])
+                        ->update(['status' => 'expired', 'updated_at' => now()]);
+                    $source = DB::table('media_sources')->where('id', $media->source_id)->first();
+                    if ($source?->whatsapp_inbox_id !== null) {
+                        DB::table('reaction_intents')->where('inbox_id', $source->whatsapp_inbox_id)
+                            ->where('state', 'pending')->update(['state' => 'cancelled', 'updated_at' => now()]);
+                    }
+                    break;
+
                 case 'hide':
                     if (!$nextHidden) {
                         $nextHidden = true;
@@ -228,7 +261,7 @@ class EditorialService
             $outboxId = null;
             $emitOp = null;
 
-            if ($wasVisible && !$nowVisible) {
+            if ($action === 'delete' || ($wasVisible && !$nowVisible)) {
                 $emitOp = 'remove';
             } elseif ($nowVisible && ($changedEditorial || !$wasVisible)) {
                 $emitOp = 'upsert';
@@ -288,6 +321,7 @@ class EditorialService
                         'operation' => $emitOp,
                         'public_id' => $mediaPublicId,
                         'public_version' => $nextPubVer,
+                        'deleted' => $action === 'delete',
                         'media' => $projection,
                     ], JSON_UNESCAPED_UNICODE),
                     'state' => 'pending',
@@ -319,6 +353,7 @@ class EditorialService
 
             $payload = [
                 'media_id' => $mediaPublicId,
+                'deleted' => $action === 'delete',
                 'action' => $action,
                 'hidden' => $nextHidden,
                 'featured' => $nextFeatured,
@@ -342,6 +377,7 @@ class EditorialService
             return [
                 'replayed' => false,
                 'outbox_id' => $outboxId,
+                'purge_media_id' => $action === 'delete' ? (int) $media->id : null,
                 'reprocess_media_id' => $reprocessQueue !== null ? (int) $media->id : null,
                 'reprocess_gen' => $reprocessQueue !== null ? $nextGen : null,
                 'reprocess_queue' => $reprocessQueue,
@@ -394,7 +430,17 @@ class EditorialService
                 $mediaPublicId,
             );
         }
+        if (!empty($result['purge_media_id'])) {
+            $this->dispatcher->dispatch(
+                new PurgeDeletedMediaJob((int) $result['purge_media_id']),
+                'reconcile',
+                'reconcile',
+                $eventId,
+                $mediaPublicId,
+            );
+        }
 
         return $result['payload'];
     }
 }
+

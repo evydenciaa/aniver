@@ -34,7 +34,7 @@ class ManifestController
                 'mode' => $wall->mode ?? 'live',
                 'paused' => (bool) ($wall->paused ?? false),
                 'feature_enabled' => (bool) ($wall->feature_enabled ?? true),
-                'feature_interval' => (int) ($wall->feature_interval ?? 5),
+                'feature_interval' => (int) ($wall->feature_interval ?? 10),
                 'feature_unit' => $wall->feature_unit ?? 'media',
                 'photo_seconds' => (int) ($wall->photo_seconds ?? 6),
                 'video_policy' => $wall->video_policy ?? 'muted',

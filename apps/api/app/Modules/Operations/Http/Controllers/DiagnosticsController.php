@@ -33,22 +33,25 @@ class DiagnosticsController
         $counts = DB::table('media')
             ->selectRaw('processing_status, COUNT(*)::int as total')
             ->where('event_id', $event->id)
+            ->whereNull('deleted_at')
             ->groupBy('processing_status')
             ->pluck('total', 'processing_status')
             ->all();
 
         $publicCounts = MediaVisibilityScope::publicCounts($event->id);
         $published = $publicCounts['all'];
-        $featured = $publicCounts['featured'];
+        $featured = MediaVisibilityScope::publicCounts($event->id, true)['featured'];
 
         $hidden = (int) DB::table('media')
             ->join('media_editorial', 'media_editorial.media_id', '=', 'media.id')
             ->where('media.event_id', $event->id)
+            ->whereNull('media.deleted_at')
             ->where('media_editorial.hidden', true)
             ->count();
 
         $totalAll = (int) DB::table('media')
             ->where('event_id', $event->id)
+            ->whereNull('deleted_at')
             ->count();
 
         $queues = [];
@@ -89,6 +92,7 @@ class DiagnosticsController
 
         $failed = (int) DB::table('media')
             ->where('event_id', $event->id)
+            ->whereNull('deleted_at')
             ->where(function ($q): void {
                 $q->where('processing_status', 'failed')
                     ->orWhere('safety_status', 'quarantined');
@@ -115,6 +119,7 @@ class DiagnosticsController
                 'used_bytes' => $event->used_bytes,
             ],
             'media' => [
+                'pending_purge' => (int) DB::table('media')->where('event_id', $event->id)->whereNotNull('deleted_at')->whereNull('purged_at')->count(),
                 'total' => $totalAll,
                 'published' => $published,
                 'published_images' => $publicCounts['image'],
@@ -340,3 +345,4 @@ class DiagnosticsController
         ]);
     }
 }
+

@@ -40,7 +40,7 @@ class ProcessMediaJob implements ShouldQueue
         // 1. Acquire lease & fencing token with short transaction (NO external I/O under lock!)
         $claimed = DB::transaction(function (): ?array {
             $media = DB::table('media')->where('id', $this->mediaId)->lockForUpdate()->first();
-            if ($media === null) {
+            if ($media === null || $media->deleted_at !== null) {
                 return null;
             }
             if ($this->generation < (int) $media->active_generation) {
@@ -344,3 +344,4 @@ class ProcessMediaJob implements ShouldQueue
         }
     }
 }
+

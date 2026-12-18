@@ -17,10 +17,14 @@ function readCheckpoint(key, allowAnyId) {
       s.normalSince >= 0 &&
       s.normalSince <= 30
     ) {
+      const init = initialState();
       return {
-        ...initialState(),
+        ...init,
         ...s,
         played: (allowAnyId ? s.played : s.played.filter((x) => x.startsWith('demo-'))).slice(-5000),
+        specialSeen: Array.isArray(s.specialSeen) && s.specialSeen.every((x) => typeof x === 'string') ? s.specialSeen.slice(-500) : init.specialSeen,
+        specialRound: Number.isInteger(s.specialRound) && s.specialRound >= 0 ? s.specialRound : init.specialRound,
+        specialSeed: Number.isInteger(s.specialSeed) && s.specialSeed >= 0 ? s.specialSeed : init.specialSeed,
       };
     }
   } catch {}
@@ -37,7 +41,8 @@ export class Slideshow {
     this.cache = new WallAssetCache({scope: options.cacheScope || 'demo-v7'});
     this.state = readCheckpoint(this.checkpointKey, this.allowAnyId);
     this.items = [];
-    this.interval = 5;
+    this.interval = 10;
+    this.slotOptions = {enabled:true,unit:"media"};
     this.failures = new Map();
     this.mode = 'waiting';
     this.paused = false;
@@ -62,6 +67,11 @@ export class Slideshow {
   applyFit(s) {
     if (!s || s.disposed || !this.host) return;
     const node = s.node;
+    if (s.item.wallOnly) {
+      node.style.removeProperty('aspect-ratio');
+      node.removeAttribute('data-fit');
+      return;
+    }
     const w = node.tagName === 'VIDEO'
       ? (node.videoWidth || Number(s.item.width) || 0)
       : (node.naturalWidth || Number(s.item.width) || 0);
@@ -90,22 +100,24 @@ export class Slideshow {
 
   seedExisting(items) {
     if (!this.allowAnyId || this.state.played.length > 0 || !Array.isArray(items) || items.length <= 1) return;
-    const bySeq = [...items].filter((x) => !x.hidden).sort((a, b) => a.seq - b.seq);
+    const bySeq = [...items].filter((x) => !x.hidden && !x.wallOnly).sort((a, b) => a.seq - b.seq);
+    if (bySeq.length <= 1) return;
     this.state = {...this.state, played: bySeq.slice(0, -1).map((x) => x.id).slice(-5000)};
     this.save();
   }
 
-  update(items, interval) {
+  update(items, interval, slotOptions = {enabled:true,unit:"media"}) {
+    this.slotOptions = slotOptions;
     this.items = items;
     this.interval = interval;
     void this.cache.reconcile(items);
     const valid = (s) => s && items.some((m) => !m.hidden && assetKey(m) === assetKey(s.item));
-    if (this.active && !valid(this.active)) {
+    if (this.active && (!valid(this.active) || (slotOptions.enabled === false && this.active.item.wallOnly && !this.active.selection.forced))) {
       this.dispose(this.active);
       this.active = null;
       this.due = true;
     }
-    if (this.pending && !valid(this.pending)) {
+    if (this.pending && (!valid(this.pending) || (slotOptions.enabled === false && this.pending.item.wallOnly && !this.pending.selection.forced))) {
       this.dispose(this.pending);
       this.pending = null;
     }
@@ -118,6 +130,7 @@ export class Slideshow {
       if (latest) {
         this.active.item = latest;
         const isFeat = this.active.selection.kind === 'featured' || Boolean(latest.featured);
+        this.active.node.classList.toggle('is-exclusive', Boolean(latest.wallOnly));
         this.active.node.classList.toggle('is-featured', isFeat);
       }
     }
@@ -270,7 +283,7 @@ export class Slideshow {
       lastProgress: clock(),
       lastTime: 0,
     };
-    node.className = 'wall-buffer-layer';
+    node.className = item.wallOnly ? 'wall-buffer-layer is-exclusive' : 'wall-buffer-layer';
     node.setAttribute('aria-hidden', 'true');
     this.applyFit(s);
     if (item.type === 'video') {
@@ -357,6 +370,7 @@ export class Slideshow {
     s.node.classList.add('is-visible');
     if (s.selection.kind === 'featured' || Boolean(s.item.featured)) {
       s.node.classList.add('is-featured');
+      if (s.item.wallOnly) s.node.classList.add('is-exclusive');
     }
     if (old) {
       old.node.removeAttribute('data-testid');
@@ -372,7 +386,7 @@ export class Slideshow {
 
   finish(s) {
     if (this.active !== s || this.due) return;
-    this.state = complete(this.state, s.selection, this.items, this.interval);
+    this.state = complete(this.state, s.selection, this.items, this.interval, this.slotOptions);
     this.save();
     s.node.pause?.();
     this.due = true;
@@ -427,10 +441,10 @@ export class Slideshow {
     if (this.forcedMediaId && !forcedItem) {
       this.forcedMediaId = null;
     }
-    const predicted = this.active && !this.due ? complete(this.state, this.active.selection, this.items, this.interval) : this.state;
+    const predicted = this.active && !this.due ? complete(this.state, this.active.selection, this.items, this.interval, this.slotOptions) : this.state;
     const target = forcedItem
       ? {id: forcedItem.id, kind: forcedItem.featured ? 'featured' : 'normal', seq: forcedItem.seq, forced: true}
-      : choose(eligible, predicted, this.interval);
+      : choose(eligible, predicted, this.interval, this.slotOptions);
     if (this.pending && (!target || this.pending.selection.id !== target.id || this.pending.selection.kind !== target.kind)) {
       this.dispose(this.pending);
       this.pending = null;
@@ -461,10 +475,10 @@ export class Slideshow {
     if (!this.pending && !this.retiring) {
       const pool = eligibleItems(this.items, this.failures, now);
       const nextForced = this.forcedMediaId ? this.items.find((x) => x.id === this.forcedMediaId && !x.hidden) : null;
-      const projected = this.active && !this.due ? complete(this.state, this.active.selection, this.items, this.interval) : this.state;
+      const projected = this.active && !this.due ? complete(this.state, this.active.selection, this.items, this.interval, this.slotOptions) : this.state;
       const next = nextForced
         ? {id: nextForced.id, kind: nextForced.featured ? 'featured' : 'normal', seq: nextForced.seq, forced: true}
-        : choose(pool, projected, this.interval);
+        : choose(pool, projected, this.interval, this.slotOptions);
       if (next) this.prepare(next);
     }
     this.report(now);
@@ -492,3 +506,4 @@ export class Slideshow {
     this.cache.close();
   }
 }
+

@@ -190,6 +190,7 @@ class ProjectionBuilder
             'poster' => $poster,
             'posterVariants' => $posterVariants,
             'featured' => $featured,
+            'wallOnly' => $featured,
             'featureSeq' => $featured && $row->feature_sequence !== null ? (int) $row->feature_sequence : null,
             'hidden' => $hidden,
             'cacheAuthorized' => !$hidden && $src !== null,
@@ -198,3 +199,4 @@ class ProjectionBuilder
         ];
     }
 }
+

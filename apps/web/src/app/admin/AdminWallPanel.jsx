@@ -39,23 +39,26 @@ export function AdminWallPanel({wallSnap, onPatchWall, onSendCommand, onPairWall
       <div className="setting" style={{margin: 0}}>
         <SlidersHorizontal size={20} />
         <div>
-          <strong>Frequência dos destaques</strong>
-          <p>Exibir 1 destaque extra a cada quantidade de fotos</p>
+          <strong>Mídias exclusivas do telão</strong>
+          <p>Exibir em tela cheia após N mídias normais, em rodízio sem repetição até completar o ciclo.</p>
         </div>
         <div className="admin-row-wrap">
-          {[3, 5, 10, 15].map((n) => (
+          <button type="button" className={'mini-btn '+(desired.feature_enabled!==false?'gold':'')} onClick={()=>void onPatchWall({feature_enabled:desired.feature_enabled===false})}>
+            {desired.feature_enabled!==false?'Inserções ativas':'Inserções pausadas'}
+          </button>
+          {[5, 10, 15, 20].map((n) => (
             <button
               key={n}
               type="button"
-              className={'mini-btn ' + ((desired.feature_interval ?? 5) === n ? 'gold' : '')}
+              className={'mini-btn ' + ((desired.feature_interval ?? 10) === n ? 'gold' : '')}
               onClick={() => void onPatchWall({feature_interval: n})}
             >
               {n}
             </button>
           ))}
           <select
-            aria-label="Intervalo dos destaques"
-            value={desired.feature_interval ?? 5}
+            aria-label="Intervalo das mídias exclusivas"
+            value={desired.feature_interval ?? 10}
             onChange={(e) => void onPatchWall({feature_interval: Number(e.target.value)})}
           >
             {Array.from({length: 30}, (_, i) => <option key={i + 1} value={i + 1}>{i + 1}</option>)}
@@ -131,3 +134,4 @@ export function AdminWallPanel({wallSnap, onPatchWall, onSendCommand, onPairWall
     </div>
   );
 }
+

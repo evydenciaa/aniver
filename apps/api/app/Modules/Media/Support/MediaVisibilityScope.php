@@ -21,7 +21,8 @@ final class MediaVisibilityScope
             ->whereNotNull('media.first_published_at')
             ->where('media.processing_status', 'ready')
             ->where('media.safety_status', 'approved')
-            ->where('media_editorial.hidden', false);
+            ->where('media_editorial.hidden', false)
+            ->whereNull('media.deleted_at');
     }
 
     /**
@@ -29,12 +30,13 @@ final class MediaVisibilityScope
      *
      * @return array{all:int,image:int,video:int,featured:int}
      */
-    public static function publicCounts(int $eventId): array
+    public static function publicCounts(int $eventId, bool $wall = false): array
     {
         $row = self::applyPublicVisible(
             DB::table('media')->join('media_editorial', 'media_editorial.media_id', '=', 'media.id'),
             $eventId
         )
+            ->when(!$wall, fn ($query) => $query->where('media_editorial.featured', false))
             ->selectRaw("
                 COUNT(*)::int AS total_all,
                 COUNT(*) FILTER (WHERE media.media_type = 'image')::int AS total_image,
@@ -51,3 +53,4 @@ final class MediaVisibilityScope
         ];
     }
 }
+

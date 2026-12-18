@@ -45,7 +45,7 @@ class DownloadWhatsAppMediaJob implements ShouldQueue
             $inbox = DB::table('inbox_messages')->where('id', $this->inboxId)->lockForUpdate()->first();
             $media = DB::table('media')->where('id', $this->mediaId)->lockForUpdate()->first();
 
-            if ($inbox === null || $media === null || $media->processing_status === 'ready') {
+            if ($inbox === null || $media === null || $media->deleted_at !== null || $media->processing_status === 'ready') {
                 return null;
             }
             if (empty($inbox->media_ref_encrypted)) {
@@ -407,3 +407,4 @@ class DownloadWhatsAppMediaJob implements ShouldQueue
         return file_put_contents($destPath, $raw, LOCK_EX) !== false;
     }
 }
+

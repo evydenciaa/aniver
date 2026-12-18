@@ -41,6 +41,12 @@ export function applySnapshot(state, items, watermark, {replace = false} = {}) {
   };
 }
 
+// The realtime channel is shared with the public wall. A wall-only upsert is a gallery tombstone.
+export function galleryDelta(delta) {
+  return delta?.operation === 'upsert' && (delta.media?.wallOnly || delta.media?.featured)
+    ? {...delta, operation: 'remove', media: null} : delta;
+}
+
 export function applyDelta(state, delta, {fromRealtime = false} = {}) {
   if (!delta || typeof delta.public_id !== 'string') return state;
   const seq = Number(delta.change_sequence) || 0;
@@ -329,3 +335,4 @@ export function createHeartbeatTracker(storage = null, storageKey = 'aniver_wall
     },
   };
 }
+

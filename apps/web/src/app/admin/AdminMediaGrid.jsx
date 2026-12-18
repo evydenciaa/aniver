@@ -21,6 +21,7 @@ export function AdminMediaGrid({
   onQuickAction,
   onShowOnWall,
   onOpenModal,
+  canDelete = false,
 }) {
   const containerRef = useRef(null);
   const sentinelRef = useRef(null);
@@ -132,6 +133,7 @@ export function AdminMediaGrid({
                   onQuickAction={onQuickAction}
                   onShowOnWall={onShowOnWall}
                   onOpenModal={onOpenModal}
+                  canDelete={canDelete}
                 />
               ))}
             </div>
@@ -155,3 +157,4 @@ export function AdminMediaGrid({
     </div>
   );
 }
+

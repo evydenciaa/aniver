@@ -6,6 +6,7 @@ namespace App\Modules\Publication\Services;
 use App\Modules\Inbound\Jobs\DownloadWhatsAppMediaJob;
 use App\Modules\Inbound\Jobs\SendWhatsAppOutboundJob;
 use App\Modules\Media\Services\StorageService;
+use App\Modules\Media\Services\PermanentMediaPurge;
 use App\Modules\Operations\Services\AuditLogService;
 use App\Modules\Operations\Services\SafeQueueDispatcher;
 use App\Modules\Processing\Jobs\ProcessMediaJob;
@@ -31,6 +32,7 @@ class ReconcilerService
 
     public function runOnce(): array
     {
+        $purgedMedia = app(PermanentMediaPurge::class)->run();
         $recoveredRuns = 0;
         $recoveredDownloads = 0;
         $recoveredOrphans = 0;
@@ -60,6 +62,7 @@ class ReconcilerService
         // 1a. Recover stuck/orphaned WhatsApp download runs (stage = 'download')
         $staleDownloads = DB::table('processing_runs')
             ->join('media', 'media.id', '=', 'processing_runs.media_id')
+            ->whereNull('media.deleted_at')
             ->join('media_sources', 'media_sources.id', '=', 'media.source_id')
             ->join('inbox_messages', 'inbox_messages.id', '=', 'media_sources.whatsapp_inbox_id')
             ->where('processing_runs.stage', 'download')
@@ -148,6 +151,7 @@ class ReconcilerService
         // 1b. Safety net: repair orphaned media stuck in `queued` with no `processing_runs(stage='process')` row
         $orphanedQueued = DB::table('media')
             ->leftJoin('media_sources', 'media_sources.id', '=', 'media.source_id')
+            ->whereNull('media.deleted_at')
             ->where('media.processing_status', 'queued')
             ->where('media.updated_at', '<=', now()->subSeconds($pendingGraceSeconds))
             ->whereNotExists(function ($sub): void {
@@ -198,6 +202,7 @@ class ReconcilerService
         // 1c. Reclaim expired processing leases and stuck pending process runs
         $staleRuns = DB::table('processing_runs')
             ->join('media', 'media.id', '=', 'processing_runs.media_id')
+            ->whereNull('media.deleted_at')
             ->leftJoin('media_sources', 'media_sources.id', '=', 'media.source_id')
             ->where('processing_runs.stage', 'process')
             ->whereIn('processing_runs.state', ['running', 'pending', 'retrying'])
@@ -260,6 +265,7 @@ class ReconcilerService
         // 2. Publish eligible ready+approved+not-hidden media that crashed before publisher dispatch (E07)
         $stragglers = DB::table('media')
             ->join('media_editorial', 'media_editorial.media_id', '=', 'media.id')
+            ->whereNull('media.deleted_at')
             ->whereNull('media.first_published_at')
             ->where('media.processing_status', 'ready')
             ->where('media.safety_status', 'approved')
@@ -354,6 +360,7 @@ class ReconcilerService
         }
 
         $stats = [
+            'purged_media' => $purgedMedia,
             'recovered_runs' => $recoveredRuns,
             'recovered_downloads' => $recoveredDownloads,
             'recovered_orphans' => $recoveredOrphans,
@@ -372,3 +379,4 @@ class ReconcilerService
         return $stats;
     }
 }
+

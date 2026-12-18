@@ -132,7 +132,14 @@ class UploadService
             @unlink($spoolAbsPath.'.info');
         }
 
-        $committed = DB::transaction(function () use ($file, $tusId, $sniff, $mediaPublicId, $stored): array {
+        $preWallOnly = (bool) ($file->wall_only ?? false);
+
+        $committed = DB::transaction(function () use ($file, $tusId, $sniff, $mediaPublicId, $stored, $preWallOnly): array {
+            // Preserve strict lock order (event_counters -> upload_files -> media -> media_editorial) when allocating feature_sequence
+            $counter = $preWallOnly
+                ? DB::table('event_counters')->where('event_id', (int) $file->event_id)->lockForUpdate()->first()
+                : null;
+
             $lockedFile = DB::table('upload_files')->where('id', (int) $file->id)->lockForUpdate()->first();
             if ($lockedFile === null) {
                 throw new RuntimeException('upload_file_not_found');
@@ -144,6 +151,7 @@ class UploadService
                     'media_db_id' => null,
                     'media_public_id' => null,
                     'kind' => $sniff['kind'],
+                    'wall_only' => false,
                     'created' => false,
                     'canceled' => true,
                 ];
@@ -156,9 +164,25 @@ class UploadService
                     'media_db_id' => (int) $existingMedia->id,
                     'media_public_id' => (string) $existingMedia->public_id,
                     'kind' => (string) $existingMedia->media_type,
+                    'wall_only' => (bool) ($lockedFile->wall_only ?? false),
                     'created' => false,
                     'canceled' => false,
                 ];
+            }
+
+            $isWallOnly = (bool) ($lockedFile->wall_only ?? false);
+            $featureSeq = null;
+            if ($isWallOnly) {
+                if ($counter === null) {
+                    $counter = DB::table('event_counters')->where('event_id', (int) $lockedFile->event_id)->lockForUpdate()->first();
+                }
+                $featureSeq = ((int) ($counter->last_feature_seq ?? 0)) + 1;
+                if ($counter !== null) {
+                    DB::table('event_counters')->where('event_id', (int) $lockedFile->event_id)->update([
+                        'last_feature_seq' => $featureSeq,
+                        'updated_at' => now(),
+                    ]);
+                }
             }
 
             $sourceId = DB::table('media_sources')->insertGetId([
@@ -185,11 +209,13 @@ class UploadService
                 'updated_at' => now(),
             ]);
 
+            // Classify wall_only (featured=true) BEFORE processing & publication so it NEVER enters the public gallery transiently.
             DB::table('media_editorial')->insert([
                 'media_id' => $mediaDbId,
                 'hidden' => false,
-                'featured' => false,
-                'feature_sequence' => null,
+                'featured' => $isWallOnly,
+                'feature_sequence' => $featureSeq,
+                'featured_at' => $isWallOnly ? now() : null,
                 'revision' => 0,
                 'updated_at' => now(),
             ]);
@@ -219,6 +245,7 @@ class UploadService
                 'media_db_id' => $mediaDbId,
                 'media_public_id' => $mediaPublicId,
                 'kind' => $sniff['kind'],
+                'wall_only' => $isWallOnly,
                 'created' => true,
             ];
         });
@@ -245,6 +272,7 @@ class UploadService
                 'media_type' => $committed['kind'],
                 'mime' => $sniff['mime'],
                 'bytes' => $stored['bytes'],
+                'wall_only' => (bool) ($committed['wall_only'] ?? false),
             ], (int) $file->event_id, $committed['media_public_id'], actorId: (int) $file->actor_id);
 
             $queue = $committed['kind'] === 'video' ? 'video' : 'manual-photo';

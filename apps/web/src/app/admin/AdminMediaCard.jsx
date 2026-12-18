@@ -13,12 +13,13 @@ import {
   MoreVertical,
   Play,
   Square,
-  Star,
+  MonitorPlay,
+  Trash2,
   Tv,
   Upload,
 } from 'lucide-react';
 import {responsiveMedia} from '../../features/gallery/feed/model.js';
-import {formatDuration, formatSaoPauloCompact, getSenderDisplay, getSenderRoleInfo} from './admin-media-store.js';
+import {formatDuration, formatSaoPauloCompact, formatSaoPauloFull, getSenderDisplay, getSenderRoleInfo} from './admin-media-store.js';
 import {ERROR_CODE_LABELS, WA_INTENT_STATE_LABELS, labelOf} from './pt-br-labels.js';
 
 function AdminMediaCardInner({
@@ -31,13 +32,20 @@ function AdminMediaCardInner({
   onQuickAction,
   onShowOnWall,
   onOpenModal,
+  canDelete = false,
 }) {
   const isVideo = media.type === 'video';
   const asset = responsiveMedia(media, {poster: isVideo, grid: true});
   const durationLabel = isVideo ? formatDuration(media.durationMs) : null;
   const sender = getSenderDisplay(media);
   const roleInfo = getSenderRoleInfo(media);
-  const receivedLabel = formatSaoPauloCompact(media.timestamps?.receivedAt || media.createdAt);
+  const receivedIso = media.timestamps?.receivedAt || media.createdAt;
+  const receivedLabel = formatSaoPauloCompact(receivedIso);
+  const receivedFull = formatSaoPauloFull(receivedIso);
+  const capturedFull = media.timestamps?.capturedAt ? formatSaoPauloFull(media.timestamps.capturedAt) : null;
+  const timeTooltip = capturedFull && capturedFull !== '—' && capturedFull !== receivedFull
+    ? `Recebido: ${receivedFull} · Captura: ${capturedFull} (Brasília)`
+    : `Recebido em ${receivedFull} (Horário de Brasília)`;
   const isProcessing = ['received', 'downloading', 'queued', 'processing', 'retrying'].includes(media.processingStatus);
   const isFailed = media.processingStatus === 'failed' || media.safetyStatus === 'quarantined';
   const isWa = media.sourceKind === 'whatsapp';
@@ -124,8 +132,8 @@ function AdminMediaCardInner({
             </span>
           )}
           {media.featured && !media.hidden && (
-            <span className="adm-badge star" title="Destaque ativo">
-              <Star size={11} fill="currentColor" />
+            <span className="adm-badge star" title="Exclusiva do telão">
+              <MonitorPlay size={11} /> Só telão
             </span>
           )}
           {media.hidden && (
@@ -164,7 +172,7 @@ function AdminMediaCardInner({
           )}
         </div>
         <div className="adm-card-sub">
-          <span data-testid="card-time" title="Horário de recebimento (Horário de Brasília)">
+          <span data-testid="card-time" title={timeTooltip}>
             {receivedLabel}
           </span>
           {media.originalFilename && (
@@ -192,12 +200,12 @@ function AdminMediaCardInner({
           type="button"
           className={'adm-act-btn' + (media.featured && !media.hidden ? ' is-gold' : '')}
           data-testid="card-toggle-feature"
-          disabled={busy || media.hidden}
-          title={media.featured ? 'Retirar destaque' : 'Destacar na galeria e telão'}
-          aria-label={media.featured ? 'Retirar destaque' : 'Destacar mídia'}
+          disabled={busy || media.hidden || !canShowOnWall}
+          title={media.featured ? 'Voltar à galeria e ao rodízio normal' : 'Exclusiva do telão (inserção recorrente)'}
+          aria-label={media.featured ? 'Retirar exclusividade do telão' : 'Tornar exclusiva do telão'}
           onClick={() => onQuickAction(media, media.featured ? 'unfeature' : 'feature')}
         >
-          <Star size={15} fill={media.featured && !media.hidden ? 'currentColor' : 'none'} />
+          <MonitorPlay size={15} />
         </button>
 
         {onShowOnWall && (
@@ -248,9 +256,24 @@ function AdminMediaCardInner({
         >
           <MoreVertical size={15} />
         </button>
+
+        {canDelete && (
+          <button
+            type="button"
+            className="adm-act-btn is-delete"
+            data-testid="card-delete"
+            disabled={busy || !['ready', 'failed'].includes(media.processingStatus)}
+            title="Excluir permanentemente"
+            aria-label="Excluir permanentemente"
+            onClick={() => onOpenModal(media.id, 'delete')}
+          >
+            <Trash2 size={15} />
+          </button>
+        )}
       </div>
     </article>
   );
 }
 
 export const AdminMediaCard = React.memo(AdminMediaCardInner);
+
