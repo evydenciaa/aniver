@@ -1383,6 +1383,65 @@ final class PostgreSqlIntegrationTest extends TestCase
         config(['cache.default' => $prevDriver]);
     }
 
+    public function testPhase27VerticalVideoPreservesRemuxAndTranscodesRotatedPortraitAt720x1280(): void
+    {
+        $ffmpeg = (string) config('aniver.media.ffmpeg_bin', 'ffmpeg');
+        $check = new \Symfony\Component\Process\Process([$ffmpeg, '-version']);
+        $check->run();
+        if (!$check->isSuccessful()) {
+            $this->markTestSkipped('FFmpeg not installed in local environment.');
+        }
+
+        $vp = app(\App\Modules\Processing\Services\VideoProcessor::class);
+        $tmpDir = $this->storageRoot.'/vid_test';
+        @mkdir($tmpDir, 0770, true);
+
+        // 1. Compatible vertical 1080x1920 H.264/yuv420p/AAC (rotation=0) -> MUST remux losslessly at 1080x1920
+        $verticalRemuxSrc = $tmpDir.'/vertical_remux.mp4';
+        $p1 = new \Symfony\Component\Process\Process([
+            $ffmpeg, '-y', '-hide_banner', '-loglevel', 'error',
+            '-f', 'lavfi', '-i', 'color=c=navy:s=1080x1920:d=1.2:r=24',
+            '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=stereo',
+            '-t', '1.2',
+            '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'ultrafast',
+            '-c:a', 'aac', '-b:a', '96k',
+            $verticalRemuxSrc,
+        ]);
+        $p1->run();
+        self::assertTrue($p1->isSuccessful(), 'Failed generating vertical remux fixture: '.$p1->getErrorOutput());
+
+        $resRemux = $vp->process($verticalRemuxSrc, $this->event->id, '01vidremux0000000000000001', 1, 1);
+        self::assertTrue((bool) ($resRemux['remuxed'] ?? false), 'Compatible vertical H.264/AAC must remux without transcoding');
+        self::assertSame(1080, $resRemux['width']);
+        self::assertSame(1920, $resRemux['height']);
+
+        // 2. Rotated vertical smartphone video (stored 1920x1080 with rotate=90 metadata) -> MUST transcode to 720x1280 (NOT 406x720!)
+        $verticalRotSrc = $tmpDir.'/vertical_rotated.mp4';
+        $p2 = new \Symfony\Component\Process\Process([
+            $ffmpeg, '-y', '-hide_banner', '-loglevel', 'error',
+            '-f', 'lavfi', '-i', 'color=c=maroon:s=1920x1080:d=1.2:r=24',
+            '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=stereo',
+            '-t', '1.2',
+            '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'ultrafast',
+            '-c:a', 'aac', '-b:a', '96k',
+            '-metadata:s:v:0', 'rotate=90',
+            $verticalRotSrc,
+        ]);
+        $p2->run();
+        self::assertTrue($p2->isSuccessful(), 'Failed generating rotated portrait fixture: '.$p2->getErrorOutput());
+
+        $resRot = $vp->process($verticalRotSrc, $this->event->id, '01vidrot000000000000000001', 1, 1);
+        self::assertFalse((bool) ($resRot['remuxed'] ?? true), 'Rotated video must transcode to bake orientation');
+        self::assertSame(720, $resRot['width'], 'Portrait transcode width must be 720, not crushed to 406');
+        self::assertSame(1280, $resRot['height'], 'Portrait transcode height must be 1280');
+        $byKey = [];
+        foreach ($resRot['variants'] as $v) {
+            $byKey[$v['variant_key']] = $v;
+        }
+        self::assertArrayHasKey('poster_960', $byKey);
+        self::assertGreaterThan($byKey['poster_960']['width'], $byKey['poster_960']['height'], 'Portrait video poster must be portrait');
+    }
+
     private function createSyntheticJpegBytes(int $w, int $h): string
     {
         $im = imagecreatetruecolor($w, $h);

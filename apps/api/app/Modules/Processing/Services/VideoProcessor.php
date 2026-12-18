@@ -115,6 +115,7 @@ class VideoProcessor
         return [
             'width' => $width,
             'height' => $height,
+            'rotation' => $rotation,
             'duration_ms' => $durationMs,
             'captured_at' => $capturedAt,
             'video_codec' => $vCodec,
@@ -122,6 +123,21 @@ class VideoProcessor
             'audio_codec' => $aCodec,
             'remuxable' => $remuxable,
         ];
+    }
+
+    /**
+     * Orientation-aware FFmpeg scale filter:
+     * - Portrait (height > width): fit within 720x1280 (preserves 9:16 vertical clarity instead of crushing to 406x720).
+     * - Landscape / square (width >= height): fit within 1280x720.
+     * Never upscales, preserves aspect ratio, and guarantees even dimensions (yuv420p compatible).
+     */
+    public static function buildScaleFilter(int $orientedWidth, int $orientedHeight): string
+    {
+        if ($orientedHeight > $orientedWidth) {
+            return "scale='min(720,iw)':'min(1280,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2";
+        }
+
+        return "scale='min(1280,iw)':'min(720,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2";
     }
 
     /**
@@ -151,13 +167,14 @@ class VideoProcessor
                     $tmpMp4,
                 ];
             } else {
+                $scaleFilter = self::buildScaleFilter($info['width'], $info['height']);
                 $cmd = [
                     $ffmpeg, '-y', '-hide_banner', '-loglevel', 'error',
                     '-threads', $threads,
                     '-i', $sourceAbsPath,
                     '-map', '0:v:0', '-map', '0:a:0?',
-                    '-vf', "scale='min(1280,iw)':'min(720,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",
-                    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p',
+                    '-vf', $scaleFilter,
+                    '-c:v', 'libx264', '-profile:v', 'main', '-level:v', '4.0', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p',
                     '-c:a', 'aac', '-b:a', '128k', '-ac', '2',
                     '-map_metadata', '-1',
                     '-movflags', '+faststart',
@@ -219,6 +236,7 @@ class VideoProcessor
                 'height' => $outInfo['height'],
                 'duration_ms' => $outInfo['duration_ms'],
                 'captured_at' => $info['captured_at'],
+                'remuxed' => (bool) $info['remuxable'],
                 'variants' => $variants,
             ];
         } finally {
