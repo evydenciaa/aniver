@@ -1,11 +1,52 @@
 #!/usr/bin/env bash
-# E12: Backup & restore verification on disposable integration stack.
+# E12: Backup & restore verification on disposable integration stack ONLY.
+# Multi-layer fail-closed guards block execution on any non-disposable environment (prod/hml/staging).
 set -euo pipefail
 
 COMPOSE_FILE="${COMPOSE_FILE:-deploy/docker/compose.integration.yaml}"
 PROJECT="${COMPOSE_PROJECT_NAME:-aniver-integration}"
 OUT_DIR="${1:-/tmp/aniver-e12-backup}"
 GATEWAY_URL="${ANIVER_E2E_URL:-http://127.0.0.1:8080}"
+
+# Guard 1: Explicit destructive opt-in
+if [ "${ANIVER_E12_CONFIRM_DESTRUCTIVE:-}" != "YES_WIPE_DISPOSABLE_E2E" ]; then
+  echo "BLOCKED: E12 wipes database and media files. Set ANIVER_E12_CONFIRM_DESTRUCTIVE=YES_WIPE_DISPOSABLE_E2E on disposable integration stacks only." >&2
+  exit 2
+fi
+
+# Guard 2: Project name must be explicitly disposable (reject prod/hml/staging/live)
+if [[ "$PROJECT" =~ (prod|hml|homolog|stag|live) ]] || [[ ! "$PROJECT" =~ ^aniver-(integration|ci|e2e|disposable)(-[a-z0-9-]+)?$ ]]; then
+  echo "BLOCKED: Refusing destructive E12 against non-disposable COMPOSE_PROJECT_NAME='$PROJECT'." >&2
+  exit 2
+fi
+
+# Guard 3: Compose file must strictly be the disposable integration compose file
+case "$COMPOSE_FILE" in
+  *prod*|*hml*|*staging*|*vps*)
+    echo "BLOCKED: Refusing destructive E12 against non-disposable COMPOSE_FILE='$COMPOSE_FILE'." >&2
+    exit 2
+    ;;
+  *compose.integration.yaml)
+    ;;
+  *)
+    echo "BLOCKED: COMPOSE_FILE must end with compose.integration.yaml (got '$COMPOSE_FILE')." >&2
+    exit 2
+    ;;
+esac
+
+# Guard 4: Gateway URL must be loopback only
+if [[ ! "$GATEWAY_URL" =~ ^http://(127\.0\.0\.1|localhost)(:[0-9]+)?(/.*)?$ ]]; then
+  echo "BLOCKED: E12 GATEWAY_URL must target loopback http://127.0.0.1 or http://localhost (got '$GATEWAY_URL')." >&2
+  exit 2
+fi
+
+# Guard 5: Runtime inspection inside target container before ANY destructive command
+CONTAINER_DISPOSABLE=$(docker compose -p "$PROJECT" -f "$COMPOSE_FILE" exec -T api sh -c 'printf "%s" "${ANIVER_DISPOSABLE_TEST_ENV:-}"')
+CONTAINER_APP_ENV=$(docker compose -p "$PROJECT" -f "$COMPOSE_FILE" exec -T api sh -c 'printf "%s" "${APP_ENV:-}"')
+if [ "$CONTAINER_DISPOSABLE" != "1" ] || [[ "$CONTAINER_APP_ENV" =~ ^(production|prod|homologation|hml|staging)$ ]]; then
+  echo "BLOCKED: Target api container is NOT a disposable test environment (ANIVER_DISPOSABLE_TEST_ENV='$CONTAINER_DISPOSABLE', APP_ENV='$CONTAINER_APP_ENV')." >&2
+  exit 2
+fi
 
 mkdir -p "$OUT_DIR"
 echo "=== E12: Capturing pre-backup state ==="
