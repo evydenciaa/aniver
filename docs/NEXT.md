@@ -1,11 +1,15 @@
-# Execução imediata — fonte única de ordem P0
-Leia STATUS, depois somente a linha pertinente do CODE-MAP e skill. PLAN contém gates completos, não é ordem de execução. Não reler histórico. Trabalhar na branch feat/bulk-camera-ingest / PR #1, verificar HEAD e conflitos antes de editar. Nenhum deploy implícito.
-| Ordem | Fatia | Prova de conclusão |
-|---|---|---|
-| 1 | F02 scaffold e entrada produção + banco/Redis isolados; F01 VPS/Evolution read-only em paralelo | health real, migrations PG, lockfiles, build e testes |
-| 2 | U02/U03 upload manual + F04/F05 publicação | JPEG sintético enviado pelo operador aparece em outro browser e telão; sem preview |
-| 3 | F03 WhatsApp autenticado + mesma fila | webhook sintético autorizado e repetido não duplica; teste real autorizado separado |
-| 4 | U04/F07/F08/F09 | progresso real, hide/restore nos dois dispositivos, cache e recuperação |
-| 5 | F10/F11 | carga, soak, backup/restore, dispositivo real, consentimento/retencão, autorização |
-Reações/respostas avançadas só após P0. Se SSH bloqueado, continuar local com fixture sintética; não inventar versão Evolution. Se npm indisponível, registrar e não falsificar lockfile. Um responsável por migrations e deploy. Não mover gate para verde por teste de prévia.
-Comandos: python scripts/verify-foundation.py; node --test apps/web/tests/*.test.mjs; python scripts/verify-release.py --mode preview (após npm install e lockfile). Produção exige --mode production e suite E2E real conforme docs/E2E-ACCEPTANCE.md.
+# Próximos passos — Checklist Pré-Evento (Pós-V16)
+
+Leia [STATUS.md](STATUS.md) e, quando precisar operar o sistema no evento, [ops/OPERATOR-RUNBOOK.md](ops/OPERATOR-RUNBOOK.md). Todas as entregas técnicas `F01–F10` e `V10–V16` estão concluídas, homologadas em CI Linux (`5/5`) e ativas em produção (`https://foto.etijucas.com.br/`).
+
+| Ordem | Pendência pré-evento (20/12/2026) | Prova de conclusão |
+| --- | --- | --- |
+| 1 | Rotacionar a senha inicial do usuário `admin` em produção | Login em `/admin` com nova credencial forte (`0600` fora do Git) |
+| 2 | Validação física em Android Chrome e iPhone Safari | Hero Royal Duo em arco, cards limpos sem rodapé, zoom/swipe no viewer, header sticky e dock inferior sem travamentos |
+| 3 | Validação física na TV Full HD (`1920×1080`, `F11` / tela cheia) + soak contínuo | Contorno dourado ajustado em retratos/paisagens, coroa `★ Momento especial`, barra inferior simétrica, reconexão automática e estabilidade por 8h |
+| 4 | Teste de lote amplo da Canon EOS R6 Mark II + 1 foto simultânea no WhatsApp | Confirmar ganho 2× no `worker-photo-manual` e publicação imediata do WhatsApp sem fila travada no `worker-photo-whatsapp` |
+
+## Regras de Manutenção em `main`
+- Preservar `main` sempre verde (`5/5` no CI Linux), sem segredos, fotos reais ou nomes/endereços pessoais no Git.
+- Toda mudança em produção exige homologação prévia em `aniver-hml`, backup pré-rollout com `SHA256SUMS`, atualização por digest imutável GHCR (`--no-build`) e zero impacto nos serviços vizinhos da VPS.
+- Comandos locais: `python3 scripts/verify-foundation.py`, `npm --prefix apps/web test`, `php apps/api/tests/Unit/EvolutionGo/contract-test.php` e `python3 scripts/verify-release.py --mode preview`.
