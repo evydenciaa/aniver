@@ -1,6 +1,6 @@
 # VPS Production stack (aniver-prod): ONLY gateway joins external `edge` network under alias `aniver-gateway`.
 # DB, Redis, tusd, Reverb, photo/video workers, and scheduler stay strictly on internal isolated network (no published host ports).
-# ONLY api and worker-core join restricted outbound-only `egress` bridge for Evolution Go 0.7.3 HTTPS TLS calls.
+# ONLY api and worker-whatsapp join restricted outbound-only `egress` bridge for Evolution Go 0.7.3 HTTPS TLS calls.
 # Calibrated to 2026-12-16 live VPS forensic audit: <= 1.65 GiB RAM hard ceiling, <= 1.65 vCPU cap (6 vCPU host), 20 GB hard disk quota.
 name: aniver-prod
 
@@ -101,10 +101,26 @@ services:
     cpus: 0.10
     logging: *log-opts
 
-  worker-core:
+  worker-realtime:
     image: ${ANIVER_API_IMAGE:?pinned aniver-api@sha256 digest required}
     restart: unless-stopped
-    command: ["php", "artisan", "queue:work", "redis", "--queue=realtime,reaction,publish,inbound,reconcile", "--tries=5", "--timeout=60", "--sleep=0.25"]
+    command: ["php", "artisan", "queue:work", "redis", "--queue=realtime,publish,reconcile", "--tries=5", "--timeout=45", "--sleep=0.2"]
+    env_file:
+      - "${ANIVER_ENV_FILE:?0600 private env file required}"
+    volumes:
+      - ${ANIVER_RUNTIME_DIR:?runtime dir required}/media:/var/aniver-media
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    networks: [internal]
+    mem_limit: 64m
+    cpus: 0.08
+    logging: *log-opts
+
+  worker-whatsapp:
+    image: ${ANIVER_API_IMAGE:?pinned aniver-api@sha256 digest required}
+    restart: unless-stopped
+    command: ["php", "artisan", "queue:work", "redis", "--queue=reaction,inbound", "--tries=5", "--timeout=90", "--sleep=0.25"]
     env_file:
       - "${ANIVER_ENV_FILE:?0600 private env file required}"
     volumes:
@@ -113,8 +129,8 @@ services:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
     networks: [internal, egress]
-    mem_limit: 144m
-    cpus: 0.15
+    mem_limit: 80m
+    cpus: 0.07
     logging: *log-opts
 
   worker-photo-manual:

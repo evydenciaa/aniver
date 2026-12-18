@@ -224,7 +224,7 @@ jobs:
         if: failure()
         run: |
           docker compose -f deploy/docker/compose.integration.yaml ps -a
-          docker compose -f deploy/docker/compose.integration.yaml logs --tail=80 api gateway tusd worker-photo-manual worker-video worker-core
+          docker compose -f deploy/docker/compose.integration.yaml logs --tail=80 api gateway tusd worker-photo-manual worker-video worker-realtime worker-whatsapp
       - name: Tear down disposable stack
         if: always()
         run: docker compose -f deploy/docker/compose.integration.yaml down -v
