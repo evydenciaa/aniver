@@ -1415,20 +1415,48 @@ final class PostgreSqlIntegrationTest extends TestCase
         self::assertSame(1080, $resRemux['width']);
         self::assertSame(1920, $resRemux['height']);
 
-        // 2. Rotated vertical smartphone video (stored 1920x1080 with rotate=90 metadata) -> MUST transcode to 720x1280 (NOT 406x720!)
+        // 2. Vertical smartphone video needing transcode (1080x1920 yuv422p + rotated displaymatrix 90deg)
+        // MUST transcode to 720x1280 portrait (NEVER crushed to 406x720!)
+        $verticalBaseSrc = $tmpDir.'/vertical_base.mp4';
         $verticalRotSrc = $tmpDir.'/vertical_rotated.mp4';
-        $p2 = new \Symfony\Component\Process\Process([
+        $p2a = new \Symfony\Component\Process\Process([
             $ffmpeg, '-y', '-hide_banner', '-loglevel', 'error',
             '-f', 'lavfi', '-i', 'color=c=maroon:s=1920x1080:d=1.2:r=24',
             '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=stereo',
             '-t', '1.2',
             '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'ultrafast',
             '-c:a', 'aac', '-b:a', '96k',
-            '-metadata:s:v:0', 'rotate=90',
+            $verticalBaseSrc,
+        ]);
+        $p2a->run();
+        self::assertTrue($p2a->isSuccessful(), 'Failed generating landscape base fixture: '.$p2a->getErrorOutput());
+
+        // Apply displaymatrix rotation tag in remux pass (compatible across FFmpeg 5/6/7)
+        $p2b = new \Symfony\Component\Process\Process([
+            $ffmpeg, '-y', '-hide_banner', '-loglevel', 'error',
+            '-display_rotation:v:0', '90',
+            '-i', $verticalBaseSrc,
+            '-c', 'copy',
             $verticalRotSrc,
         ]);
-        $p2->run();
-        self::assertTrue($p2->isSuccessful(), 'Failed generating rotated portrait fixture: '.$p2->getErrorOutput());
+        $p2b->run();
+        if (!$p2b->isSuccessful() || ($vp->probe($verticalRotSrc)['rotation'] ?? 0) === 0) {
+            // Fallback for older FFmpeg without -display_rotation: use -metadata:s:v:0 rotate=90 on copy pass
+            $p2c = new \Symfony\Component\Process\Process([
+                $ffmpeg, '-y', '-hide_banner', '-loglevel', 'error',
+                '-i', $verticalBaseSrc,
+                '-c', 'copy',
+                '-metadata:s:v:0', 'rotate=90',
+                $verticalRotSrc,
+            ]);
+            $p2c->run();
+            self::assertTrue($p2c->isSuccessful(), 'Failed applying rotation metadata: '.$p2c->getErrorOutput());
+        }
+
+        $rotProbe = $vp->probe($verticalRotSrc);
+        self::assertSame(90, $rotProbe['rotation'], 'Fixture must expose 90-degree rotation');
+        self::assertSame(1080, $rotProbe['width']);
+        self::assertSame(1920, $rotProbe['height']);
 
         $resRot = $vp->process($verticalRotSrc, $this->event->id, '01vidrot000000000000000001', 1, 1);
         self::assertFalse((bool) ($resRot['remuxed'] ?? true), 'Rotated video must transcode to bake orientation');

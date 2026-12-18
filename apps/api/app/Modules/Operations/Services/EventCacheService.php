@@ -194,8 +194,8 @@ LUA;
                 $written = (int) $this->redisConn()->eval(
                     self::LUA_CAS_SIMPLE,
                     2,
-                    $this->luaKey($epochKey),
-                    $this->luaKey($key),
+                    $epochKey,
+                    $key,
                     $epochBefore,
                     $jsonBody,
                     $ttl
@@ -226,8 +226,8 @@ LUA;
                 $written = (int) $this->redisConn()->eval(
                     self::LUA_CAS_META,
                     2,
-                    $this->luaKey($epochKey),
-                    $this->luaKey($metaKey),
+                    $epochKey,
+                    $metaKey,
                     $epochBefore,
                     $encoded,
                     (int) ($meta['wm'] ?? 0),
@@ -314,8 +314,8 @@ LUA;
                 $this->redisConn()->eval(
                     self::LUA_INVALIDATE,
                     2,
-                    $this->luaKey($epochKey),
-                    $this->luaKey($dataKey)
+                    $epochKey,
+                    $dataKey
                 );
 
                 return;
@@ -327,13 +327,6 @@ LUA;
         $next = ((int) Cache::get($epochKey, 0)) + 1;
         Cache::forever($epochKey, $next);
         Cache::forget($dataKey);
-    }
-
-    private function luaKey(string $key): string
-    {
-        $prefix = (string) config('database.redis.options.prefix', '');
-
-        return $prefix !== '' ? $prefix.$key : $key;
     }
 
     private function useRedisLua(): bool

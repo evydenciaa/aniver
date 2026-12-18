@@ -125,11 +125,13 @@ class ReconcilerService
                 continue;
             }
 
-            DB::table('processing_runs')->where('id', (int) $dl->id)->update([
-                'state' => 'retrying',
-                'lease_until' => null,
-                'updated_at' => now(),
-            ]);
+            if ($dl->state === 'running') {
+                DB::table('processing_runs')->where('id', (int) $dl->id)->update([
+                    'state' => 'retrying',
+                    'lease_until' => null,
+                    'updated_at' => now(),
+                ]);
+            }
             if ($this->dispatcher->dispatch(
                 new DownloadWhatsAppMediaJob((int) $dl->inbox_id, (int) $dl->media_id),
                 'inbound',
@@ -237,11 +239,13 @@ class ReconcilerService
                 }
             }
 
-            DB::table('processing_runs')->where('id', (int) $run->id)->update([
-                'state' => 'retrying',
-                'lease_until' => null,
-                'updated_at' => now(),
-            ]);
+            if ($run->state === 'running') {
+                DB::table('processing_runs')->where('id', (int) $run->id)->update([
+                    'state' => 'retrying',
+                    'lease_until' => null,
+                    'updated_at' => now(),
+                ]);
+            }
             if ($this->dispatcher->dispatch(
                 new ProcessMediaJob((int) $run->media_id, (int) $run->generation),
                 $queue,
