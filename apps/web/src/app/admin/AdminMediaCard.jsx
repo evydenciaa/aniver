@@ -19,7 +19,7 @@ import {
   Upload,
 } from 'lucide-react';
 import {responsiveMedia} from '../../features/gallery/feed/model.js';
-import {formatDuration, formatSaoPauloCompact, getSenderDisplay, getSenderRoleInfo} from './admin-media-store.js';
+import {formatDuration, formatSaoPauloCompact, formatSaoPauloFull, getSenderDisplay, getSenderRoleInfo} from './admin-media-store.js';
 import {ERROR_CODE_LABELS, WA_INTENT_STATE_LABELS, labelOf} from './pt-br-labels.js';
 
 function AdminMediaCardInner({
@@ -39,7 +39,13 @@ function AdminMediaCardInner({
   const durationLabel = isVideo ? formatDuration(media.durationMs) : null;
   const sender = getSenderDisplay(media);
   const roleInfo = getSenderRoleInfo(media);
-  const receivedLabel = formatSaoPauloCompact(media.timestamps?.receivedAt || media.createdAt);
+  const receivedIso = media.timestamps?.receivedAt || media.createdAt;
+  const receivedLabel = formatSaoPauloCompact(receivedIso);
+  const receivedFull = formatSaoPauloFull(receivedIso);
+  const capturedFull = media.timestamps?.capturedAt ? formatSaoPauloFull(media.timestamps.capturedAt) : null;
+  const timeTooltip = capturedFull && capturedFull !== '—' && capturedFull !== receivedFull
+    ? `Recebido: ${receivedFull} · Captura: ${capturedFull} (Brasília)`
+    : `Recebido em ${receivedFull} (Horário de Brasília)`;
   const isProcessing = ['received', 'downloading', 'queued', 'processing', 'retrying'].includes(media.processingStatus);
   const isFailed = media.processingStatus === 'failed' || media.safetyStatus === 'quarantined';
   const isWa = media.sourceKind === 'whatsapp';
@@ -166,7 +172,7 @@ function AdminMediaCardInner({
           )}
         </div>
         <div className="adm-card-sub">
-          <span data-testid="card-time" title="Horário de recebimento (Horário de Brasília)">
+          <span data-testid="card-time" title={timeTooltip}>
             {receivedLabel}
           </span>
           {media.originalFilename && (
@@ -178,10 +184,6 @@ function AdminMediaCardInner({
       </div>
 
       <div className="adm-card-actions" role="group" aria-label="Moderação rápida">
-        {canDelete && <button type="button" className="adm-act-btn is-delete"
-          data-testid="card-delete" disabled={busy || !['ready','failed'].includes(media.processingStatus)}
-          title="Excluir permanentemente" aria-label="Excluir permanentemente"
-          onClick={() => onOpenModal(media.id, 'delete')}><Trash2 size={15}/></button>}
         <button
           type="button"
           className={'adm-act-btn' + (media.hidden ? ' is-restore' : ' is-hide')}
@@ -254,6 +256,20 @@ function AdminMediaCardInner({
         >
           <MoreVertical size={15} />
         </button>
+
+        {canDelete && (
+          <button
+            type="button"
+            className="adm-act-btn is-delete"
+            data-testid="card-delete"
+            disabled={busy || !['ready', 'failed'].includes(media.processingStatus)}
+            title="Excluir permanentemente"
+            aria-label="Excluir permanentemente"
+            onClick={() => onOpenModal(media.id, 'delete')}
+          >
+            <Trash2 size={15} />
+          </button>
+        )}
       </div>
     </article>
   );

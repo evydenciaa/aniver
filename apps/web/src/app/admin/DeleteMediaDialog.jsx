@@ -1,6 +1,6 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {AlertTriangle, Trash2} from 'lucide-react';
-import {getSenderDisplay} from './admin-media-store.js';
+import {formatDuration, formatSaoPauloFull, getSenderDisplay} from './admin-media-store.js';
 
 export function DeleteMediaDialog({media, busy, onClose, onConfirm}) {
   const dialog = useRef(null);
@@ -10,15 +10,28 @@ export function DeleteMediaDialog({media, busy, onClose, onConfirm}) {
     node?.showModal();
     return () => { if (node?.open) node.close(); };
   }, []);
+
+  const isVideo = media.type === 'video';
+  const previewSrc = isVideo ? media.poster : (media.variants?.thumb640?.src || media.src);
+  const sender = getSenderDisplay(media);
+  const durationLabel = isVideo ? formatDuration(media.durationMs) : null;
+  const receivedLabel = formatSaoPauloFull(media.timestamps?.receivedAt || media.createdAt);
+
   return (
     <dialog ref={dialog} className="sheet adm-delete-dialog" data-testid="admin-delete-modal"
       aria-labelledby="adm-delete-title" onCancel={e => {e.preventDefault(); if(!busy)onClose();}}>
       <div className="sheet-inner">
         <h2 id="adm-delete-title"><AlertTriangle size={22}/> Excluir permanentemente?</h2>
-        {(media.poster || media.src) && media.type==='image' && <img src={media.src} alt="Mídia que será excluída"/>}
-        {media.type==='video' && media.poster && <img src={media.poster} alt="Prévia do vídeo que será excluído"/>}
-        <strong>{media.originalFilename || getSenderDisplay(media)}</strong>
-        <p>A mídia sairá da galeria e do telão. O original e todas as versões serão excluídos do armazenamento ativo. Esta ação não pode ser desfeita.</p>
+        {previewSrc && (
+          <img src={previewSrc} alt={isVideo ? 'Prévia do vídeo que será excluído' : 'Mídia que será excluída'} />
+        )}
+        <div className="adm-delete-meta">
+          <strong>{media.originalFilename || sender}</strong>
+          <span className="small muted">
+            {isVideo ? `Vídeo${durationLabel ? ` · ${durationLabel}` : ''}` : 'Foto'} · {sender} · {receivedLabel}
+          </span>
+        </div>
+        <p>A mídia sairá imediatamente da galeria e do telão. O arquivo original e todas as versões serão removidos do armazenamento ativo. Esta ação não pode ser desfeita.</p>
         <label className="adm-delete-check">
           <input type="checkbox" checked={confirmed} disabled={busy} onChange={e=>setConfirmed(e.target.checked)}/>
           Entendo que a exclusão é permanente.

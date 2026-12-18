@@ -1396,12 +1396,13 @@
 .wall-live-stage .is-exclusive-slide .wall-fs-btn { opacity: 0; }
 .wall-live-stage .is-exclusive-slide .wall-fs-btn:hover,
 .wall-live-stage .is-exclusive-slide .wall-fs-btn:focus-visible { opacity: 1; }
-.adm-act-btn.is-delete { color: #f0a6a6; }
+.adm-act-btn.is-delete { color: #f0a6a6; margin-left: 3px; border-color: #f0a6a633; }
 .adm-act-btn.is-delete:hover:not(:disabled) { background: #55252a; border-color: #e98787; }
 .adm-card-actions .adm-act-btn { min-width: 0; }
 .adm-delete-dialog { max-width: min(430px, 95vw); }
 .adm-delete-dialog h2 { display:flex; align-items:center; gap:8px; color:#f0a6a6; }
 .adm-delete-dialog img { display:block; max-width:100%; max-height:150px; object-fit:contain; margin:12px auto; border-radius:8px; }
+.adm-delete-meta { display:flex; flex-direction:column; gap:2px; margin-bottom:10px; }
 .adm-delete-check { display:flex; align-items:center; gap:8px; margin:16px 0; }
 .adm-danger-btn { background:#a3212c!important; color:white!important; border-color:#ec8c8c!important; }
 .adm-danger-btn:disabled { opacity:.4; }

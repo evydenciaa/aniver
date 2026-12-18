@@ -19,6 +19,7 @@ export const UPLOAD_STATE_LABELS = {
   published: 'Publicado',
   failed: 'Falhou',
   canceled: 'Cancelado',
+  deleted: 'Excluída',
 };
 
 export const MEDIA_STATUS_LABELS = {
@@ -30,6 +31,7 @@ export const MEDIA_STATUS_LABELS = {
   ready: 'Publicada',
   failed: 'Falhou',
   quarantined: 'Bloqueada',
+  deleted: 'Excluída',
 };
 
 export const ACTION_LABELS = {
@@ -39,6 +41,7 @@ export const ACTION_LABELS = {
   unfeature: 'Voltar à galeria',
   approve: 'Aprovar',
   reprocess: 'Reprocessar',
+  delete: 'Excluir permanentemente',
 };
 
 export const WALL_MODE_LABELS = {
@@ -125,6 +128,8 @@ export const AUDIT_ACTION_LABELS = {
   'editorial.feature': 'Mídia exclusiva do telão',
   'editorial.unfeature': 'Mídia retornou à galeria',
   'editorial.delete': 'Exclusão permanente solicitada',
+  'editorial.purged': 'Arquivos removidos definitivamente',
+  'editorial.purge_retry': 'Retentativa de limpeza física',
   'editorial.reprocess': 'Reprocessamento solicitado',
   'editorial.approve': 'Mídia aprovada',
   'editorial.conflict_409': 'Conflito de edição simultânea',

@@ -11,6 +11,7 @@ import {AdminStatusStrip} from '../admin/AdminStatusStrip.jsx';
 import {AdminWallPanel} from '../admin/AdminWallPanel.jsx';
 import {applyEditorialReceipt, mergeAdminItems, replaceAdminItem} from '../admin/admin-media-store.js';
 import {ACCESS_MODE_LABELS, ACTION_LABELS, ROLE_LABELS, WALL_COMMAND_LABELS, labelOf} from '../admin/pt-br-labels.js';
+import {connectRealtime} from '../store/media-store.js';
 
 const PAGE_SIZE = 48;
 
@@ -126,9 +127,13 @@ export default function AdminPage() {
   const pendingIdsRef = useRef(new Set());
   const confirmTimersRef = useRef(new Map());
   const itemsRef = useRef([]);
+  const sectionRef = useRef(section);
+  const syncMediaIncrementalRef = useRef(null);
+  const loadDiagnosticsRef = useRef(null);
   const toastTimerRef = useRef(null);
 
   itemsRef.current = items;
+  sectionRef.current = section;
 
   useEffect(() => {
     apiFetch('/api/auth/me')
@@ -205,7 +210,19 @@ export default function AdminPage() {
     try {
       const res = await apiFetch(buildMediaUrl());
       if (gen !== queryGenRef.current) return;
-      for (const id of res.deleted_ids ?? []) deletedIdsRef.current.add(id);
+      const deletedBatch = res.deleted_ids ?? [];
+      if (deletedBatch.length > 0) {
+        for (const id of deletedBatch) deletedIdsRef.current.add(id);
+        setModalState((cur) => (cur && deletedIdsRef.current.has(cur.id) ? null : cur));
+        setSelectedIds((prev) => {
+          let changed = false;
+          const next = new Set(prev);
+          for (const id of deletedBatch) {
+            if (next.delete(id)) changed = true;
+          }
+          return changed ? next : prev;
+        });
+      }
       setItems(prev=>prev.filter(x=>!deletedIdsRef.current.has(x.id)));
       setPendingNew(prev=>prev.filter(x=>!deletedIdsRef.current.has(x.id)));
       const incoming = (res.items ?? []).filter(x=>!deletedIdsRef.current.has(x.id));
@@ -311,6 +328,71 @@ export default function AdminPage() {
       setAuditSummary(res.summary ?? null);
     } catch {}
   }, [user, auditLevel, auditCategory, auditQuery]);
+
+  // Keep latest callbacks in refs so the persistent realtime socket does not reconnect on filter changes
+  syncMediaIncrementalRef.current = syncMediaIncremental;
+  loadDiagnosticsRef.current = loadDiagnostics;
+
+  // Realtime multi-panel synchronization (immediate removal on permanent deletion + live editorial refresh)
+  useEffect(() => {
+    if (!user) return;
+    let cancelled = false;
+    let disconnect = () => {};
+    let syncDebounce = null;
+    const ac = new AbortController();
+
+    apiFetch('/api/public/manifest', {signal: ac.signal})
+      .then((manifest) => {
+        if (cancelled) return;
+        const rt = manifest?.realtime;
+        if (!rt?.key || !rt?.channel) return;
+        disconnect = connectRealtime({
+          key: rt.key,
+          channel: rt.channel,
+          onMediaChange(delta) {
+            const pubId = delta?.public_id;
+            if (!pubId) return;
+            if (delta.operation === 'remove' && delta.deleted === true) {
+              deletedIdsRef.current.add(pubId);
+              setItems((prev) => prev.filter((x) => x.id !== pubId));
+              setPendingNew((prev) => prev.filter((x) => x.id !== pubId));
+              setSelectedIds((prev) => {
+                if (!prev.has(pubId)) return prev;
+                const next = new Set(prev);
+                next.delete(pubId);
+                return next;
+              });
+              setModalState((cur) => {
+                if (cur?.id === pubId) {
+                  showToast('Esta mídia foi excluída permanentemente em outro painel.');
+                  return null;
+                }
+                return cur;
+              });
+              void loadDiagnosticsRef.current?.();
+              return;
+            }
+            if (!pendingIdsRef.current.has(pubId)) {
+              clearTimeout(syncDebounce);
+              syncDebounce = setTimeout(() => {
+                if (sectionRef.current === 'media') {
+                  void syncMediaIncrementalRef.current?.();
+                }
+                void loadDiagnosticsRef.current?.();
+              }, 250);
+            }
+          },
+        });
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+      ac.abort();
+      clearTimeout(syncDebounce);
+      disconnect();
+    };
+  }, [user, showToast]);
 
   // Lightweight diagnostics polling (always active for top status strip, pauses on hidden tab)
   useEffect(() => {
@@ -454,6 +536,19 @@ export default function AdminPage() {
     } catch (e) {
       if(e?.code==='media_busy_delete'){
         showToast('A mídia ainda está em processamento. Aguarde antes de excluir.');
+      } else if (e?.status === 404) {
+        deletedIdsRef.current.add(id);
+        setItems((prev) => prev.filter((x) => x.id !== id));
+        setPendingNew((prev) => prev.filter((x) => x.id !== id));
+        setSelectedIds((prev) => {
+          if (!prev.has(id)) return prev;
+          const next = new Set(prev);
+          next.delete(id);
+          return next;
+        });
+        setModalState((cur) => (cur?.id === id ? null : cur));
+        void loadDiagnostics();
+        showToast('Esta mídia já foi excluída permanentemente.');
       } else if (e?.status === 409) {
         showToast('Outro operador alterou esta mídia; card sincronizado.');
         await refreshSingleMedia(id);
@@ -917,9 +1012,11 @@ export default function AdminPage() {
           media={selectedMedia}
           initialMode={modalState?.mode || 'viewer'}
           busy={pendingIds.has(selectedMedia.id)}
+          canDelete={user?.role === 'admin'}
           templates={templates}
           onClose={() => setModalState(null)}
           onAction={handleMediaAction}
+          onRequestDelete={(mid) => setModalState({id: mid, mode: 'delete'})}
           onShowOnWall={handleShowOnWall}
           onReact={handleWhatsAppReact}
           onReply={handleWhatsAppReply}
