@@ -1774,7 +1774,7 @@ final class PostgreSqlIntegrationTest extends TestCase
         $tomb = DB::table('media')->where('id', $target->id)->first();
         self::assertSame('rejected', $tomb->safety_status);
         self::assertSame('expired', DB::table('wall_commands')->where('command_id', 'cmd-v18-del-target')->value('status'));
-        $delOutbox = DB::table('outbox')->where('event_name', 'media.changed')->orderByDesc('id')->first();
+        $delOutbox = DB::table('outbox')->where('kind', 'media.changed')->orderByDesc('id')->first();
         $outboxPayload = json_decode((string) $delOutbox->payload, true);
         self::assertTrue((bool) ($outboxPayload['deleted'] ?? false));
 

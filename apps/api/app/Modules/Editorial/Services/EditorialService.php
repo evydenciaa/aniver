@@ -149,7 +149,7 @@ class EditorialService
                         ->where('action', 'show_now')
                         ->where('status', 'accepted')
                         ->whereRaw("payload_json->>'media_id' = ?", [$mediaPublicId])
-                        ->update(['status' => 'cancelled', 'updated_at' => now()]);
+                        ->update(['status' => 'expired', 'updated_at' => now()]);
                     $source = DB::table('media_sources')->where('id', $media->source_id)->first();
                     if ($source?->whatsapp_inbox_id !== null) {
                         DB::table('reaction_intents')->where('inbox_id', $source->whatsapp_inbox_id)
