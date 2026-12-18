@@ -15,8 +15,8 @@ return [
                 'useTLS' => env('REVERB_SERVER_CONNECT_SCHEME', env('REVERB_SCHEME', 'http')) === 'https',
             ],
             'client_options' => [
-                'timeout' => 5,
-                'connect_timeout' => 3,
+                'timeout' => 2.5,
+                'connect_timeout' => 1.5,
             ],
         ],
         'log' => ['driver' => 'log'],

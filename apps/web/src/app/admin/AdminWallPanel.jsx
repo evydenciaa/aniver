@@ -96,6 +96,9 @@ export function AdminWallPanel({wallSnap, onPatchWall, onSendCommand, onPairWall
         <button type="button" className="mini-btn gold" onClick={onPairWall}>
           Conectar este navegador como TV oficial
         </button>
+        <span className="small muted">
+          Exibir agora, Avançar, Pausar e Modos funcionam em qualquer /tela aberto; parear ativa o sinal ao vivo e confirmação (ACK) da TV oficial.
+        </span>
       </div>
 
       <h3>TVs conectadas (sinal em tempo real)</h3>

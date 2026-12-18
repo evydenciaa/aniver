@@ -317,16 +317,18 @@ test('V18: direct-to-wall upload (So telao), fullscreen exclusive display via sh
   const adminCtx2 = await browser.newContext({viewport: {width: 1280, height: 800}});
   const mobileCtx = await browser.newContext({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true});
   const wallCtx = await browser.newContext({viewport: {width: 1920, height: 1080}});
+  const unpairedWallCtx = await browser.newContext({viewport: {width: 1920, height: 1080}});
 
   try {
     const a1 = await adminCtx1.newPage();
     const a2 = await adminCtx2.newPage();
     const g = await mobileCtx.newPage();
     const w = await wallCtx.newPage();
+    const wUnpaired = await unpairedWallCtx.newPage();
 
     await Promise.all([loginAdmin(a1, baseURL), loginAdmin(a2, baseURL)]);
 
-    // Pair wallCtx as official tv-main so show_now renders exclusive media immediately
+    // Pair wallCtx as official tv-main; leave unpairedWallCtx completely unpaired to verify instant global show_now
     const pairPayload = await a1.evaluate(async () => {
       const csrfRes = await fetch('/api/csrf', {credentials: 'same-origin'}).then((r) => r.json());
       const res = await fetch('/api/wall/pair', {
@@ -342,7 +344,7 @@ test('V18: direct-to-wall upload (So telao), fullscreen exclusive display via sh
       localStorage.setItem('aniver_wall_session_v1', JSON.stringify(session));
     }, pairPayload);
 
-    await Promise.all([g.goto(baseURL + '/'), w.goto(baseURL + '/tela')]);
+    await Promise.all([g.goto(baseURL + '/'), w.goto(baseURL + '/tela'), wUnpaired.goto(baseURL + '/tela')]);
 
     // Capture public gallery count before direct-to-wall upload
     const galBefore = await (await request.get('/api/public/gallery/media?limit=24')).json();
@@ -382,15 +384,21 @@ test('V18: direct-to-wall upload (So telao), fullscreen exclusive display via sh
     await expect(card1).toBeVisible({timeout: 20000});
     await expect(card2).toBeVisible({timeout: 20000});
 
-    // 4. Trigger show_now -> wall renders fullscreen exclusive slide with zero frames/overlays
+    // 4. Trigger show_now -> BOTH paired and unpaired /tela render fullscreen exclusive slide with zero frames/overlays
     await card1.getByTestId('card-show-now').click();
     const wallCurrent = w.getByTestId('wall-current-media').and(w.locator(`[data-media-id="${wallOnlyId}"]`));
-    await expect(wallCurrent).toBeVisible({timeout: 20000});
-    await expect(w.locator('.wall-canvas.is-exclusive-slide')).toBeVisible();
-    await expect(w.locator('.wall-buffer-layer.is-exclusive.is-visible')).toBeVisible();
-    await expect(w.locator('.orn-frame')).toHaveCount(0);
-    await expect(w.locator('.wall-live-ribbon')).toHaveCount(0);
-    await expect(w.locator('.wall-featured-crown')).toHaveCount(0);
+    const unpairedWallCurrent = wUnpaired.getByTestId('wall-current-media').and(wUnpaired.locator(`[data-media-id="${wallOnlyId}"]`));
+    await Promise.all([
+      expect(wallCurrent).toBeVisible({timeout: 10000}),
+      expect(unpairedWallCurrent).toBeVisible({timeout: 10000}),
+    ]);
+    for (const screen of [w, wUnpaired]) {
+      await expect(screen.locator('.wall-canvas.is-exclusive-slide')).toBeVisible();
+      await expect(screen.locator('.wall-buffer-layer.is-exclusive.is-visible')).toBeVisible();
+      await expect(screen.locator('.orn-frame')).toHaveCount(0);
+      await expect(screen.locator('.wall-live-ribbon')).toHaveCount(0);
+      await expect(screen.locator('.wall-featured-crown')).toHaveCount(0);
+    }
 
     // 5. Anonymous permanent delete rejected (401)
     const anonCsrf = await (await request.get('/api/csrf')).json();
@@ -408,11 +416,12 @@ test('V18: direct-to-wall upload (So telao), fullscreen exclusive display via sh
     await expect(a1.getByTestId('confirm-delete')).toBeEnabled();
     await a1.getByTestId('confirm-delete').click();
 
-    // Immediately gone from admin1, synced out of admin2, vanished from /tela, delivery 404, Cache API purged
+    // Immediately gone from admin1, synced out of admin2, vanished from BOTH /tela screens, delivery 404, Cache API purged
     await expect(delModal).toHaveCount(0, {timeout: 15000});
     await expect(card1).toHaveCount(0, {timeout: 15000});
     await expect(card2).toHaveCount(0, {timeout: 15000});
     await expect(wallCurrent).toHaveCount(0, {timeout: 15000});
+    await expect(unpairedWallCurrent).toHaveCount(0, {timeout: 15000});
     expect((await request.get(`/media/${wallOnlyId}/wall_1920/1`)).status()).toBe(404);
 
     const wallAfterDel = await (await request.get('/api/public/wall/state')).json();
@@ -431,7 +440,7 @@ test('V18: direct-to-wall upload (So telao), fullscreen exclusive display via sh
     }, wallOnlyId);
     expect(wallCacheHits).toBe(0);
   } finally {
-    await Promise.all([adminCtx1.close(), adminCtx2.close(), mobileCtx.close(), wallCtx.close()]);
+    await Promise.all([adminCtx1.close(), adminCtx2.close(), mobileCtx.close(), wallCtx.close(), unpairedWallCtx.close()]);
   }
 });
 

@@ -336,3 +336,26 @@ export function createHeartbeatTracker(storage = null, storageKey = 'aniver_wall
   };
 }
 
+/**
+ * Determine whether a /tela client should execute a server-issued wall.command.
+ * Global live commands (show_now, skip, pause, resume, mode with expected_session_id == null)
+ * execute on every connected /tela screen immediately (even without manual TV pairing).
+ * Targeted commands (expected_session_id set) and clear_cache strictly require a matching paired session.
+ */
+export function shouldAcceptWallCommand(cmd, paired) {
+  if (!cmd || typeof cmd.command_id !== 'string' || !cmd.command_id || typeof cmd.action !== 'string') {
+    return false;
+  }
+  const requiresPairing = Boolean(cmd.expected_session_id) || cmd.action === 'clear_cache';
+  if (requiresPairing) {
+    if (!paired) return false;
+    if (cmd.player_id && cmd.player_id !== paired.player_id) return false;
+    if (cmd.expected_session_id && Number(cmd.expected_session_id) !== Number(paired.session_id)) return false;
+    return true;
+  }
+  if (paired && cmd.player_id && cmd.player_id !== paired.player_id) {
+    return false;
+  }
+  return true;
+}
+

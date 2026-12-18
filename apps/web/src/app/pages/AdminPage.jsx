@@ -632,7 +632,10 @@ export default function AdminPage() {
   }, [selectedIds, bulkBusy, tab, loadDiagnostics, markConfirmed, showToast]);
 
   const handleShowOnWall = useCallback(async (media) => {
-    if (!media?.id) return;
+    const id = media?.id;
+    if (!id || pendingIdsRef.current.has(id)) return;
+    pendingIdsRef.current.add(id);
+    setPendingIds(new Set(pendingIdsRef.current));
     try {
       await apiFetch('/api/admin/wall/commands', {
         method: 'POST',
@@ -640,15 +643,23 @@ export default function AdminPage() {
           command_id: crypto.randomUUID(),
           player_id: 'tv-main',
           action: 'show_now',
-          payload: {media_id: media.id},
+          payload: {media_id: id},
         },
       });
-      showToast('Mídia enviada para exibição imediata no telão.');
+      const wallMode = diag?.wall?.mode;
+      showToast(
+        wallMode && wallMode !== 'live'
+          ? 'Comando enviado, mas o telão está fora do modo "Reproduzir" (altere em Telão e Festa).'
+          : 'Exibindo agora no telão.'
+      );
       if (section === 'wall') void loadWallSnapshot();
     } catch (e) {
       showToast(e?.status === 422 ? 'Apenas mídias publicadas e visíveis podem ser enviadas ao telão.' : (e?.message || 'Falha ao enviar para o telão.'));
+    } finally {
+      pendingIdsRef.current.delete(id);
+      setPendingIds(new Set(pendingIdsRef.current));
     }
-  }, [section, loadWallSnapshot, showToast]);
+  }, [diag?.wall?.mode, section, loadWallSnapshot, showToast]);
 
   const handleWhatsAppReact = async (inboxId, emoji) => {
     try {

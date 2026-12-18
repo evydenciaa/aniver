@@ -11,6 +11,7 @@ import {
   createCommandLedger,
   createHeartbeatTracker,
   createStoreState,
+  shouldAcceptWallCommand,
   toVisibleList,
 } from '../store/media-store.js';
 
@@ -51,6 +52,9 @@ export default function WallPage() {
   const syncInFlightRef = useRef(false);
   const syncRerunRef = useRef(false);
   const statusRef = useRef(status);
+  const syncChangesRef = useRef(null);
+  const executeRemoteCommandRef = useRef(null);
+  const pendingShowNowRef = useRef(null); // { mediaId, expiresAt }
   watermarkRef.current = store.watermark;
   statusRef.current = status;
 
@@ -101,6 +105,9 @@ export default function WallPage() {
               return {...next, watermark: Math.max(next.watermark, Number(res.watermark) || 0), needsGapSync: false};
             });
           }
+          if (res.active_command) {
+            void executeRemoteCommandRef.current?.(res.active_command);
+          }
           after = Number(res.watermark) || after;
           watermarkRef.current = Math.max(watermarkRef.current, after);
           if (!res.has_more) break;
@@ -111,11 +118,11 @@ export default function WallPage() {
     }
   }, [loadState]);
 
+  syncChangesRef.current = syncChanges;
+
   const executeRemoteCommand = useCallback(async (cmd) => {
     const paired = readPairedSession();
-    if (!paired || !cmd?.command_id) return;
-    if (cmd.player_id && cmd.player_id !== paired.player_id) return;
-    if (cmd.expected_session_id && cmd.expected_session_id !== paired.session_id) return;
+    if (!shouldAcceptWallCommand(cmd, paired)) return;
 
     const ledger = cmdLedgerRef.current;
     const decision = ledger.begin(cmd.command_id);
@@ -130,7 +137,16 @@ export default function WallPage() {
         else if (cmd.action === 'mode' && cmd.payload?.mode) setSettings((s) => ({...s, mode: cmd.payload.mode}));
         else if (cmd.action === 'clear_cache') await playerRef.current?.cache.clear();
         else if (cmd.action === 'show_now' && cmd.payload?.media_id) {
-          applied = Boolean(playerRef.current?.showNow?.(cmd.payload.media_id));
+          const ok = Boolean(playerRef.current?.showNow?.(cmd.payload.media_id));
+          if (!ok) {
+            // Media may be freshly published and not yet in wallItems; sync and display as soon as it arrives.
+            pendingShowNowRef.current = {mediaId: cmd.payload.media_id, expiresAt: Date.now() + 15000};
+            void syncChangesRef.current?.();
+            applied = true;
+          } else {
+            pendingShowNowRef.current = null;
+            applied = true;
+          }
         } else applied = false;
       } catch {
         applied = false;
@@ -140,20 +156,26 @@ export default function WallPage() {
       applied = ledger.statusOf(cmd.command_id)?.status === 'applied';
     }
 
-    try {
-      const ackResp = await fetch(`/api/wall/commands/${encodeURIComponent(cmd.command_id)}/ack`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${paired.session_token}`,
-        },
-        body: JSON.stringify({status: applied ? 'acknowledged' : 'failed'}),
-      });
-      if (ackResp.ok) {
-        ledger.markAcked(cmd.command_id);
-      }
-    } catch {}
+    if (paired?.session_token) {
+      try {
+        const ackResp = await fetch(`/api/wall/commands/${encodeURIComponent(cmd.command_id)}/ack`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${paired.session_token}`,
+          },
+          body: JSON.stringify({status: applied ? 'acknowledged' : 'failed'}),
+        });
+        if (ackResp.ok) {
+          ledger.markAcked(cmd.command_id);
+        }
+      } catch {}
+    } else {
+      ledger.markAcked(cmd.command_id);
+    }
   }, []);
+
+  executeRemoteCommandRef.current = executeRemoteCommand;
 
   useEffect(() => {
     void loadState();
@@ -187,6 +209,14 @@ export default function WallPage() {
     playerRef.current?.setMode(settings.mode || 'live');
     playerRef.current?.setPaused(Boolean(settings.paused));
     playerRef.current?.update(wallItems, settings.feature_interval || 10, {enabled: settings.feature_enabled !== false, unit: settings.feature_unit || 'media'});
+    const pendingShow = pendingShowNowRef.current;
+    if (pendingShow) {
+      if (Date.now() > pendingShow.expiresAt) {
+        pendingShowNowRef.current = null;
+      } else if (playerRef.current?.showNow?.(pendingShow.mediaId)) {
+        pendingShowNowRef.current = null;
+      }
+    }
   }, [wallItems, settings]);
 
   useEffect(() => {

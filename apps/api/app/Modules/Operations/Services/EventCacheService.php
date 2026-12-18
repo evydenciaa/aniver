@@ -273,6 +273,64 @@ LUA;
         }
     }
 
+    /**
+     * Store the latest global (untargeted) wall remote command for short-lived HTTP fallback
+     * on unpaired /tela screens if WebSocket is momentarily disconnected.
+     *
+     * @param array<string, mixed> $command
+     */
+    public function setActiveWallCommand(int $eventId, array $command, int $ttlSeconds = 60): void
+    {
+        $key = "wall_active_cmd:{$eventId}";
+        $ttl = max(5, min(120, $ttlSeconds));
+        try {
+            if ($this->useRedisLua()) {
+                $this->redisConn()->setex($key, $ttl, (string) json_encode($command, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+            } else {
+                Cache::put($key, $command, $ttl);
+            }
+        } catch (Throwable) {
+            // Non-fatal: Reverb broadcast and DB wall_commands remain authoritative
+        }
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    public function getActiveWallCommand(int $eventId): ?array
+    {
+        $cmd = $this->readJson("wall_active_cmd:{$eventId}");
+        if (!is_array($cmd) || empty($cmd['command_id']) || empty($cmd['action'])) {
+            return null;
+        }
+        $expiresTs = (int) ($cmd['expires_ts'] ?? 0);
+        if ($expiresTs > 0 && time() >= $expiresTs) {
+            return null;
+        }
+
+        return $cmd;
+    }
+
+    public function clearActiveWallCommandForMedia(int $eventId, string $mediaPublicId): void
+    {
+        $key = "wall_active_cmd:{$eventId}";
+        try {
+            $cur = $this->readJson($key);
+            if (!is_array($cur)) {
+                return;
+            }
+            if (($cur['action'] ?? null) === 'show_now' && ($cur['payload']['media_id'] ?? null) === $mediaPublicId) {
+                if ($this->useRedisLua()) {
+                    $this->redisConn()->del($key);
+                } else {
+                    Cache::forget($key);
+                }
+            }
+        } catch (Throwable) {
+            // Non-fatal
+        }
+    }
+
     private function readEpoch(string $epochKey): int
     {
         if ($this->useRedisLua()) {

@@ -1959,6 +1959,129 @@ final class PostgreSqlIntegrationTest extends TestCase
         self::assertNull($batchAfter['thumb_url']);
     }
 
+    public function testWallShowNowDeliversOutboxImmediatelyExposesWallFallbackAndClearsOnHideOrDelete(): void
+    {
+        $this->event->update(['access_mode' => 'public_link']);
+        $b64 = base64_encode($this->createSyntheticJpegBytes(180, 120));
+
+        foreach (['SN1', 'SN2', 'SN3'] as $tag) {
+            $this->postJson('/api/webhooks/evolution-go', [
+                'event' => 'Message',
+                'instanceId' => 'inst-e2e',
+                'instanceToken' => 'tok-e2e',
+                'data' => [
+                    'Info' => [
+                        'ID' => 'WAMID-SHOWNOW-'.$tag,
+                        'Chat' => '120363000000000001@g.us',
+                        'Sender' => '5548999990011@s.whatsapp.net',
+                        'IsGroup' => true,
+                        'IsFromMe' => false,
+                    ],
+                    'Message' => ['imageMessage' => ['mimetype' => 'image/jpeg'], 'base64' => $b64],
+                ],
+            ], ['X-Webhook-Secret' => 'wh-secret-e2e'])->assertOk();
+        }
+
+        $rows = DB::table('media')->orderBy('id')->get();
+        self::assertCount(3, $rows);
+        [$m1, $m2, $m3] = [$rows[0], $rows[1], $rows[2]];
+
+        // 1. Immediate outbox delivery: even with `realtime` queue dispatch blocked, sendCommand delivers synchronously!
+        config(['aniver.failpoints.dispatch_queue' => 'realtime']);
+        try {
+            $cmd1 = $this->actingAs($this->admin)->postJson('/api/admin/wall/commands', [
+                'player_id' => 'tv-main',
+                'action' => 'show_now',
+                'payload' => ['media_id' => $m1->public_id],
+            ])->assertStatus(202)->json('command');
+        } finally {
+            config(['aniver.failpoints.dispatch_queue' => '']);
+        }
+
+        $outbox1 = DB::table('outbox')
+            ->where('kind', 'wall.command')
+            ->where('dedupe_key', 'wall.command:'.$cmd1['command_id'])
+            ->first();
+        self::assertNotNull($outbox1);
+        self::assertSame('sent', $outbox1->state);
+        self::assertNotNull($outbox1->sent_at);
+
+        // 2. Wall-only HTTP fallback exposes active_command + distinct ETag/304, NEVER leaking to guest gallery changes
+        $wallResp = $this->getJson('/api/public/changes?audience=wall&after=999')->assertOk();
+        self::assertSame($cmd1['command_id'], $wallResp->json('active_command.command_id'));
+        self::assertSame('show_now', $wallResp->json('active_command.action'));
+        self::assertSame($m1->public_id, $wallResp->json('active_command.payload.media_id'));
+        $wallEtag = (string) $wallResp->headers->get('ETag');
+        self::assertNotSame('', $wallEtag);
+        $this->get('/api/public/changes?audience=wall&after=999', ['If-None-Match' => $wallEtag])->assertStatus(304);
+
+        $guestResp = $this->getJson('/api/public/changes?after=999')->assertOk();
+        self::assertArrayNotHasKey('active_command', $guestResp->json());
+
+        // 3. Hiding target media expires pending show_now command AND clears active_command fallback
+        $this->actingAs($this->admin)->postJson('/api/admin/media/'.$m1->public_id.'/hide', [
+            'expected_revision' => 0,
+        ])->assertOk();
+        self::assertSame('expired', DB::table('wall_commands')->where('command_id', $cmd1['command_id'])->value('status'));
+        $wallAfterHide = $this->getJson('/api/public/changes?audience=wall&after=999')->assertOk();
+        self::assertNull($wallAfterHide->json('active_command'));
+        self::assertNotSame($wallEtag, (string) $wallAfterHide->headers->get('ETag'));
+
+        // 4. Permanently deleting target media ALSO expires show_now AND clears active_command fallback
+        $cmd2 = $this->actingAs($this->admin)->postJson('/api/admin/wall/commands', [
+            'player_id' => 'tv-main',
+            'action' => 'show_now',
+            'payload' => ['media_id' => $m2->public_id],
+        ])->assertStatus(202)->json('command');
+        self::assertSame($m2->public_id, $this->getJson('/api/public/changes?audience=wall&after=999')->assertOk()->json('active_command.payload.media_id'));
+
+        $this->actingAs($this->admin)->deleteJson('/api/admin/media/'.$m2->public_id, [
+            'confirm' => true,
+            'expected_revision' => 0,
+        ])->assertOk();
+        self::assertSame('expired', DB::table('wall_commands')->where('command_id', $cmd2['command_id'])->value('status'));
+        self::assertNull($this->getJson('/api/public/changes?audience=wall&after=999')->assertOk()->json('active_command'));
+
+        // 5. Fail-safe decoupling: unreachable Reverb NEVER breaks HTTP 202 and preserves pending outbox row for retry
+        $origDefault = config('broadcasting.default');
+        $origReverb = config('broadcasting.connections.reverb');
+        try {
+            config([
+                'broadcasting.default' => 'reverb',
+                'broadcasting.connections.reverb.options.host' => '127.0.0.1',
+                'broadcasting.connections.reverb.options.port' => 19999,
+                'broadcasting.connections.reverb.options.scheme' => 'http',
+                'broadcasting.connections.reverb.options.useTLS' => false,
+                'broadcasting.connections.reverb.client_options.connect_timeout' => 0.25,
+                'broadcasting.connections.reverb.client_options.timeout' => 0.25,
+            ]);
+            app(\Illuminate\Broadcasting\BroadcastManager::class)->forgetDrivers();
+
+            $cmd3 = $this->actingAs($this->admin)->postJson('/api/admin/wall/commands', [
+                'player_id' => 'tv-main',
+                'action' => 'show_now',
+                'payload' => ['media_id' => $m3->public_id],
+            ])->assertStatus(202)->json('command');
+
+            $outbox3 = DB::table('outbox')
+                ->where('kind', 'wall.command')
+                ->where('dedupe_key', 'wall.command:'.$cmd3['command_id'])
+                ->first();
+            self::assertNotNull($outbox3);
+            self::assertSame('pending', $outbox3->state);
+            self::assertGreaterThanOrEqual(1, (int) $outbox3->attempts);
+            self::assertNotEmpty($outbox3->last_error);
+            // Active wall command HTTP fallback is still populated so /tela receives it even if Reverb is down!
+            self::assertSame($m3->public_id, $this->getJson('/api/public/changes?audience=wall&after=999')->assertOk()->json('active_command.payload.media_id'));
+        } finally {
+            config([
+                'broadcasting.default' => $origDefault,
+                'broadcasting.connections.reverb' => $origReverb,
+            ]);
+            app(\Illuminate\Broadcasting\BroadcastManager::class)->forgetDrivers();
+        }
+    }
+
     private function createSyntheticJpegBytes(int $w, int $h): string
     {
         $im = imagecreatetruecolor($w, $h);
