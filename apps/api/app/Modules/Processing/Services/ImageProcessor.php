@@ -132,6 +132,7 @@ class ImageProcessor
         string $publicId,
         int $generation,
         array $profiles = self::PROFILES,
+        int $fencingToken = 0,
     ): array {
         $meta = $this->probeHeader($sourceAbsPath);
         if (!$meta['has_icc'] && $meta['color_space'] === 'uncalibrated' && config('aniver.media.unknown_color_policy') === 'quarantine') {
@@ -216,7 +217,7 @@ class ImageProcessor
                     $vHeight = $vMeta['height'];
                 }
 
-                $destKey = $this->storage->variantKey($eventId, $publicId, $generation, $variantKey, 'jpg');
+                $destKey = $this->storage->variantKey($eventId, $publicId, $generation, $variantKey, 'jpg', $fencingToken);
                 $stored = $this->storage->atomicMoveIntoStorage($tmpOut, $destKey);
 
                 $variants[] = [

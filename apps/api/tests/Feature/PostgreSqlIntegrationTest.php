@@ -1125,6 +1125,60 @@ final class PostgreSqlIntegrationTest extends TestCase
         self::assertSame('sent', DB::table('reaction_intents')->where('purpose', 'published_reaction')->value('state'));
     }
 
+    public function testPhase14WorkerFencingPerAttemptPathsAndConditionalUpdates(): void
+    {
+        $storage = app(StorageService::class);
+        $k1 = $storage->variantKey($this->event->id, '01fence0000000000000000001', 1, 'wall_1920', 'jpg', 1);
+        $k2 = $storage->variantKey($this->event->id, '01fence0000000000000000001', 1, 'wall_1920', 'jpg', 2);
+        self::assertNotSame($k1, $k2);
+        self::assertStringContainsString('/g1/f1/wall_1920.jpg', $k1);
+        self::assertStringContainsString('/g1/f2/wall_1920.jpg', $k2);
+
+        $o1 = $storage->originalKey($this->event->id, '01fence0000000000000000001', 'jpg', 1);
+        $o2 = $storage->originalKey($this->event->id, '01fence0000000000000000001', 'jpg', 2);
+        self::assertNotSame($o1, $o2);
+
+        // Verify per-attempt files written by ProcessMediaJob include fencing directory and deliver over HTTP
+        $this->event->update(['access_mode' => 'public_link']);
+        $jpegBytes = $this->createSyntheticJpegBytes(160, 120);
+        $this->postJson('/api/webhooks/evolution-go', [
+            'event' => 'Message',
+            'instanceId' => 'inst-e2e',
+            'instanceToken' => 'tok-e2e',
+            'data' => [
+                'Info' => [
+                    'ID' => 'WAMID-FENCE-01',
+                    'Chat' => '120363000000000001@g.us',
+                    'Sender' => '5548999995555@s.whatsapp.net',
+                    'IsGroup' => true,
+                    'IsFromMe' => false,
+                ],
+                'Message' => [
+                    'imageMessage' => ['mimetype' => 'image/jpeg'],
+                    'base64' => base64_encode($jpegBytes),
+                ],
+            ],
+        ], ['X-Webhook-Secret' => 'wh-secret-e2e'])->assertOk();
+
+        $media = DB::table('media')->first();
+        $variant = DB::table('media_variants')
+            ->where('media_id', $media->id)
+            ->where('variant_key', 'wall_1920')
+            ->first();
+        self::assertNotNull($variant);
+        self::assertStringContainsString('/g1/f1/wall_1920.jpg', (string) $variant->storage_key);
+        $this->get('/media/'.$media->public_id.'/wall_1920/1')->assertOk();
+
+        // Deleting a stale attempt directory (f99) never touches winning attempt f1
+        $staleTmp = $storage->absolutePath('tmp/stale_f99.jpg');
+        $storage->ensureDirFor($staleTmp);
+        file_put_contents($staleTmp, $jpegBytes);
+        $storage->atomicMoveIntoStorage($staleTmp, $storage->variantKey($this->event->id, (string) $media->public_id, 1, 'wall_1920', 'jpg', 99));
+        $storage->deleteAttemptVariants($this->event->id, (string) $media->public_id, 1, 99);
+        self::assertFileDoesNotExist($storage->absolutePath($storage->variantKey($this->event->id, (string) $media->public_id, 1, 'wall_1920', 'jpg', 99)));
+        self::assertFileExists($storage->absolutePath((string) $variant->storage_key));
+    }
+
     private function createSyntheticJpegBytes(int $w, int $h): string
     {
         $im = imagecreatetruecolor($w, $h);

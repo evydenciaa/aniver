@@ -133,9 +133,9 @@ class ProcessMediaJob implements ShouldQueue
             $sniff = $storage->sniffAndValidate($absSource);
 
             if ($sniff['kind'] === 'video') {
-                $res = $videos->process($absSource, (int) $media->event_id, (string) $media->public_id, $this->generation);
+                $res = $videos->process($absSource, (int) $media->event_id, (string) $media->public_id, $this->generation, $fencing);
             } else {
-                $res = $images->generateVariants($absSource, (int) $media->event_id, (string) $media->public_id, $this->generation);
+                $res = $images->generateVariants($absSource, (int) $media->event_id, (string) $media->public_id, $this->generation, ImageProcessor::PROFILES, $fencing);
                 $res['duration_ms'] = null;
             }
 
@@ -241,7 +241,16 @@ class ProcessMediaJob implements ShouldQueue
                     'variant_count' => count($res['variants']),
                     'source_kind' => $source?->kind ?? 'unknown',
                     'generation' => $this->generation,
+                    'fencing_token' => $fencing,
                     'queue_wait_ms' => $queueWaitMs,
+                ], (int) $media->event_id, (string) $media->public_id, $source?->whatsapp_inbox_id ? (int) $source->whatsapp_inbox_id : null, durationMs: $durationMs);
+            } else {
+                // Lost fencing token to a newer worker: clean up only our isolated attempt directory
+                $storage->deleteAttemptVariants((int) $media->event_id, (string) $media->public_id, $this->generation, $fencing);
+                $audit->record('processing', 'fenced_out', 'warning', [
+                    'generation' => $this->generation,
+                    'fencing_token' => $fencing,
+                    'source_kind' => $source?->kind ?? 'unknown',
                 ], (int) $media->event_id, (string) $media->public_id, $source?->whatsapp_inbox_id ? (int) $source->whatsapp_inbox_id : null, durationMs: $durationMs);
             }
         } catch (Throwable $e) {

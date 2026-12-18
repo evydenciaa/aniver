@@ -39,25 +39,86 @@ class DownloadWhatsAppMediaJob implements ShouldQueue
     ): void {
         $dispatcher ??= app(SafeQueueDispatcher::class);
         $startedAt = microtime(true);
-        $inbox = DB::table('inbox_messages')->where('id', $this->inboxId)->first();
-        $media = DB::table('media')->where('id', $this->mediaId)->first();
 
-        if ($inbox === null || $media === null || $media->processing_status === 'ready') {
+        // 1. Acquire lease & fencing token on processing_runs(stage='download') inside short DB transaction
+        $claimed = DB::transaction(function (): ?array {
+            $inbox = DB::table('inbox_messages')->where('id', $this->inboxId)->lockForUpdate()->first();
+            $media = DB::table('media')->where('id', $this->mediaId)->lockForUpdate()->first();
+
+            if ($inbox === null || $media === null || $media->processing_status === 'ready') {
+                return null;
+            }
+            if (empty($inbox->media_ref_encrypted)) {
+                return null;
+            }
+
+            $run = DB::table('processing_runs')
+                ->where('media_id', $this->mediaId)
+                ->where('stage', 'download')
+                ->where('generation', 1)
+                ->lockForUpdate()
+                ->first();
+
+            if ($run !== null && $run->state === 'succeeded') {
+                return null;
+            }
+            if ($run !== null && $run->state === 'running' && $run->lease_until !== null && now()->lt($run->lease_until)) {
+                return null;
+            }
+
+            $fencing = (int) ($run->fencing_token ?? 0) + 1;
+            $attempts = (int) ($run->attempts ?? 0) + 1;
+
+            if ($run === null) {
+                DB::table('processing_runs')->insert([
+                    'media_id' => $this->mediaId,
+                    'stage' => 'download',
+                    'generation' => 1,
+                    'state' => 'running',
+                    'attempts' => $attempts,
+                    'lease_until' => now()->addSeconds(120),
+                    'fencing_token' => $fencing,
+                    'started_at' => now(),
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+            } else {
+                DB::table('processing_runs')->where('id', $run->id)->update([
+                    'state' => 'running',
+                    'attempts' => $attempts,
+                    'lease_until' => now()->addSeconds(120),
+                    'fencing_token' => $fencing,
+                    'started_at' => now(),
+                    'updated_at' => now(),
+                ]);
+            }
+
+            DB::table('media')->where('id', $this->mediaId)->update([
+                'processing_status' => 'downloading',
+                'updated_at' => now(),
+            ]);
+
+            $queueWaitMs = $inbox->created_at
+                ? max(0, (int) round(Carbon::parse((string) $inbox->created_at)->diffInMilliseconds(now())))
+                : null;
+
+            return [
+                'inbox' => $inbox,
+                'media' => $media,
+                'fencing_token' => $fencing,
+                'attempts' => $attempts,
+                'queue_wait_ms' => $queueWaitMs,
+            ];
+        });
+
+        if ($claimed === null) {
             return;
         }
 
-        $queueWaitMs = $inbox->created_at
-            ? max(0, (int) round(Carbon::parse((string) $inbox->created_at)->diffInMilliseconds(now())))
-            : null;
-
-        if (empty($inbox->media_ref_encrypted)) {
-            return;
-        }
-
-        DB::table('media')->where('id', $this->mediaId)->update([
-            'processing_status' => 'downloading',
-            'updated_at' => now(),
-        ]);
+        $inbox = $claimed['inbox'];
+        $media = $claimed['media'];
+        $fencing = $claimed['fencing_token'];
+        $queueWaitMs = $claimed['queue_wait_ms'];
 
         $descriptor = json_decode(Crypt::decryptString((string) $inbox->media_ref_encrypted), true);
         if (!is_array($descriptor)) {
@@ -67,6 +128,7 @@ class DownloadWhatsAppMediaJob implements ShouldQueue
         $tmpRel = 'spool/whatsapp/dl_'.strtolower((string) Str::ulid()).'.bin';
         $tmpAbs = $storage->absolutePath($tmpRel);
         $storage->ensureDirFor($tmpAbs);
+        $storedKeyToCleanup = null;
 
         try {
             $downloaded = false;
@@ -99,17 +161,55 @@ class DownloadWhatsAppMediaJob implements ShouldQueue
                 throw new RuntimeException('file_too_large');
             }
 
-            $origKey = $storage->originalKey((int) $media->event_id, (string) $media->public_id, $sniff['ext']);
+            // Per-attempt original path so concurrent stale worker never overwrites winner's file
+            $origKey = $storage->originalKey((int) $media->event_id, (string) $media->public_id, $sniff['ext'], $fencing);
             $stored = $storage->atomicMoveIntoStorage($tmpAbs, $origKey);
+            $storedKeyToCleanup = $stored['storage_key'];
 
-            $applied = DB::transaction(function () use ($sniff, $stored): bool {
+            $commitStatus = DB::transaction(function () use ($sniff, $stored, $fencing, $storage): string {
+                $run = DB::table('processing_runs')
+                    ->where('media_id', $this->mediaId)
+                    ->where('stage', 'download')
+                    ->where('generation', 1)
+                    ->lockForUpdate()
+                    ->first();
+
+                if ($run === null || (int) $run->fencing_token !== $fencing || $run->state === 'succeeded') {
+                    return 'fenced_out';
+                }
+
                 $locked = DB::table('media')->where('id', $this->mediaId)->lockForUpdate()->first();
                 if ($locked === null || $locked->processing_status === 'ready') {
-                    return false;
+                    return 'fenced_out';
                 }
+
                 $previousBytes = (int) ($locked->bytes ?? 0);
                 $newBytes = (int) ($stored['bytes'] ?? 0);
                 $byteDelta = $previousBytes === 0 ? $newBytes : max(0, $newBytes - $previousBytes);
+
+                if ($byteDelta > 0 && !$storage->reserveQuota((int) $locked->event_id, $byteDelta)) {
+                    DB::table('processing_runs')->where('id', $run->id)->update([
+                        'state' => 'failed',
+                        'lease_until' => null,
+                        'finished_at' => now(),
+                        'error_code' => 'quota_exceeded',
+                        'error_detail' => 'Event storage quota exceeded during WhatsApp media download.',
+                        'updated_at' => now(),
+                    ]);
+                    DB::table('media')->where('id', $this->mediaId)->update([
+                        'processing_status' => 'failed',
+                        'error_code' => 'quota_exceeded',
+                        'updated_at' => now(),
+                    ]);
+                    DB::table('inbox_messages')->where('id', $this->inboxId)->update([
+                        'status' => 'failed',
+                        'media_ref_encrypted' => null,
+                        'error_code' => 'quota_exceeded',
+                        'updated_at' => now(),
+                    ]);
+
+                    return 'quota_exceeded';
+                }
 
                 DB::table('media')->where('id', $this->mediaId)->update([
                     'media_type' => $sniff['kind'],
@@ -118,26 +218,22 @@ class DownloadWhatsAppMediaJob implements ShouldQueue
                     'storage_key' => $stored['storage_key'],
                     'checksum_sha256' => $stored['checksum_sha256'],
                     'processing_status' => 'queued',
+                    'error_code' => null,
                     'updated_at' => now(),
                 ]);
-                if ($byteDelta > 0) {
-                    DB::table('events')->where('id', (int) $locked->event_id)->increment('used_bytes', $byteDelta);
-                }
                 DB::table('inbox_messages')->where('id', $this->inboxId)->update([
                     'status' => 'queued',
                     'media_ref_encrypted' => null,
                     'updated_at' => now(),
                 ]);
-                DB::table('processing_runs')->upsert([
-                    'media_id' => $this->mediaId,
-                    'stage' => 'download',
-                    'generation' => 1,
+                DB::table('processing_runs')->where('id', $run->id)->update([
                     'state' => 'succeeded',
                     'lease_until' => null,
                     'finished_at' => now(),
-                    'created_at' => now(),
+                    'error_code' => null,
+                    'error_detail' => null,
                     'updated_at' => now(),
-                ], ['media_id', 'stage', 'generation'], ['state', 'lease_until', 'finished_at', 'updated_at']);
+                ]);
 
                 // Transactional persistence of next stage: guarantees ReconcilerService recovers even if Redis dispatch fails
                 DB::table('processing_runs')->insertOrIgnore([
@@ -151,18 +247,35 @@ class DownloadWhatsAppMediaJob implements ShouldQueue
                     'updated_at' => now(),
                 ]);
 
-                return true;
+                return 'committed';
             });
 
-            if (!$applied) {
+            if ($commitStatus !== 'committed') {
+                if ($storedKeyToCleanup !== null) {
+                    @unlink($storage->absolutePath($storedKeyToCleanup));
+                }
+                if ($commitStatus === 'quota_exceeded') {
+                    $audit->record('download', 'quota_exceeded', 'warning', [
+                        'bytes' => $stored['bytes'],
+                        'media_type' => $sniff['kind'],
+                    ], (int) $media->event_id, (string) $media->public_id, $this->inboxId);
+                } else {
+                    $audit->record('download', 'fenced_out', 'warning', [
+                        'fencing_token' => $fencing,
+                    ], (int) $media->event_id, (string) $media->public_id, $this->inboxId);
+                }
+
                 return;
             }
+
+            $storedKeyToCleanup = null;
 
             $audit->record('download', 'succeeded', 'info', [
                 'transport' => $usedTransport,
                 'media_type' => $sniff['kind'],
                 'mime' => $sniff['mime'],
                 'bytes' => $stored['bytes'],
+                'fencing_token' => $fencing,
                 'queue_wait_ms' => $queueWaitMs,
             ], (int) $media->event_id, (string) $media->public_id, $this->inboxId, durationMs: (int) round((microtime(true) - $startedAt) * 1000));
 
@@ -177,15 +290,62 @@ class DownloadWhatsAppMediaJob implements ShouldQueue
             );
         } catch (Throwable $e) {
             @unlink($tmpAbs);
-            DB::table('media')->where('id', $this->mediaId)->update([
-                'processing_status' => 'failed',
-                'error_code' => 'download_failed',
-                'updated_at' => now(),
-            ]);
+            if ($storedKeyToCleanup !== null) {
+                @unlink($storage->absolutePath($storedKeyToCleanup));
+            }
+            $isPermanent = str_contains($e->getMessage(), 'unsupported_')
+                || str_contains($e->getMessage(), 'invalid_')
+                || str_contains($e->getMessage(), 'file_too_large');
+
+            DB::transaction(function () use ($fencing, $isPermanent, $e): void {
+                $run = DB::table('processing_runs')
+                    ->where('media_id', $this->mediaId)
+                    ->where('stage', 'download')
+                    ->where('generation', 1)
+                    ->lockForUpdate()
+                    ->first();
+
+                if ($run === null || (int) $run->fencing_token !== $fencing || $run->state === 'succeeded') {
+                    return;
+                }
+
+                $terminal = $isPermanent || (int) $run->attempts >= $this->tries;
+                $code = str_contains($e->getMessage(), 'file_too_large')
+                    ? 'file_too_large'
+                    : (str_contains($e->getMessage(), 'unsupported_') || str_contains($e->getMessage(), 'invalid_') ? 'invalid_format' : 'download_failed');
+
+                DB::table('processing_runs')->where('id', $run->id)->update([
+                    'state' => $terminal ? 'failed' : 'retrying',
+                    'lease_until' => null,
+                    'finished_at' => $terminal ? now() : null,
+                    'error_code' => $code,
+                    'error_detail' => mb_substr($e->getMessage(), 0, 500),
+                    'updated_at' => now(),
+                ]);
+
+                DB::table('media')->where('id', $this->mediaId)->where('processing_status', '!=', 'ready')->update([
+                    'processing_status' => $terminal ? 'failed' : 'retrying',
+                    'error_code' => $code,
+                    'updated_at' => now(),
+                ]);
+
+                if ($terminal) {
+                    DB::table('inbox_messages')->where('id', $this->inboxId)->update([
+                        'status' => 'failed',
+                        'error_code' => $code,
+                        'updated_at' => now(),
+                    ]);
+                }
+            });
+
             $audit->record('download', 'failed', 'error', [
+                'fencing_token' => $fencing,
                 'error' => mb_substr($e->getMessage(), 0, 240),
             ], (int) $media->event_id, (string) $media->public_id, $this->inboxId, durationMs: (int) round((microtime(true) - $startedAt) * 1000));
-            throw $e;
+
+            if (!$isPermanent) {
+                throw $e;
+            }
         }
     }
 

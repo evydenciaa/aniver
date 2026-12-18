@@ -144,12 +144,16 @@ class SendWhatsAppOutboundJob implements ShouldQueue
 
         $envelope = $claimed['envelope'];
         if (!is_array($envelope) || !isset($envelope['path'], $envelope['body'])) {
-            DB::table('reaction_intents')->where('id', $claimed['id'])->update([
-                'state' => 'failed',
-                'lease_until' => null,
-                'last_error' => 'malformed_envelope',
-                'updated_at' => now(),
-            ]);
+            DB::table('reaction_intents')
+                ->where('id', $claimed['id'])
+                ->where('state', 'sending')
+                ->where('attempts', $claimed['attempts'])
+                ->update([
+                    'state' => 'failed',
+                    'lease_until' => null,
+                    'last_error' => 'malformed_envelope',
+                    'updated_at' => now(),
+                ]);
             $audit->record('whatsapp_outbound', 'failed', 'error', [
                 'purpose' => $claimed['purpose'],
                 'error' => 'malformed_envelope',
@@ -163,12 +167,16 @@ class SendWhatsAppOutboundJob implements ShouldQueue
         $maxPerSec = max(1, (int) config('aniver.evogo.outbound_rate_per_second', 2));
         if (RateLimiter::tooManyAttempts($rateKey, $maxPerSec)) {
             $delay = max(1, RateLimiter::availableIn($rateKey));
-            DB::table('reaction_intents')->where('id', $claimed['id'])->update([
-                'state' => 'pending',
-                'lease_until' => null,
-                'attempts' => max(0, $claimed['attempts'] - 1),
-                'updated_at' => now(),
-            ]);
+            DB::table('reaction_intents')
+                ->where('id', $claimed['id'])
+                ->where('state', 'sending')
+                ->where('attempts', $claimed['attempts'])
+                ->update([
+                    'state' => 'pending',
+                    'lease_until' => null,
+                    'attempts' => max(0, $claimed['attempts'] - 1),
+                    'updated_at' => now(),
+                ]);
             if ($this->job !== null && $this->job->getConnectionName() !== 'sync') {
                 $this->release($delay);
             }
@@ -180,12 +188,16 @@ class SendWhatsAppOutboundJob implements ShouldQueue
         try {
             $result = $client->dispatchEnvelope($envelope);
         } catch (Throwable) {
-            DB::table('reaction_intents')->where('id', $claimed['id'])->update([
-                'state' => 'failed',
-                'lease_until' => null,
-                'last_error' => 'invalid_envelope_rejected',
-                'updated_at' => now(),
-            ]);
+            DB::table('reaction_intents')
+                ->where('id', $claimed['id'])
+                ->where('state', 'sending')
+                ->where('attempts', $claimed['attempts'])
+                ->update([
+                    'state' => 'failed',
+                    'lease_until' => null,
+                    'last_error' => 'invalid_envelope_rejected',
+                    'updated_at' => now(),
+                ]);
             $audit->record('whatsapp_outbound', 'failed', 'error', [
                 'purpose' => $claimed['purpose'],
                 'error' => 'invalid_envelope_rejected',
@@ -206,14 +218,18 @@ class SendWhatsAppOutboundJob implements ShouldQueue
         ];
 
         if ($result['outcome'] === 'sent') {
-            DB::table('reaction_intents')->where('id', $claimed['id'])->update([
-                'state' => 'sent',
-                'sent_at' => now(),
-                'lease_until' => null,
-                'provider_message_id' => $result['provider_message_id'],
-                'last_error' => null,
-                'updated_at' => now(),
-            ]);
+            DB::table('reaction_intents')
+                ->where('id', $claimed['id'])
+                ->where('state', 'sending')
+                ->where('attempts', $claimed['attempts'])
+                ->update([
+                    'state' => 'sent',
+                    'sent_at' => now(),
+                    'lease_until' => null,
+                    'provider_message_id' => $result['provider_message_id'],
+                    'last_error' => null,
+                    'updated_at' => now(),
+                ]);
             $audit->record('whatsapp_outbound', 'sent', 'info', array_merge($baseCtx, [
                 'provider_message_id' => $result['provider_message_id'],
             ]), $claimed['event_id'], $claimed['media_public_id'] ?? null, inboxId: $claimed['inbox_id'], durationMs: $result['duration_ms'] ?? null);
@@ -223,12 +239,16 @@ class SendWhatsAppOutboundJob implements ShouldQueue
 
         if ($result['outcome'] === 'retry_after' && $claimed['attempts'] < $this->tries) {
             $wait = max(2, (int) ($result['retry_after'] ?? 5));
-            DB::table('reaction_intents')->where('id', $claimed['id'])->update([
-                'state' => 'pending',
-                'lease_until' => null,
-                'last_error' => $result['error'],
-                'updated_at' => now(),
-            ]);
+            DB::table('reaction_intents')
+                ->where('id', $claimed['id'])
+                ->where('state', 'sending')
+                ->where('attempts', $claimed['attempts'])
+                ->update([
+                    'state' => 'pending',
+                    'lease_until' => null,
+                    'last_error' => $result['error'],
+                    'updated_at' => now(),
+                ]);
             $audit->record('whatsapp_outbound', 'rate_limited', 'warning', array_merge($baseCtx, [
                 'retry_after' => $wait,
                 'error' => $result['error'],
@@ -241,12 +261,16 @@ class SendWhatsAppOutboundJob implements ShouldQueue
         }
 
         $finalState = $result['outcome'] === 'unknown' ? 'unknown' : 'failed';
-        DB::table('reaction_intents')->where('id', $claimed['id'])->update([
-            'state' => $finalState,
-            'lease_until' => null,
-            'last_error' => $result['error'],
-            'updated_at' => now(),
-        ]);
+        DB::table('reaction_intents')
+            ->where('id', $claimed['id'])
+            ->where('state', 'sending')
+            ->where('attempts', $claimed['attempts'])
+            ->update([
+                'state' => $finalState,
+                'lease_until' => null,
+                'last_error' => $result['error'],
+                'updated_at' => now(),
+            ]);
         $audit->record('whatsapp_outbound', $finalState, $finalState === 'unknown' ? 'warning' : 'error', array_merge($baseCtx, [
             'error' => $result['error'],
         ]), $claimed['event_id'], $claimed['media_public_id'] ?? null, inboxId: $claimed['inbox_id'], durationMs: $result['duration_ms'] ?? null);

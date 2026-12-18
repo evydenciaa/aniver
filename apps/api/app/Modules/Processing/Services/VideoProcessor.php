@@ -127,7 +127,7 @@ class VideoProcessor
     /**
      * @return array{width:int,height:int,duration_ms:int,variants:array<int, array<string, mixed>>}
      */
-    public function process(string $sourceAbsPath, int $eventId, string $publicId, int $generation): array
+    public function process(string $sourceAbsPath, int $eventId, string $publicId, int $generation, int $fencingToken = 0): array
     {
         $info = $this->probe($sourceAbsPath);
         $ffmpeg = (string) config('aniver.media.ffmpeg_bin', 'ffmpeg');
@@ -195,9 +195,10 @@ class VideoProcessor
                 $publicId,
                 $generation,
                 ImageProcessor::POSTER_PROFILES,
+                $fencingToken,
             );
 
-            $destKey = $this->storage->variantKey($eventId, $publicId, $generation, 'video_mp4', 'mp4');
+            $destKey = $this->storage->variantKey($eventId, $publicId, $generation, 'video_mp4', 'mp4', $fencingToken);
             $stored = $this->storage->atomicMoveIntoStorage($tmpMp4, $destKey);
 
             $variants = $posterRes['variants'];
