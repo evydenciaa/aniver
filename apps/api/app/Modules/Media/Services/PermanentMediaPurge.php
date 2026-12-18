@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace App\Modules\Media\Services;
 
 use App\Modules\Operations\Services\AuditLogService;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use RuntimeException;
 use Throwable;
@@ -25,19 +26,72 @@ final class PermanentMediaPurge
         $rows = DB::table('media')->whereNotNull('deleted_at')->whereNull('purged_at')
             ->orderBy('deleted_at')->limit(25)->get();
         foreach ($rows as $row) {
-            // A superseded worker may still be finishing its attempt. Wait beyond the longest job timeout.
-            if (DB::table('processing_runs')->where('media_id', $row->id)
-                ->where('started_at', '>', now()->subMinutes(7))->exists()) continue;
-            try {
-                if ($this->purge($row)) {
-                    $count++;
-                    $this->audit->record('editorial', 'purged', 'info', [], (int) $row->event_id, (string) $row->public_id);
-                }
-            } catch (Throwable $e) {
-                $this->audit->record('editorial', 'purge_retry', 'warning', ['error' => 'media_purge_pending'], (int) $row->event_id, (string) $row->public_id);
+            if ($this->purgeRowSafely($row)) {
+                $count++;
             }
         }
         return $count;
+    }
+
+    public function purgeByMediaId(int $mediaId): bool
+    {
+        $row = DB::table('media')
+            ->where('id', $mediaId)
+            ->whereNotNull('deleted_at')
+            ->whereNull('purged_at')
+            ->first();
+
+        if ($row === null) {
+            return false;
+        }
+
+        return $this->purgeRowSafely($row);
+    }
+
+    private function purgeRowSafely(object $row): bool
+    {
+        if ($this->hasActiveOrRecentSupersededRun((int) $row->id)) {
+            return false;
+        }
+
+        $lock = Cache::lock('aniver_purge:'.((int) $row->id), 30);
+        if (!$lock->get()) {
+            return false;
+        }
+
+        try {
+            if ($this->purge($row)) {
+                $this->audit->record('editorial', 'purged', 'info', [], (int) $row->event_id, (string) $row->public_id);
+
+                return true;
+            }
+        } catch (Throwable) {
+            $this->audit->record('editorial', 'purge_retry', 'warning', ['error' => 'media_purge_pending'], (int) $row->event_id, (string) $row->public_id);
+        } finally {
+            try {
+                $lock->release();
+            } catch (Throwable) {
+                // Lock already expired or released
+            }
+        }
+
+        return false;
+    }
+
+    private function hasActiveOrRecentSupersededRun(int $mediaId): bool
+    {
+        // Defer purge if work is still active, leased, or had a retry whose superseded worker could still be finishing.
+        return DB::table('processing_runs')
+            ->where('media_id', $mediaId)
+            ->where(static function ($q): void {
+                $q->whereIn('state', ['pending', 'running', 'retrying'])
+                    ->orWhere('lease_until', '>', now())
+                    ->orWhere(static function ($sup): void {
+                        $sup->where('attempts', '>', 1)
+                            ->where('started_at', '>', now()->subMinutes(7));
+                    });
+            })
+            ->exists();
     }
 
     private function purge(object $row): bool
@@ -59,7 +113,7 @@ final class PermanentMediaPurge
         if ($originals === false || (is_dir($originalDir) && !is_readable($originalDir))) throw new RuntimeException('original_scan_failed');
         foreach ($originals as $file) {
             $name = basename($file);
-            if (preg_match('/^'.preg_quote($id, '/').'(?:_f[0-9]+)?\.[a-z0-9]+(?:\.tmp\.[a-f0-9]+)?$/D', $name)) {
+            if (preg_match('/^'.preg_quote($id, '/').'(?:_f[0-9]+)?\.[a-z0-9]+(?:\.tmp\.[a-f0-9]+)?$/iD', $name)) {
                 $this->removeFile($file);
             }
         }
@@ -78,7 +132,7 @@ final class PermanentMediaPurge
         // A recorded original outside its own namespace must not silently be marked erased.
         if ((int) $row->bytes > 0 && $row->storage_key) {
             $key = (string) $row->storage_key;
-            if (!preg_match('#^originals/'.$event.'/'.preg_quote($id, '#').'(?:_f[0-9]+)?\.[a-z0-9]+$#D', $key)) {
+            if (!preg_match('#^originals/'.$event.'/'.preg_quote($id, '#').'(?:_f[0-9]+)?\.[a-z0-9]+$#iD', $key)) {
                 throw new RuntimeException('unexpected_original_key');
             }
             if (file_exists($this->storage->absolutePath($key))) throw new RuntimeException('original_still_present');

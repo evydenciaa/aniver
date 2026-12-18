@@ -244,6 +244,7 @@ class UploadController
                 'upload_files.error_message',
                 'upload_files.tus_id',
                 'media.public_id as media_id',
+                'media.deleted_at as media_deleted_at',
                 'media.processing_status',
                 'media.safety_status',
                 'media.active_generation',
@@ -253,8 +254,9 @@ class UploadController
             ])
             ->get()
             ->map(function ($f) {
+                $isDeleted = $f->media_deleted_at !== null;
                 $thumb = null;
-                if ($f->media_id && $f->processing_status === 'ready') {
+                if (!$isDeleted && $f->media_id && $f->processing_status === 'ready') {
                     $vk = $f->declared_kind === 'video' ? 'poster_320' : 'thumb_320';
                     $thumb = $this->projections->variantUrl((string) $f->media_id, $vk, (int) $f->active_generation);
                 }
@@ -266,15 +268,15 @@ class UploadController
                     'kind' => $f->declared_kind,
                     'declared_bytes' => (int) $f->declared_bytes,
                     'received_bytes' => (int) $f->received_bytes,
-                    'state' => $f->state,
-                    'error_code' => $f->error_code,
-                    'error_message' => $f->error_message,
+                    'state' => $isDeleted ? 'deleted' : $f->state,
+                    'error_code' => $isDeleted ? null : $f->error_code,
+                    'error_message' => $isDeleted ? null : $f->error_message,
                     'tus_id' => $f->tus_id,
-                    'media_id' => $f->media_id,
-                    'processing_status' => $f->processing_status,
-                    'safety_status' => $f->safety_status,
-                    'hidden' => (bool) ($f->media_hidden ?? false),
-                    'featured' => (bool) ($f->media_featured ?? false),
+                    'media_id' => $isDeleted ? null : $f->media_id,
+                    'processing_status' => $isDeleted ? 'deleted' : $f->processing_status,
+                    'safety_status' => $isDeleted ? 'rejected' : $f->safety_status,
+                    'hidden' => $isDeleted ? true : (bool) ($f->media_hidden ?? false),
+                    'featured' => $isDeleted ? false : (bool) ($f->media_featured ?? false),
                     'editorial_revision' => (int) ($f->editorial_revision ?? 0),
                     'thumb_url' => $thumb,
                 ];

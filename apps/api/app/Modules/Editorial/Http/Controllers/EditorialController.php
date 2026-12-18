@@ -106,7 +106,13 @@ class EditorialController
 
         return response()->json([
             'items' => $items,
-            'deleted_ids' => DB::table('media')->where('event_id', $event->id)->whereNotNull('deleted_at')->pluck('public_id')->all(),
+            'deleted_ids' => DB::table('media')
+                ->where('event_id', $event->id)
+                ->whereNotNull('deleted_at')
+                ->orderByDesc('deleted_at')
+                ->limit(500)
+                ->pluck('public_id')
+                ->all(),
             'has_more' => $hasMore,
             'next_cursor_id' => $hasMore && $slice->isNotEmpty() ? (int) $slice->last()->id : null,
             'latest_id' => $slice->isNotEmpty() ? (int) $slice->first()->id : null,
@@ -148,6 +154,10 @@ class EditorialController
 
     public function action(Request $request, string $publicId, string $action): JsonResponse
     {
+        if ($action === 'delete' && $request->user()?->role !== 'admin') {
+            return response()->json(['error' => 'forbidden'], 403);
+        }
+
         $event = Event::current();
         if ($event === null) {
             return response()->json(['error' => 'event_unavailable'], 503);
