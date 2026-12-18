@@ -1,6 +1,38 @@
-# Estado atual V16 — 2026-12-17
+# Estado atual V17 (Homologado — Aguardando Autorização para Produção) — 2026-12-18
 
-**Produção ao vivo na VPS (`aniver-prod`, atualizada com o release V16 `1b51c44` — `api` + `gateway`)**: `https://foto.etijucas.com.br/`, `https://foto.etijucas.com.br/admin` e `https://foto.etijucas.com.br/tela` publicados com TLS válido via Caddy, **telão Full HD redesenhado (`V16`: palco seguro sem cortar a moldura dourada, contorno luminoso ajustado às bordas reais da foto/vídeo vertical ou horizontal via `computeSlideFit`, coroa flutuante superior `★ Momento especial` em Destaque e faixa inferior simétrica Royal Duo sem overflow)**, **caminho público `/api/public/*` 2,7× mais rápido sob rajada de 300 clientes (`p95 = 1.985 ms`, `0 erros`)**, **galeria mobile-first estilo app nativo (`V15` + correção WebKit/iOS Safari)**, **pipeline Canon EOS R6 Mark II 24 MP 2× mais rápido (`libvips` pirâmide + workers isolados)**, **painel `/admin` 100% PT-BR**, **Evolution Go `0.7.3` ao vivo (`🕒 → 📸`)** e `11/11` containers saudáveis (`~293 MiB` RAM total).
+**Produção ao vivo na VPS (`aniver-prod`) permanece intocada na V16 (`1b51c44`, `11/11` containers saudáveis)** até autorização explícita para rollout. **O pacote de confiabilidade, performance e moderação V17 (`fix/reliability-hardening-v17`, PR #2) está 100% concluído, aprovado em CI Linux `5/5` (`50303205687`) e homologado em `aniver-hml` (`127.0.0.1:18080`, `EVOGO_DRY_RUN=true`) com recomendação objetiva: `GO` para promoção controlada em `aniver-prod`.**
+
+## O que entra no release V17 (`8187b14` .. `123b5cd`, PR #2) — Confiabilidade, Performance & Central de Moderação
+- **Fase 1 — Reprodução, Integridade & Concorrência**:
+  - **Recuperação transacional de falhas entre DB e Redis**: novo `SafeQueueDispatcher` isola quedas do Redis pós-commit (com log estruturado de aviso sem derrubar requisições), `DownloadWhatsAppMediaJob` persiste `processing_runs(stage='process', state='pending')` transacionalmente e `ReconcilerService` recupera `stage='download'` (com tratamento de referência expirada), `stage='process'` e mídias órfãs `queued`.
+  - **Desacoplamento de falhas**: processamento (`ProcessMediaJob`), publicação (`PublisherService`), realtime (`DispatchOutboxJob`) e reações (`SendWhatsAppOutboundJob`) isolados — falha de realtime ou reação nunca reverte mídia publicada.
+  - **Fencing, leases e updates condicionais**: variantes gravadas por tentativa (`variants/{event}/{id}/g{gen}/f{fencing}/{vk}.{ext}` com `chmod 0755` recursivo), lease + `fencing_token` no download WhatsApp (`retrying` transitório vs `failed` terminal) e updates condicionais de propriedade em `DispatchOutboxJob` e `SendWhatsAppOutboundJob`.
+  - **Integridade de snapshot/watermark, ocultação em reconexão e heartbeat do telão**: `applySnapshot(replace:false)` nunca avança watermark durante paginação; `applyDelta` aplica `remove` imediatamente mesmo sob gap de sequência; `connectRealtime` sincroniza em `pusher:subscription_succeeded` + `online`/`visibilitychange` + loop `has_more`; `WallController::heartbeat` retorna `409` estruturado (`reason: 'stale_seq'|'session_replaced'`, `current_heartbeat_seq`) com recuperação automática em `WallPage.jsx` e deduplicação por `command_id` (`createCommandLedger`).
+  - **Proteção fail-closed do E12, cota WhatsApp e autorização TUS**: `scripts/e2e-backup-restore.sh` exige 5 barreiras (opt-in explícito, nome de projeto descartável, `compose.integration.yaml`, loopback e `ANIVER_DISPOSABLE_TEST_ENV=1` ausente em HML/PROD); `StorageService::reserveQuota()` aplicado também nos fluxos inline/download WhatsApp; Nginx `auth_request /_internal_tus_auth` bloqueia `POST`/`PATCH`/`HEAD`/`DELETE` TUS sem token/sessão com `HTTP 401` (antes `PATCH` anônimo chegava ao `tusd` com `404`); `LiveBulkUpload.jsx` blindado contra duplicação de `X-Aniver-Upload-Token` no XHR `PATCH` (bug real descoberto pelo CI E2E); `cancelFile` e `finalizeUploadedFile` serializados via `lockForUpdate()`.
+- **Fase 2 — Performance, Cache & Vídeo Vertical**:
+  - **Split do `worker-core`**: separado em `worker-realtime` (`realtime,publish,reconcile`, `64m / 0.08 vCPU`, apenas rede `internal` sem egress) e `worker-whatsapp` (`reaction,inbound`, `80m / 0.07 vCPU`, `internal + egress`), eliminando bloqueio de eventos do telão/galeria por chamadas externas da Evolution Go.
+  - **Cache imune a repopulação obsoleta + URLs desacopladas**: URLs de mídia usam `/media/{id}/{vk}/{gen}` (sem `?v=` acoplado a `public_version`, preservando cache de arquivo em mutações de destaque); `EventCacheService` usa épocas monotônicas + Lua CAS atômico no Redis e invalidação `DB::afterCommit()`.
+  - **Perfil FFmpeg vertical**: `VideoProcessor::buildScaleFilter()` transcodifica vídeos verticais rotacionados para **`720×1280`** (antes esmagados para **`404×720`** na V16), preservando remux lossless **`1080×1920`** quando compatível.
+  - **Telemetria cgroup v2 & Calibração medida em `aniver-hml`**: `scripts/vps-hml-telemetry.sh` e `scripts/e2e-multimedia-load.mjs` (300 clientes + imagens binárias + vídeo Range 206 + 4 uploads Tus simultâneos) provaram saturação de `scheduler` (`96,0/96,0 MiB`) e throttling de CPU em `api`/`gateway`/`redis`. Rebalanceamento medido em `compose.prod.yaml` e `compose.hml.yaml` (**`0 MiB` de aumento líquido de RAM** via `postgres 320m→288m` / `scheduler 96m→128m` e rebalance de CPU `+0,28 vCPU` líquidos no host de 6 cores) reduziu o `p95` multimídia em **-67,5% (`26,6 s → 8,6 s`)** e o `p95` do E11 Soak em **-62,4% (`3,40 s → 1,27 s`)** com `0 erros`, `0 OOM kills` e zero impacto nos vizinhos.
+- **Fase 3 — Central de Moderação**:
+  - **Identificação administrativa & fuso `America/Sao_Paulo`**: `senderRole` (`participant` / `self` / `operator`), `senderTag` mascarado, `groupContext`, `operatorName`/`operatorUsername` e `actor_username` privados ao `/admin`; normalização ISO-8601 (`TimestampFormatter`) em todas as respostas e parser compatível com Safari no frontend.
+  - **Contadores unificados & confirmação por versão**: `MediaVisibilityScope` unifica filtros e contadores públicos/admin (`/api/public/changes` passa a devolver `counts` autoritativos); cada card exibe badge confirmado pelo servidor (`✓ v{rev}`) com guarda monotônica anti-poll stale (`isIncomingStale`).
+  - **Ações coletivas & exibição imediata no telão**: `show_now` fail-closed (`POST /api/admin/wall/commands`, `202` em mídia elegível / `422` em oculta ou inexistente) e moderação em lote opt-in (`POST /api/admin/media/bulk`, até 50 itens delegando ao `EditorialService::mutate`).
+
+## Digests imutáveis V17 prontos para promoção autorizada (CI `50303205687`, `43ec994`, homologados em `aniver-hml`)
+- `aniver-api`: `ghcr.io/evydenciaa/aniver-api@sha256:6deb0acf7f9a1ab608c7fbb331039b51bc87a230e7d62af9693a1d78a3e6993b`
+- `aniver-gateway`: `ghcr.io/evydenciaa/aniver-gateway@sha256:cc51e0a3b18b1582d3825188004b239f8b921190c47f306096db5016b4fdb4bc`
+- *Nota*: `123b5cd` alterou apenas `deploy/vps/compose.{prod,hml}.yaml` (calibração de cgroups) e documentação; os digests acima correspondem à imagem exata validada em `aniver-hml` e no CI 5/5 (atualizados se houver novo build do `publish-images` no merge).
+
+## Base consolidada em produção (`aniver-prod`, V16 `1b51c44` — sem alteração automática)
+- `https://foto.etijucas.com.br/`, `https://foto.etijucas.com.br/admin` e `https://foto.etijucas.com.br/tela` seguem ativos com TLS válido via Caddy, `11/11` containers saudáveis (`Up 15h–34h`), host com `6.441 MiB` RAM livre (`Mem PSI 0.00`), vizinhos (`caddy`, `evolution-go`, `smartdialer`, `asterisk`, `meta`, `sms`, `telegram`) intocados.
+- **Digests em execução em `aniver-prod` (V16 — referência imediata de rollback)**:
+  - `aniver-api`: `ghcr.io/evydenciaa/aniver-api@sha256:1df0c1b77902d8a2d15703b95141403b52826497069bd5c78f3e5761589b346c`
+  - `aniver-gateway`: `ghcr.io/evydenciaa/aniver-gateway@sha256:6833f685f761286e58a800175f8df6e6381e63a9eca914e13898c2c4ab1e555b`
+  - `postgres`: `postgres@sha256:1d04b9ba1d4996401f2552b51beda8187f175c0645c091e4781134fc9c9a3eef`
+  - `redis`: `redis@sha256:02419de7eddf55aa5bcf49efb74e88fa8d931b4d77c07eff8a6b2144472b6952`
+  - `tusd`: `tusproject/tusd@sha256:060f117d224d057a5f25be79b4a4535168a0901515cc20cd02f62d0b8e623f5f`
+- **Backup pré-rollout V16 com `SHA256SUMS`**: `/srv/backups/aniver-prod/pre-v16-20261217-223850` (e backup HML em `/srv/backups/aniver-hml/pre-v17-*`).
 
 ## O que entra no release V16 (`0791f09` .. `1b51c44`) — Telão Full HD Royal Duo & Otimização 300 Clientes
 - **Redesign do slide do telão Full HD (`/tela`, janela e `:fullscreen`)**:
@@ -72,15 +104,8 @@
   - Identidade real do evento aplicada via `PATCH /api/admin/event/branding` autenticado (`branding_revision=4`), validada em `/api/public/manifest` com **zero vazamento de local/endereço privado** (`venueName=null`); `/api/public/gallery/media` (`ETag/304`, 30 mídias preservadas), `/api/public/wall/state` (`30` mídias), `/api/admin/diagnostics` (8 filas = `0`, `0 failed_jobs`) e `/api/admin/whatsapp/status?fresh=1` (`connected=True, reachable=True, dry_run=False`).
   - Host VPS com `6.433 MiB` RAM disponível (`Mem PSI 0.00`, `49 GB` livres em `/`); todos os serviços vizinhos (`caddy`, `evolution-go`, `smartdialer`, `meta-cloudapi`, `sms-gateway`, `telegram-campaign`, `asterisk`) intocados sem reinício.
 
-## Digests imutáveis atualmente em execução em `aniver-prod` (rollout V16 concluído em 2026-12-17)
-- `aniver-api`: `ghcr.io/evydenciaa/aniver-api@sha256:1df0c1b77902d8a2d15703b95141403b52826497069bd5c78f3e5761589b346c`
-- `aniver-gateway`: `ghcr.io/evydenciaa/aniver-gateway@sha256:6833f685f761286e58a800175f8df6e6381e63a9eca914e13898c2c4ab1e555b`
-- `postgres`: `postgres@sha256:1d04b9ba1d4996401f2552b51beda8187f175c0645c091e4781134fc9c9a3eef`
-- `redis`: `redis@sha256:02419de7eddf55aa5bcf49efb74e88fa8d931b4d77c07eff8a6b2144472b6952`
-- `tusd`: `tusproject/tusd@sha256:060f117d224d057a5f25be79b4a4535168a0901515cc20cd02f62d0b8e623f5f`
-- **Backup pré-rollout V16 com `SHA256SUMS`**: `/srv/backups/aniver-prod/pre-v16-20261217-223850` (digests anteriores `371744a6...` / `57861765...` prontos para rollback imediato).
-
 ## Pendências finais antes do evento (20/12/2026)
-- **Homologação física**: Android Chrome, iPhone Safari, TV física Full HD 1920×1080 (soak 8h), teste de novo lote Canon EOS R6 Mark II (medindo ganho 2× ao vivo e isolamento de WhatsApp em paralelo) e rotação da senha inicial de `/admin`.
+- **Promoção autorizada da V17 em `aniver-prod`**: merge da PR #2 (`fix/reliability-hardening-v17`), backup pré-rollout com `SHA256SUMS`, aplicação do `compose.prod.yaml` calibrado (substituindo `worker-core` por `worker-realtime` + `worker-whatsapp` via `--no-build --remove-orphans`) e smoke test HTTPS estrito.
+- **Homologação física**: Android Chrome, iPhone Safari, TV física Full HD 1920×1080 (soak 8h), teste de novo lote Canon EOS R6 Mark II + foto simultânea WhatsApp e rotação da senha inicial de `/admin`.
 
 Histórico preservado em [history/STATUS-V1-V8.md](history/STATUS-V1-V8.md).
