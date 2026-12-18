@@ -1,10 +1,10 @@
 # ANIVER — contrato permanente AI-first
-Evento único: fotos/vídeos de um grupo WhatsApp autorizado → galeria mobile e telão. Preserve Royal Duo e engines existentes. Sem SaaS, pagamentos, reconhecimento facial ou chatbot.
+Evento único: fotos/vídeos de um grupo WhatsApp autorizado ou upload manual autenticado → galeria mobile e telão. Preserve Royal Duo e engines existentes. Sem SaaS, pagamentos, reconhecimento facial ou chatbot.
 ## Execução
-1. Abra a raiz; leia docs/START.md e STATUS.md, confira git status/HEAD. Escolha ticket de PLAN.md; CODE-MAP.md localiza código e contratos. Leia somente skills pertinentes.
+1. Abra a raiz; leia docs/START.md e STATUS.md, confira git status/HEAD. Siga docs/NEXT.md (ordem P0); PLAN.md contém gates; CODE-MAP.md localiza código e contratos. Leia somente skills pertinentes.
 2. Separe código existente, proposta, evidência histórica e runtime verificado. Inspecione fonte antes de mudar contrato; ADR para decisão arquitetural. Não invente endpoints, versões ou resultados.
 3. Fatia pequena, aceite e testes. Preserve interfaces, commits alheios e licenças; não duplique libs/skills. Sem force push.
-4. Rode python3 scripts/verify-foundation.py (Windows py -3) e testes relevantes. Registre evidência/bloqueio em VERIFY, atualize STATUS/PLAN; gate só com prova. Commit não é deploy.
+4. Rode python3 scripts/verify-foundation.py (Windows py -3) e testes relevantes. Registre evidência/bloqueio em VERIFY, atualize STATUS/PLAN; gate só com prova. Commit não é deploy. Use scripts/verify-release.py --mode production antes de solicitar homologação; ausência de E2E real bloqueia.
 ## Invariantes
 - Grupo/instância allowlisted no backend, fail closed. Texto privado ao operador, não mídia; ignore reações, próprias, outros grupos e efêmeras. Reação única pós-publicação; resposta citada manual autorizada; sem texto automático.
 - ACK após persistência durável. Dedupe no banco, locks/CAS, outbox, idempotência; sem I/O externo sob lock. Filas foto/vídeo isoladas, backpressure e retries limitados. Originais privados, publicar somente mídia válida.

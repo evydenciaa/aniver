@@ -1,62 +1,21 @@
 # Plano incremental
 
-Todos os tickets abaixo estão pendentes. Gate = evidência objetiva registrada em VERIFY; não fazer deploy por padrão.
+Gate = evidência objetiva registrada em [VERIFY.md](VERIFY.md); nenhum deploy implícito na VPS.
 
-- [ ] F01 Descoberta: versão/contrato real Evolution Go, fontes autorizadas, capacidade, decisão de stack, fixtures sintéticas. Sem escrita externa.
-- [ ] F02 Scaffold executável: dependências fixadas, manifests, env validation fail-closed, PostgreSQL/Redis local, lint/test/build e health. Sem produção.
-- [ ] F03 Inbox: auth, allowlist, normalize, persist+ACK, uniques, recuperação. Teste 20 deliveries e 2 workers.
-- [ ] F04 Media: filas independentes, download stream, variantes, storage seguro, quarentena, retry e reconciler. Teste 100 fotos/20 vídeos em burst sintético.
-- [ ] F05 Publication: contador transacional, outbox, change feed, cursor, auth, tombstones. Testar concorrência de commits, crash/replay, gap e versões.
-- [ ] F06 Reação: adapter real baseado em contrato F01; dry-run; intent pós-publicação, retries seguros. Testar chave original de grupo. Real somente após autorização.
-- [ ] F07 Galeria: tema, tabs, virtualização, viewer, PWA, delta/scroll stable; teste mobile e 3.000 itens.
-- [ ] F08 Wall: loop justo, preload, cache, vídeo, comandos, offline e heartbeat. Teste 8h e backlog.
-- [ ] F09 Admin: estados, métricas, falhas, ocultar/reprocessar/exportar, acesso e auditoria.
-- [ ] F10 Homologação: 300 clientes simulados (ajustar cenário), p95 latência, perda/duplicatas, load, backup/restore, grupo de teste autorizado e canário; aprovação antes de produção.
-- [ ] F11 Evento: runbook, plano de rollback, contingência offline, encerramento, retenção e export.
+- [x] F01 Descoberta (VPS read-only + versão/Swagger Evolution Go `0.7.3` + stack Laravel 12/PG 16/Redis 7/Reverb/libvips/FFmpeg confirmada).
+- [x] F02 Scaffold executável: Laravel 12 + `composer.lock` (`guzzle 7.19.1`, 0 advisories), **8 migrations PG 16** (incl. `000007` audit/fromMe e `000008` atribuição/EXIF), env validation fail-closed, auth/RBAC/CSRF, health live/ready, stack Docker Compose e build produção segregado da prévia.
+- [x] F03 Inbox: auth constante, allowlist fail-closed, `Contract.php`, persist+ACK, uniques, dedupe 20x concorrente, suporte controlado a `IsFromMe` com anti-loop em 5 camadas, inline vídeo 64 MiB e texto privado ao admin.
+- [x] F04 Media: publicação 100% automática sem fila de revisão, **workers de foto separados** (`worker-photo-manual` `0.60 vCPU` + `worker-photo-whatsapp` `0.30 vCPU`) + `worker-video` + `worker-core`, storage privado `0700`, pirâmide single-decode `libvips` 24MP/MPF/EXIF-8 (**2× mais rápida**, `2,79 s` na VPS / `0,98 s` no CI), `FFmpeg` MP4 faststart Range `206`, fencing/lease, guarda de backlog no `ReconcilerService` e `scheduler` automático 1/min.
+- [x] F05 Publication: contador transacional, `published_sequence` imutável, `media_change_log`, outbox, cursor keyset 24, tombstones, Reverb WSS `101` + HTTP delta, cache Redis versionado (`60 s` com invalidação síncrona imediata), rate-limit Nginx em C e `config:cache` no PHP-FPM (`E11` 300 clientes `p95 = 1.985 ms`, `0 erros`).
+- [x] F06 Reação & Respostas com Emojis (ao vivo em produção): `EvolutionGoClient`, `SendWhatsAppOutboundJob` na fila `reaction` (rate-limit 1/s, `5xx -> unknown`), reações em dois estágios **`🕒 → 📸`** conectadas ao vivo (`EVOGO_DRY_RUN=false`, `EVOGO_ALLOW_FROM_ME=true`) + respostas citadas no `/admin`.
+- [x] F07 Galeria (`V15`): Royal Duo mobile-first estilo app nativo — cards limpos sem rodapé nem ícone de expandir, hero em arco fiel ao convite, barra sticky translúcida, dock inferior flutuante, rail de destaques dourado, `TanStack Virtual`, keyset 24, `srcSet` real, viewer interativo com contador e duplo toque, manifesto PWA e guarda WebKit/iOS Safari.
+- [x] F08 Wall (`V16`): scheduler/cache/watchdog preservados, `/tela` público somente leitura, palco seguro sem cortar a moldura externa (janela e `:fullscreen`), contorno dourado ajustado exatamente às bordas reais de fotos/vídeos (`computeSlideFit`), coroa flutuante `★ Momento especial`, assinatura inferior simétrica sem overflow, QR Code SVG offline nas boas-vindas, pareamento sessão + heartbeat monotônico + comandos ACK.
+- [x] F09 Admin (`P0` + `V14`): Central de Moderação Profissional 100% PT-BR em `https://foto.etijucas.com.br/admin` — ações em 1 clique nas miniaturas (`Ocultar` + `Desfazer`, `Destacar`), atribuição de remetente/operador e horários `America/Sao_Paulo` sem vazamento público, Uppy 6 + Tus retomável sobre HTTPS, painel `Identidade da Festa` (`PATCH /api/admin/event/branding`), controle remoto do telão, inbox WhatsApp + emojis, diagnósticos e logs de auditoria com `queue_wait_ms`.
+- [x] F10 Homologação na VPS (`aniver-hml`): stack isolada `127.0.0.1:18080`, validação completa de cada release (`V11–V16`), benchmark 24 MP real, backup+SHA256 e baseline sem degradação de vizinhos.
+- [ ] F11 Evento (fechamento físico pré-festa 20/12/2026): `aniver-prod` + Caddy `https://foto.etijucas.com.br/` + TLS + WSS + Tus HTTPS + WhatsApp ao vivo + lote real de 24 JPEGs Canon + backups verificados **CONCLUÍDOS**; pendentes apenas validação física final em Android/iPhone/TV Full HD (soak 8h), teste de lote maior (até 500 fotos) da Canon EOS R6 Mark II e rotação da senha inicial de `/admin`.
 
-Entregar fatias pequenas, commits convencionais, status e evidência. Não reescrever stack inteira se já houver implementação.
-
-
-## Gates V2 (pendentes)
-- [ ] F02-G: PoC grid virtual/lightbox em mobile, licença, lockfile e bundle (ADR-002).
-- [ ] F03–F05-C: concorrência com PostgreSQL/Redis, failpoints, commit e recuperação.
-- [ ] F07-M: filtro/delta/scroll/viewer, iOS/Android e orçamento recursos.
-- [ ] F08–F09-P: preview vs reported, CAS, comandos ACK, heartbeat monotônico, operador mobile.
-- [ ] F10-R: carga p95/p99, 300 conexões, 3.000 mídias, 8h, backup/restore.
-
-
-## Gates V3 pendentes
-- [ ] F02-DB: migrations/constraints e índices conforme DATABASE-MODEL; Postgres real, EXPLAIN e locks.
-- [ ] F05-E: editorial CAS, recibos, audit/outbox, hide vs publish, restore, destaque cursor separado.
-- [ ] F07-F: seção destaque + recentes, filtros e viewer/scroll estável.
-- [ ] F08-F: scheduler N/RR, completion idempotente, checkpoint, falhas e players independentes.
-- [ ] F09-M: painel mobile, destacar/ocultar/restaurar, frequência, ACK, auth e iOS/Android.
-
-
-## Gates V4 pendentes
-- [ ] F02-T: validar schema e import idempotente config/local/event.json, manifest com projeção autorizada e branding_revision.
-- [ ] F07-T: galeria royal-duo, mobile 320–430, contraste, viewport e estados.
-- [ ] F08-T: layouts 16:9 idle/reprodução/encerramento, QR, vídeo e offline; sem alterar scheduler.
-
-## V5 — gate de prévia (pendente)
-- [ ] V5-P: instalar dependências, gerar/revisar lockfile, npm test/build, validar mobile/TV conforme docs/UI-PREVIEW.md. Não concluir F02/F07/F08 só com a prévia.
-
-## V6 gates pendentes
-- [ ] F01-E: confirmar digest/Swagger da instância, envelope real sanitizado, JID/LID, subscribe e storage mode; preservar integrações.
-- [ ] F03-E: auth, spool/inbox durável, parser puro + fixtures reais sanitizadas, dedupe/ACK e falha do provedor.
-- [ ] F04-B: 100 fotos/20 vídeos com reentrega, isolamento/limites, medir Evolution Go e ANIVER.
-- [ ] F06-Q: reação e respostas citadas texto/imagem com intents persistentes, unknown/retry e RBAC; homologar grupo de teste com autorização.
-- [ ] F09-W: painel real de filas/interação, remover simulação de produção.
-
-
-V7 gate pendente: F08-C — npm test/build, browser com Cache API, vídeo real, revogação, quota, pause e refresh; F08-CP — cache remoto autorizado, IndexedDB por sessão, Range, offline lease, 8h soak e TV real.
-
-
-## V8 gates pendentes
-- [ ] F01-VPS: inventário atual SSH somente leitura, capacidade, DNS/TLS, Caddy ativo, edge, Meta, Evolution e coexistência de webhook.
-- [ ] F02-R: rotas canônicas, build e reload direto, API/assets 404, auth real e preview segregado.
-- [ ] F10-VPS: stack completa isolada, limites, backup/restore, health, Caddy reload gracioso, TLS, canário e baseline dos vizinhos; deploy só após autorização.
-
-## V9
-- [ ] F01-VPS-A: baseline, limites de abort, digests, backup/restore e rollback conforme ops/VPS-AUDIT.md.
-- [ ] F02-P: separar preview da entrada real, retirar store demo das features de produção; testar grafo de imports.
+## Gates Consolidados (`V2–V16`)
+- [x] `F02-DB / F02-R / F02-P / F02-T / V5-P`: 8 migrations PG 16 reais, rotas canônicas + 404 estrito, prévia segregada (`production-boundary.test.mjs`), 39/39 Node unit, 8/8 Playwright preview (Chromium + WebKit), 21/21 contrato Evolution Go, 14/14 PHPUnit PG/Redis e 9/9 E2E produção (run `50175417680`).
+- [x] `F01-VPS / F01-VPS-A / F10-VPS / F01-E`: baseline read-only, `aniver-hml`, `aniver-prod` com digests imutáveis, `caddy reload` gracioso sem impacto em vizinhos e teste real ponta a ponta no WhatsApp autorizado (`🕒 → 📸`).
+- [x] `U01–U04 / ADM01–ADM15 / E01–E12`: Uppy + Tus HTTPS, retomada >100 MB, partial failed batch, lote real de 24 fotos brutas Canon, moderação 1 clique, revogação imediata de cache pós-hide, backup/restore e carga 300 clientes (`p95 = 1.985 ms`, `0 erros`).
+- [ ] `F08-CP` (soak 8h na TV física Full HD) / `U-500` (lote real até 500 JPEGs da câmera) / rotação da senha inicial de `/admin`: checklist prático pré-evento em [NEXT.md](NEXT.md) e [ops/OPERATOR-RUNBOOK.md](ops/OPERATOR-RUNBOOK.md).

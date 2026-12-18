@@ -6,7 +6,7 @@ import sys
 
 root = Path(__file__).resolve().parents[1]
 required = ["AGENTS.md", "README.md", ".env.example", ".gitignore",
-            "docs/START.md", "docs/PLAN.md", "docs/STATUS.md", "docs/VERIFY.md",
+            "docs/BULK-UPLOAD.md", "docs/NEXT.md", "docs/E2E-ACCEPTANCE.md", "scripts/verify-release.py", "docs/START.md", "docs/PLAN.md", "docs/STATUS.md", "docs/VERIFY.md",
             "docs/WALL-ADMIN.md", "docs/CONCURRENCY-TESTS.md",
             "docs/AGENT-WORKFLOW.md", "docs/decisions/ADR-002-mobile-gallery.md",
             "docs/DATABASE-MODEL.md", "docs/MODERATION-MOBILE.md", "docs/FEATURED-SCHEDULER.md",
@@ -19,7 +19,7 @@ if agents.is_file() and agents.stat().st_size > 4096:
     errors.append("AGENTS exceeds 4 KiB")
 skills = sorted((root / ".agents/skills").glob("*/SKILL.md"))
 expected = {"evolution-go", "media-pipeline", "live-sync", "mobile-gallery",
-            "wall-player", "wall-admin", "release-verification", "mobile-moderation", "vps-operations"}
+            "wall-player", "wall-admin", "release-verification", "mobile-moderation", "vps-operations", "bulk-upload"}
 if {p.parent.name for p in skills} != expected:
     errors.append("Unexpected skill set")
 for p in skills:

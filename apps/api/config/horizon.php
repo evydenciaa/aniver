@@ -1,0 +1,81 @@
+<?php
+
+return [
+    'domain' => null,
+    'path' => 'horizon',
+    'use' => 'horizon',
+    'prefix' => 'aniver_horizon:',
+    'middleware' => ['web', 'auth', 'role:admin'],
+    'waits' => [
+        'redis:inbound' => 15,
+        'redis:publish' => 10,
+        'redis:realtime' => 10,
+        'redis:whatsapp-photo' => 60,
+        'redis:manual-photo' => 120,
+        'redis:video' => 300,
+    ],
+    'trim' => [
+        'recent' => 60,
+        'pending' => 60,
+        'completed' => 60,
+        'recent_failed' => 10080,
+        'failed' => 10080,
+        'monitored' => 10080,
+    ],
+    'silenced' => [],
+    'metrics' => [
+        'trim_snapshots' => ['job' => 24, 'queue' => 24],
+    ],
+    'fast_termination' => false,
+    'memory_limit' => 256,
+    'defaults' => [
+        'supervisor-core' => [
+            'connection' => 'redis',
+            'queue' => ['publish', 'realtime', 'inbound', 'reconcile', 'reaction'],
+            'balance' => 'simple',
+            'maxProcesses' => 2,
+            'memory' => 192,
+            'tries' => 5,
+            'timeout' => 60,
+            'nice' => 0,
+        ],
+        'supervisor-photo' => [
+            'connection' => 'redis',
+            'queue' => ['whatsapp-photo', 'manual-photo'],
+            'balance' => 'auto',
+            'minProcesses' => 2,
+            'maxProcesses' => 2,
+            'memory' => 256,
+            'tries' => 3,
+            'timeout' => 90,
+            'nice' => 5,
+        ],
+        'supervisor-video' => [
+            'connection' => 'redis',
+            'queue' => ['video'],
+            'balance' => 'simple',
+            'maxProcesses' => 1,
+            'memory' => 256,
+            'tries' => 2,
+            'timeout' => 360,
+            'nice' => 10,
+        ],
+    ],
+    'environments' => [
+        'production' => [
+            'supervisor-core' => ['maxProcesses' => 2],
+            'supervisor-photo' => ['minProcesses' => 2, 'maxProcesses' => 2],
+            'supervisor-video' => ['maxProcesses' => 1],
+        ],
+        'local' => [
+            'supervisor-core' => ['maxProcesses' => 2],
+            'supervisor-photo' => ['minProcesses' => 2, 'maxProcesses' => 2],
+            'supervisor-video' => ['maxProcesses' => 1],
+        ],
+        'e2e' => [
+            'supervisor-core' => ['maxProcesses' => 2],
+            'supervisor-photo' => ['minProcesses' => 2, 'maxProcesses' => 2],
+            'supervisor-video' => ['maxProcesses' => 1],
+        ],
+    ],
+];

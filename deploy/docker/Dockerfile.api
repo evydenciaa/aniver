@@ -1,0 +1,48 @@
+# syntax=docker/dockerfile:1.7
+FROM php:8.3.14-fpm-bookworm AS base
+LABEL org.opencontainers.image.source="https://github.com/evydenciaa/aniver"
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libpq-dev \
+    libzip-dev \
+    libicu-dev \
+    libvips-tools \
+    libvips42 \
+    colord-data \
+    ffmpeg \
+    git \
+    unzip \
+    curl \
+    && pecl install redis-6.1.0 \
+    && docker-php-ext-enable redis \
+    && docker-php-ext-install -j2 pdo_pgsql pcntl posix bcmath intl zip exif opcache \
+    && apt-get purge -y --auto-remove git \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=composer:2.8.4 /usr/bin/composer /usr/bin/composer
+
+WORKDIR /var/www/aniver/apps/api
+
+COPY apps/api/composer.json apps/api/composer.lock ./
+RUN composer install --no-dev --no-interaction --no-scripts --prefer-dist --optimize-autoloader
+
+COPY apps/api/ ./
+COPY config/event.example.json /var/www/aniver/config/event.example.json
+COPY deploy/docker/php-aniver.ini /usr/local/etc/php/conf.d/99-aniver.ini
+COPY deploy/docker/zz-aniver.conf /usr/local/etc/php-fpm.d/zz-aniver.conf
+
+RUN composer dump-autoload --optimize --no-dev --no-interaction \
+    && mkdir -p storage/app/aniver-media storage/framework/cache/data storage/framework/sessions storage/framework/views storage/logs bootstrap/cache \
+    && ANIVER_MODE=production ANIVER_ENVIRONMENT=build php artisan route:cache \
+    && ANIVER_MODE=production ANIVER_ENVIRONMENT=build php artisan event:cache \
+    && chown -R www-data:www-data storage bootstrap/cache
+
+ENV VIPS_CONCURRENCY=1 \
+    VIPS_DISC_THRESHOLD=64m \
+    FFMPEG_THREADS=1 \
+    ANIVER_SRGB_ICC_PATH=/usr/share/color/icc/colord/sRGB.icc
+
+USER www-data
+
+EXPOSE 9000
+CMD ["sh", "-c", "php artisan config:cache >/dev/null 2>&1 || true; exec php-fpm"]

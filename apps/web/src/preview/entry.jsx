@@ -6,7 +6,7 @@ import {Images,Monitor,Settings2} from 'lucide-react';
 import '../themes/royal-duo/tokens.css';
 import '../themes/royal-duo/templates.css';
 import '../design-system/app.css';
-const Gallery=lazy(()=>import('../features/gallery/Gallery.jsx')),Moderation=lazy(()=>import('../features/admin/moderation/Moderation.jsx')),Wall=lazy(()=>import('../features/wall/Wall.jsx'));
+const Gallery=lazy(()=>import('./GalleryPreview.jsx')),Moderation=lazy(()=>import('../features/admin/moderation/Moderation.jsx')),Wall=lazy(()=>import('../features/wall/Wall.jsx'));
 // This is still a local-only demo. The production entry must not import PreviewProvider
 // or expose its controls. Backend authorization is required for /admin and all mutations.
 function currentRoute(){return resolveRoute(location.pathname,location.hash);}

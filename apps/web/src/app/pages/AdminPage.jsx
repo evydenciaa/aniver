@@ -1,0 +1,776 @@
+import React, {useCallback, useEffect, useRef, useState} from 'react';
+import {Activity, ArrowUp, ChevronRight, Images, LogOut, Monitor, RefreshCw, Search, Tv, Undo2, X} from 'lucide-react';
+import {apiFetch, setCsrfToken} from '../api/client.js';
+import LiveBulkUpload from '../admin/LiveBulkUpload.jsx';
+import {AdminBrandingPanel} from '../admin/AdminBrandingPanel.jsx';
+import {AdminMediaGrid} from '../admin/AdminMediaGrid.jsx';
+import {AdminMediaModal} from '../admin/AdminMediaModal.jsx';
+import {AdminOpsPanel} from '../admin/AdminOpsPanel.jsx';
+import {AdminStatusStrip} from '../admin/AdminStatusStrip.jsx';
+import {AdminWallPanel} from '../admin/AdminWallPanel.jsx';
+import {applyEditorialReceipt, mergeAdminItems, replaceAdminItem} from '../admin/admin-media-store.js';
+import {ACCESS_MODE_LABELS, ACTION_LABELS, ROLE_LABELS, WALL_COMMAND_LABELS, labelOf} from '../admin/pt-br-labels.js';
+
+const PAGE_SIZE = 48;
+
+function LoginView({onAuthenticated}) {
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  async function submit(e) {
+    e.preventDefault();
+    setBusy(true);
+    setError('');
+    try {
+      const res = await apiFetch('/api/auth/login', {
+        method: 'POST',
+        body: {username, password},
+      });
+      if (res.csrf_token) setCsrfToken(res.csrf_token);
+      onAuthenticated(res.user);
+    } catch (err) {
+      setError(err?.status === 401 ? 'Usuário ou senha inválidos.' : 'Erro ao autenticar.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <main className="auth-shell" data-theme="royal-duo">
+      <form className="auth-card" onSubmit={submit}>
+        <span className="eyebrow">ANIVER · PAINEL OPERACIONAL</span>
+        <h1>Acesso restrito</h1>
+        <label className="auth-field">
+          <span>Operador</span>
+          <input
+            type="text"
+            autoComplete="username"
+            required
+            data-testid="login-user"
+            value={username}
+            onChange={(e) => setUsername(e.target.value)}
+          />
+        </label>
+        <label className="auth-field">
+          <span>Senha</span>
+          <input
+            type="password"
+            autoComplete="current-password"
+            required
+            data-testid="login-password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+          />
+        </label>
+        {error && <div className="auth-error" role="alert">{error}</div>}
+        <button type="submit" className="action gold" data-testid="login-submit" disabled={busy}>
+          {busy ? 'Entrando…' : 'Entrar no painel'}
+        </button>
+      </form>
+    </main>
+  );
+}
+
+export default function AdminPage() {
+  const [user, setUser] = useState(null);
+  const [checking, setChecking] = useState(true);
+  const [section, setSection] = useState('media'); // media | wall | ops
+
+  // Media moderation filters & keyset pagination
+  const [tab, setTab] = useState('all');
+  const [sourceFilter, setSourceFilter] = useState('all');
+  const [kind, setKind] = useState('all');
+  const [searchDraft, setSearchDraft] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+
+  const [items, setItems] = useState([]);
+  const [pendingNew, setPendingNew] = useState([]);
+  const [hasMore, setHasMore] = useState(false);
+  const [nextCursorId, setNextCursorId] = useState(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [pendingIds, setPendingIds] = useState(() => new Set());
+  const [modalState, setModalState] = useState(null); // { id, mode }
+
+  // Operational & section-specific states
+  const [diag, setDiag] = useState(null);
+  const [wallSnap, setWallSnap] = useState(null);
+  const [branding, setBranding] = useState(null);
+  const [waMessages, setWaMessages] = useState([]);
+  const [waIntents, setWaIntents] = useState([]);
+  const [waSettings, setWaSettings] = useState(null);
+  const [waStatus, setWaStatus] = useState(null);
+  const [waKindFilter, setWaKindFilter] = useState('all');
+  const [auditLogs, setAuditLogs] = useState([]);
+  const [auditSummary, setAuditSummary] = useState(null);
+  const [auditLevel, setAuditLevel] = useState('all');
+  const [auditCategory, setAuditCategory] = useState('all');
+  const [auditQuery, setAuditQuery] = useState('');
+  const [replyDrafts, setReplyDrafts] = useState({});
+  const [autoReplyDraft, setAutoReplyDraft] = useState('');
+
+  // Toast with optional Undo (restore) action
+  const [toast, setToast] = useState(null); // { message, undoMediaId?, undoRevision? }
+
+  const scrollRef = useRef(null);
+  const queryGenRef = useRef(0);
+  const mediaAbortRef = useRef(null);
+  const pollInFlightRef = useRef(false);
+  const pendingIdsRef = useRef(new Set());
+  const itemsRef = useRef([]);
+  const toastTimerRef = useRef(null);
+
+  itemsRef.current = items;
+
+  useEffect(() => {
+    apiFetch('/api/auth/me')
+      .then((res) => setUser(res.user))
+      .catch(() => setUser(null))
+      .finally(() => setChecking(false));
+  }, []);
+
+  // Debounce admin search input to avoid overlapping queries on every keystroke
+  useEffect(() => {
+    const id = setTimeout(() => setSearchQuery(searchDraft.trim()), 260);
+    return () => clearTimeout(id);
+  }, [searchDraft]);
+
+  const showToast = useCallback((message, undo = null, durationMs = 3800) => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    setToast({message, undo});
+    toastTimerRef.current = setTimeout(() => setToast(null), durationMs);
+  }, []);
+
+  const buildMediaUrl = useCallback(({cursorId = 0, sinceId = 0} = {}) => {
+    const qs = new URLSearchParams({
+      tab,
+      type: kind,
+      source: sourceFilter,
+      limit: String(PAGE_SIZE),
+    });
+    if (searchQuery) qs.set('q', searchQuery);
+    if (cursorId > 0) qs.set('cursor_id', String(cursorId));
+    if (sinceId > 0) qs.set('since_id', String(sinceId));
+    return `/api/admin/media?${qs.toString()}`;
+  }, [tab, kind, sourceFilter, searchQuery]);
+
+  const loadDiagnostics = useCallback(async (signal) => {
+    if (!user) return;
+    try {
+      const d = await apiFetch('/api/admin/diagnostics', {signal});
+      setDiag(d);
+    } catch (e) {
+      if (e?.status === 401) setUser(null);
+    }
+  }, [user]);
+
+  // Initial / filter-change query with AbortController + generation token
+  const loadMediaInitial = useCallback(async () => {
+    if (!user) return;
+    queryGenRef.current += 1;
+    const gen = queryGenRef.current;
+    mediaAbortRef.current?.abort();
+    const ac = new AbortController();
+    mediaAbortRef.current = ac;
+
+    try {
+      const res = await apiFetch(buildMediaUrl(), {signal: ac.signal});
+      if (gen !== queryGenRef.current) return;
+      setItems((prev) => mergeAdminItems(prev, res.items ?? [], 'replace'));
+      setPendingNew([]);
+      setHasMore(Boolean(res.has_more));
+      setNextCursorId(res.next_cursor_id ?? null);
+    } catch (e) {
+      if (e?.name === 'AbortError') return;
+      if (e?.status === 401) setUser(null);
+    }
+  }, [user, buildMediaUrl]);
+
+  // Non-overlapping incremental refresh preserving scroll, selection, and older pages
+  const syncMediaIncremental = useCallback(async () => {
+    if (!user || pollInFlightRef.current) return;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+
+    const gen = queryGenRef.current;
+    pollInFlightRef.current = true;
+    try {
+      const res = await apiFetch(buildMediaUrl());
+      if (gen !== queryGenRef.current) return;
+      const incoming = res.items ?? [];
+      const current = itemsRef.current;
+      const currentIds = new Set(current.map((x) => x.id));
+      const brandNew = incoming.filter((x) => !currentIds.has(x.id));
+      const updatesOnly = incoming.filter((x) => currentIds.has(x.id));
+      const scrolledDown = (scrollRef.current?.scrollTop ?? 0) > 80;
+
+      if (scrolledDown && current.length > 0 && brandNew.length > 0) {
+        // Preserve scroll position pixel-exact: update already-loaded items in place, buffer brand-new arrivals
+        if (updatesOnly.length > 0) {
+          setItems((prev) => mergeAdminItems(prev, updatesOnly, 'prepend'));
+        }
+        setPendingNew((prev) => mergeAdminItems(prev, brandNew, 'prepend'));
+      } else {
+        setItems((prev) => {
+          if (prev.length === 0) return mergeAdminItems(prev, incoming, 'replace');
+          return mergeAdminItems(prev, incoming, 'prepend');
+        });
+        if (current.length === 0) {
+          setHasMore(Boolean(res.has_more));
+          setNextCursorId(res.next_cursor_id ?? null);
+        }
+      }
+    } catch (e) {
+      if (e?.status === 401) setUser(null);
+    } finally {
+      pollInFlightRef.current = false;
+    }
+  }, [user, buildMediaUrl]);
+
+  const revealPendingNew = useCallback(() => {
+    if (pendingNew.length === 0) return;
+    setItems((prev) => mergeAdminItems(prev, pendingNew, 'prepend'));
+    setPendingNew([]);
+    scrollRef.current?.scrollTo({top: 0, behavior: 'smooth'});
+  }, [pendingNew]);
+
+  const loadMoreMedia = useCallback(async () => {
+    if (!user || !hasMore || !nextCursorId || loadingMore) return;
+    const gen = queryGenRef.current;
+    setLoadingMore(true);
+    try {
+      const res = await apiFetch(buildMediaUrl({cursorId: nextCursorId}));
+      if (gen !== queryGenRef.current) return;
+      setItems((prev) => mergeAdminItems(prev, res.items ?? [], 'append'));
+      setHasMore(Boolean(res.has_more));
+      setNextCursorId(res.next_cursor_id ?? null);
+    } catch (e) {
+      if (e?.status === 401) setUser(null);
+    } finally {
+      if (gen === queryGenRef.current) setLoadingMore(false);
+    }
+  }, [user, hasMore, nextCursorId, loadingMore, buildMediaUrl]);
+
+  const loadWallSnapshot = useCallback(async (signal) => {
+    if (!user) return;
+    try {
+      const w = await apiFetch('/api/admin/wall/snapshot', {signal});
+      setWallSnap(w);
+    } catch (e) {
+      if (e?.status === 401) setUser(null);
+    }
+  }, [user]);
+
+  const loadBranding = useCallback(async (signal) => {
+    if (!user) return;
+    try {
+      const res = await apiFetch('/api/admin/event/branding', {signal});
+      if (res?.branding) setBranding(res.branding);
+    } catch {}
+  }, [user]);
+
+  const loadWhatsApp = useCallback(async (freshStatus = false) => {
+    if (!user) return;
+    try {
+      const [msgRes, intRes, stRes] = await Promise.all([
+        apiFetch(`/api/admin/whatsapp/messages?limit=40&kind=${encodeURIComponent(waKindFilter)}`),
+        apiFetch('/api/admin/whatsapp/intents?limit=40'),
+        apiFetch(`/api/admin/whatsapp/status${freshStatus ? '?fresh=1' : ''}`),
+      ]);
+      setWaMessages(msgRes.messages ?? []);
+      if (msgRes.settings) {
+        setWaSettings(msgRes.settings);
+        setAutoReplyDraft((prev) => prev || msgRes.settings.auto_reply_text_template || '');
+      }
+      setWaIntents(intRes.intents ?? []);
+      setWaStatus(stRes);
+    } catch {}
+  }, [user, waKindFilter]);
+
+  const loadAuditLogs = useCallback(async () => {
+    if (!user) return;
+    try {
+      const qs = new URLSearchParams({limit: '60'});
+      if (auditLevel !== 'all') qs.set('level', auditLevel);
+      if (auditCategory !== 'all') qs.set('category', auditCategory);
+      if (auditQuery.trim()) qs.set('q', auditQuery.trim());
+      const res = await apiFetch(`/api/admin/audit-logs?${qs.toString()}`);
+      setAuditLogs(res.logs ?? []);
+      setAuditSummary(res.summary ?? null);
+    } catch {}
+  }, [user, auditLevel, auditCategory, auditQuery]);
+
+  // Lightweight diagnostics polling (always active for top status strip, pauses on hidden tab)
+  useEffect(() => {
+    if (!user) return;
+    const ac = new AbortController();
+    void loadDiagnostics(ac.signal);
+    const id = setInterval(() => {
+      if (document.visibilityState === 'visible') void loadDiagnostics();
+    }, 6000);
+    return () => {
+      ac.abort();
+      clearInterval(id);
+    };
+  }, [user, loadDiagnostics]);
+
+  // Section-scoped: Media gallery
+  useEffect(() => {
+    if (!user || section !== 'media') return;
+    void loadMediaInitial();
+    const id = setInterval(() => void syncMediaIncremental(), 5000);
+    return () => {
+      mediaAbortRef.current?.abort();
+      clearInterval(id);
+    };
+  }, [user, section, loadMediaInitial, syncMediaIncremental]);
+
+  // Section-scoped: Wall remote & Event branding
+  useEffect(() => {
+    if (!user || section !== 'wall') return;
+    const ac = new AbortController();
+    void loadWallSnapshot(ac.signal);
+    void loadBranding(ac.signal);
+    const id = setInterval(() => {
+      if (document.visibilityState === 'visible') void loadWallSnapshot();
+    }, 5000);
+    return () => {
+      ac.abort();
+      clearInterval(id);
+    };
+  }, [user, section, loadWallSnapshot, loadBranding]);
+
+  // Section-scoped: WhatsApp & Audit Ops
+  useEffect(() => {
+    if (!user || section !== 'ops') return;
+    void loadWhatsApp(false);
+    void loadAuditLogs();
+    const id = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void loadWhatsApp(false);
+        void loadAuditLogs();
+      }
+    }, 6000);
+    return () => clearInterval(id);
+  }, [user, section, loadWhatsApp, loadAuditLogs]);
+
+  const refreshSingleMedia = useCallback(async (publicId) => {
+    try {
+      const res = await apiFetch(`/api/admin/media/${encodeURIComponent(publicId)}`);
+      if (res?.item) {
+        setItems((prev) => replaceAdminItem(prev, res.item, tab));
+      }
+    } catch {}
+  }, [tab]);
+
+  // Quick 1-click moderation with per-media double-click lock, CAS receipt, 409 recovery, and Undo toast
+  const handleMediaAction = useCallback(async (media, action, overrideRevision = null) => {
+    const id = typeof media === 'string' ? media : media?.id;
+    if (!id || pendingIdsRef.current.has(id)) return;
+
+    const currentItem = typeof media === 'object' && media !== null
+      ? media
+      : itemsRef.current.find((x) => x.id === id);
+    const expectedRev = overrideRevision !== null
+      ? overrideRevision
+      : (currentItem?.editorialRevision ?? 0);
+
+    pendingIdsRef.current.add(id);
+    setPendingIds(new Set(pendingIdsRef.current));
+
+    try {
+      const receipt = await apiFetch(`/api/admin/media/${encodeURIComponent(id)}/${action}`, {
+        method: 'POST',
+        headers: {'Idempotency-Key': crypto.randomUUID()},
+        body: {expected_revision: expectedRev},
+      });
+
+      setItems((prev) => applyEditorialReceipt(prev, receipt, tab));
+      void loadDiagnostics();
+
+      if (action === 'hide') {
+        showToast(
+          'Mídia ocultada da galeria e do telão.',
+          {mediaId: id, revision: Number(receipt.revision)},
+          6000
+        );
+      } else if (action === 'restore') {
+        showToast('Mídia restaurada na galeria e no telão.');
+      } else if (action === 'feature') {
+        showToast('Mídia destacada na galeria e no telão.');
+      } else if (action === 'unfeature') {
+        showToast('Destaque retirado.');
+      } else if (action === 'reprocess') {
+        showToast('Reprocessamento solicitado.');
+      } else {
+        showToast(`Ação "${labelOf(ACTION_LABELS, action)}" aplicada.`);
+      }
+    } catch (e) {
+      if (e?.status === 409) {
+        showToast('Outro operador alterou esta mídia; card sincronizado.');
+        await refreshSingleMedia(id);
+      } else if (e?.status === 401) {
+        setUser(null);
+      } else {
+        showToast('Falha de rede ao moderar mídia. Nenhuma alteração foi aplicada.');
+      }
+    } finally {
+      pendingIdsRef.current.delete(id);
+      setPendingIds(new Set(pendingIdsRef.current));
+    }
+  }, [tab, loadDiagnostics, refreshSingleMedia, showToast]);
+
+  const handleUndoHide = useCallback(() => {
+    const u = toast?.undo;
+    if (!u?.mediaId) return;
+    setToast(null);
+    void handleMediaAction(u.mediaId, 'restore', u.revision);
+  }, [toast, handleMediaAction]);
+
+  const handleWhatsAppReact = async (inboxId, emoji) => {
+    try {
+      const res = await apiFetch('/api/admin/whatsapp/react', {
+        method: 'POST',
+        headers: {'Idempotency-Key': crypto.randomUUID()},
+        body: {inbox_id: inboxId, emoji},
+      });
+      showToast(res.dry_run
+        ? `Reação ${emoji} registrada em modo simulação.`
+        : `Reação ${emoji} colocada na fila de envio.`);
+      if (section === 'ops') void loadWhatsApp(false);
+      void loadDiagnostics();
+    } catch (e) {
+      showToast(e?.message || 'Falha ao enviar reação.');
+    }
+  };
+
+  const handleWhatsAppReply = async (inboxId, text) => {
+    if (!text) return;
+    try {
+      const res = await apiFetch('/api/admin/whatsapp/reply', {
+        method: 'POST',
+        headers: {'Idempotency-Key': crypto.randomUUID()},
+        body: {inbox_id: inboxId, text},
+      });
+      showToast(res.dry_run
+        ? 'Resposta registrada em modo simulação.'
+        : 'Resposta colocada na fila de envio.');
+      setReplyDrafts((prev) => ({...prev, [inboxId]: ''}));
+      if (section === 'ops') void loadWhatsApp(false);
+    } catch (e) {
+      showToast(e?.message || 'Falha ao enviar resposta.');
+    }
+  };
+
+  const saveWhatsAppSettings = async (patch) => {
+    try {
+      const res = await apiFetch('/api/admin/whatsapp/settings', {method: 'PATCH', body: patch});
+      if (res.settings) setWaSettings(res.settings);
+      showToast('Configurações de emojis WhatsApp salvas.');
+      void loadDiagnostics();
+    } catch (e) {
+      showToast(e?.status === 403 ? 'Somente administradores podem alterar regras de emojis.' : (e?.message || 'Erro ao salvar.'));
+    }
+  };
+
+  const saveBranding = async (payload) => {
+    try {
+      const res = await apiFetch('/api/admin/event/branding', {method: 'PATCH', body: payload});
+      if (res?.branding) setBranding(res.branding);
+      showToast('Identidade da festa atualizada na galeria e no telão!');
+    } catch (e) {
+      showToast(e?.status === 403 ? 'Somente administradores podem editar a identidade.' : (e?.message || 'Erro ao salvar identidade.'));
+    }
+  };
+
+  const toggleAccessMode = async () => {
+    const next = diag?.event?.access_mode === 'public_link' ? 'private' : 'public_link';
+    const nextLabel = labelOf(ACCESS_MODE_LABELS, next);
+    if (!window.confirm(`Alterar acesso da galeria e do telão para "${nextLabel}"?`)) return;
+    try {
+      await apiFetch('/api/admin/event/settings', {method: 'PATCH', body: {access_mode: next}});
+      showToast(`Acesso alterado para ${nextLabel}.`);
+      void loadDiagnostics();
+    } catch (e) {
+      showToast(e?.message || 'Erro ao alterar acesso.');
+    }
+  };
+
+  const triggerReconcile = async () => {
+    try {
+      const res = await apiFetch('/api/admin/ops/reconcile', {method: 'POST'});
+      const s = res.stats || {};
+      showToast(`Verificação concluída: ${s.recovered_runs ?? 0} recuperados, ${s.published_stragglers ?? 0} publicados, ${s.dispatched_outbox ?? 0} avisos ao vivo e ${s.dispatched_reactions ?? 0} reações.`);
+      void loadDiagnostics();
+      if (section === 'ops') {
+        void loadWhatsApp(false);
+        void loadAuditLogs();
+      }
+    } catch (e) {
+      showToast(e?.message || 'Erro ao verificar filas.');
+    }
+  };
+
+  const patchWall = async (patch) => {
+    try {
+      const rev = wallSnap?.desired?.revision;
+      await apiFetch('/api/admin/wall/settings', {method: 'PATCH', body: {expected_revision: rev, ...patch}});
+      showToast('Configuração do telão atualizada.');
+      void loadWallSnapshot();
+      void loadDiagnostics();
+    } catch (e) {
+      showToast(e?.status === 409 ? 'Outro operador atualizou o telão; recarregando.' : (e?.message || 'Erro ao atualizar telão.'));
+      void loadWallSnapshot();
+    }
+  };
+
+  const sendWallCmd = async (action, playerId = 'tv-main') => {
+    if (action === 'clear_cache' && !window.confirm('Limpar a memória local de mídia da TV oficial?')) return;
+    try {
+      await apiFetch('/api/admin/wall/commands', {
+        method: 'POST',
+        body: {command_id: crypto.randomUUID(), player_id: playerId, action},
+      });
+      showToast(`Comando "${labelOf(WALL_COMMAND_LABELS, action)}" enviado.`);
+      void loadWallSnapshot();
+    } catch (e) {
+      showToast(e?.message || 'Falha ao enviar comando.');
+    }
+  };
+
+  const pairThisDeviceAsWall = async () => {
+    try {
+      const res = await apiFetch('/api/wall/pair', {
+        method: 'POST',
+        body: {wall_id: 'main', player_id: 'tv-main'},
+      });
+      localStorage.setItem('aniver_wall_session_v1', JSON.stringify(res));
+      showToast('Dispositivo pareado como TV oficial! Abra /tela neste navegador.');
+      void loadWallSnapshot();
+      void loadDiagnostics();
+    } catch (e) {
+      showToast(e?.message || 'Falha no pareamento.');
+    }
+  };
+
+  const logout = async () => {
+    try { await apiFetch('/api/auth/logout', {method: 'POST'}); } catch {}
+    setUser(null);
+  };
+
+  if (checking) return <div className="loading">Verificando sessão…</div>;
+  if (!user) return <LoginView onAuthenticated={setUser} />;
+
+  const selectedMedia = modalState ? items.find((x) => x.id === modalState.id) : null;
+  const templates = waSettings?.quick_templates ?? [
+    '📸 Foto linda! Já entrou na galeria e no telão ao vivo ✨🎉',
+    '🎬 Vídeo publicado no telão! Obrigado por compartilhar 🥳🙌',
+    '⭐ Momento especial! Destacamos essa lembrança na festa 💛✨',
+    '💛 Obrigado pelo carinho! Mensagem recebida pela organização 🎉',
+  ];
+
+  return (
+    <main className="phone-app admin adm-workspace" data-theme="royal-duo">
+      <div className="scroll-body" ref={scrollRef}>
+        <header className="admin-head">
+          <div>
+            <span className="eyebrow">ANIVER · {user.username} ({labelOf(ROLE_LABELS, user.role)})</span>
+            <h1>Central de moderação</h1>
+          </div>
+          <div className="admin-row-wrap">
+            <a className="icon-btn" href="/tela" target="_blank" rel="noreferrer" aria-label="Abrir telão"><Monitor /></a>
+            <button type="button" className="icon-btn" onClick={logout} aria-label="Sair"><LogOut size={19} /></button>
+          </div>
+        </header>
+
+        <AdminStatusStrip
+          diag={diag}
+          waStatus={waStatus}
+          onSelectTab={(nextTab) => {
+            setSection('media');
+            setTab(nextTab);
+          }}
+        />
+
+        {section === 'media' && (
+          <>
+            <LiveBulkUpload
+              eventAutoPublish={true}
+              onMediaMutated={() => {
+                void syncMediaIncremental();
+                void loadDiagnostics();
+              }}
+            />
+
+            <div className="adm-filters-bar" aria-label="Filtros de moderação">
+              <div className="adm-filter-row">
+                <div className="chips adm-chips" aria-label="Filtro de estado">
+                  {[['all', 'Todas'], ['published', 'Publicadas'], ['featured', 'Destaques'], ['hidden', 'Ocultadas'], ['processing', 'Processando'], ['failed', 'Falhas']].map(([v, l]) => (
+                    <button key={v} type="button" data-testid={`admin-filter-tab-${v}`} aria-pressed={tab === v} onClick={() => setTab(v)}>
+                      {l}
+                    </button>
+                  ))}
+                </div>
+                <div className="chips adm-chips" aria-label="Filtro de origem">
+                  {[['all', 'Todas origens'], ['whatsapp', 'WhatsApp'], ['manual', 'Câmera']].map(([v, l]) => (
+                    <button key={v} type="button" data-testid={`admin-filter-source-${v}`} aria-pressed={sourceFilter === v} onClick={() => setSourceFilter(v)}>
+                      {l}
+                    </button>
+                  ))}
+                </div>
+                <div className="chips adm-chips" aria-label="Tipo de mídia">
+                  {[['all', 'Fotos e vídeos'], ['image', 'Fotos'], ['video', 'Vídeos']].map(([v, l]) => (
+                    <button key={v} type="button" data-testid={`admin-filter-type-${v}`} aria-pressed={kind === v} onClick={() => setKind(v)}>
+                      {l}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="adm-search-row">
+                <div className="adm-search-box">
+                  <Search size={14} className="muted" />
+                  <input
+                    type="search"
+                    className="adm-search-input"
+                    data-testid="admin-search-input"
+                    placeholder="Buscar por remetente, operador ou arquivo…"
+                    value={searchDraft}
+                    onChange={(e) => setSearchDraft(e.target.value)}
+                  />
+                  {searchDraft && (
+                    <button type="button" className="adm-clear-btn" aria-label="Limpar busca" onClick={() => setSearchDraft('')}>
+                      <X size={13} />
+                    </button>
+                  )}
+                </div>
+                <button type="button" className="mini-btn" onClick={() => void loadMediaInitial()}>
+                  <RefreshCw size={13} /> Atualizar
+                </button>
+              </div>
+            </div>
+
+            {pendingNew.length > 0 && (
+              <div className="adm-new-banner-wrap">
+                <button
+                  type="button"
+                  className="mini-btn gold adm-new-banner"
+                  data-testid="admin-reveal-new"
+                  onClick={revealPendingNew}
+                >
+                  <ArrowUp size={14} /> {pendingNew.length} nova(s) mídia(s) · Mostrar no topo
+                </button>
+              </div>
+            )}
+
+            <AdminMediaGrid
+              items={items}
+              scrollRef={scrollRef}
+              pendingIds={pendingIds}
+              hasMore={hasMore}
+              loadingMore={loadingMore}
+              onLoadMore={loadMoreMedia}
+              onQuickAction={handleMediaAction}
+              onOpenModal={(id, mode) => setModalState({id, mode})}
+            />
+          </>
+        )}
+
+        {section === 'wall' && (
+          <>
+            <AdminWallPanel
+              wallSnap={wallSnap}
+              onPatchWall={patchWall}
+              onSendCommand={sendWallCmd}
+              onPairWall={pairThisDeviceAsWall}
+            />
+            <AdminBrandingPanel
+              branding={branding}
+              isAdmin={user?.role === 'admin'}
+              onSaveBranding={saveBranding}
+            />
+          </>
+        )}
+
+        {section === 'ops' && (
+          <AdminOpsPanel
+            user={user}
+            diag={diag}
+            waStatus={waStatus}
+            waSettings={waSettings}
+            waMessages={waMessages}
+            waIntents={waIntents}
+            waKindFilter={waKindFilter}
+            onWaKindChange={setWaKindFilter}
+            templates={templates}
+            replyDrafts={replyDrafts}
+            onReplyDraftChange={(id, val) => setReplyDrafts((prev) => ({...prev, [id]: val}))}
+            autoReplyDraft={autoReplyDraft}
+            onAutoReplyDraftChange={setAutoReplyDraft}
+            onTriggerReconcile={triggerReconcile}
+            onToggleAccessMode={toggleAccessMode}
+            onRefreshWhatsApp={loadWhatsApp}
+            onSaveWhatsAppSettings={saveWhatsAppSettings}
+            onWhatsAppReact={handleWhatsAppReact}
+            onWhatsAppReply={handleWhatsAppReply}
+            auditLogs={auditLogs}
+            auditSummary={auditSummary}
+            auditLevel={auditLevel}
+            onAuditLevelChange={setAuditLevel}
+            auditCategory={auditCategory}
+            onAuditCategoryChange={setAuditCategory}
+            auditQuery={auditQuery}
+            onAuditQueryChange={setAuditQuery}
+            onRefreshAudit={loadAuditLogs}
+          />
+        )}
+
+        <div className="admin-foot">
+          <a href="/">Abrir galeria <ChevronRight size={15} /></a>
+          <span className="muted">Acesso: {labelOf(ACCESS_MODE_LABELS, diag?.event?.access_mode ?? 'private')}</span>
+        </div>
+      </div>
+
+      <nav className="bottom-nav" aria-label="Navegação administrativa">
+        <button type="button" aria-current={section === 'media' ? 'page' : undefined} onClick={() => setSection('media')}>
+          <Images size={21} /><span>Moderação e Envio</span>
+        </button>
+        <button type="button" aria-current={section === 'wall' ? 'page' : undefined} onClick={() => setSection('wall')}>
+          <Tv size={21} /><span>Telão e Festa</span>
+        </button>
+        <button type="button" aria-current={section === 'ops' ? 'page' : undefined} onClick={() => setSection('ops')}>
+          <Activity size={21} /><span>WhatsApp e Filas</span>
+        </button>
+      </nav>
+
+      {selectedMedia && (
+        <AdminMediaModal
+          media={selectedMedia}
+          initialMode={modalState?.mode || 'viewer'}
+          busy={pendingIds.has(selectedMedia.id)}
+          templates={templates}
+          onClose={() => setModalState(null)}
+          onAction={handleMediaAction}
+          onReact={handleWhatsAppReact}
+          onReply={handleWhatsAppReply}
+        />
+      )}
+
+      {toast && (
+        <div className="toast adm-toast" role="status">
+          <span>{toast.message}</span>
+          {toast.undo && (
+            <button
+              type="button"
+              className="mini-btn gold adm-undo-btn"
+              data-testid="toast-undo-hide"
+              onClick={handleUndoHide}
+            >
+              <Undo2 size={13} /> Desfazer
+            </button>
+          )}
+        </div>
+      )}
+    </main>
+  );
+}

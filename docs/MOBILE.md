@@ -15,3 +15,6 @@ ADR-002: TanStack Virtual + Yet Another React Lightbox Zoom/Video. Default V2 su
 
 ## V4
 EVENT-THEME.md e tema royal-duo definem hero compacto, azul-marinho/vinho/champagne, grade no primeiro viewport, nomes e idades do manifest autorizado. Destaques acima de Recentes conforme V3. Endereço fora da galeria por padrão. CSS inicial em apps/web/src/themes/royal-duo; integração e teste F07-T pendentes.
+
+## V10 — Feed vertical nativo (precedência sobre grid default V2)
+[ mobile feed contract ](MOBILE-FEED.md). Default uma mídia por card, proporção preservada; grade compacta opcional. Feed virtual com tamanho variável, 24 itens/página, cursor remoto pendente. Gallery.jsx é entrada de apresentação sem preview; preview/GalleryPreview.jsx injeta dados locais. Ver contrato e testes antes de implementar adapter real.
