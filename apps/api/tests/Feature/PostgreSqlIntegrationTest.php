@@ -1746,6 +1746,7 @@ final class PostgreSqlIntegrationTest extends TestCase
             'action' => 'show_now',
             'payload_json' => json_encode(['media_id' => $target->public_id]),
             'status' => 'accepted',
+            'expires_at' => now()->addMinutes(5),
             'created_at' => now(),
             'updated_at' => now(),
         ]);
@@ -1872,11 +1873,11 @@ final class PostgreSqlIntegrationTest extends TestCase
         $jpegBytes = $this->createSyntheticJpegBytes(320, 240);
         $uploadService = app(\App\Modules\Upload\Services\UploadService::class);
 
-        // 1. Pre-publication invariant: even with auto_publish=false, wall_only is stamped in media_editorial BEFORE publish
-        $this->event->update(['auto_publish' => false]);
+        // 1. Pre-publication invariant: even with manual_review + manual_auto_publish=false, wall_only is stamped in media_editorial BEFORE publish
+        $this->event->update(['manual_auto_publish' => false]);
         $batchPre = $this->actingAs($this->admin)->postJson('/api/admin/uploads/batches', [
             'operation_id' => 'v18-wall-pre-1',
-            'total_files' => 1,
+            'policy' => 'manual_review',
             'wall_only' => true,
         ])->assertStatus(201)->json('batch');
         self::assertTrue((bool) ($batchPre['wall_only'] ?? false));
@@ -1900,15 +1901,16 @@ final class PostgreSqlIntegrationTest extends TestCase
         self::assertNotEmpty($finPre['media_id']);
         $preMediaRow = DB::table('media')->where('public_id', $finPre['media_id'])->first();
         $preEditorial = DB::table('media_editorial')->where('media_id', $preMediaRow->id)->first();
-        self::assertNull($preMediaRow->published_at);
+        self::assertNull($preMediaRow->first_published_at);
+        self::assertNull($preMediaRow->published_sequence);
         self::assertTrue((bool) $preEditorial->featured, 'media_editorial.featured must be set BEFORE publication');
         self::assertGreaterThan(0, (int) $preEditorial->feature_sequence);
 
         // 2. Full auto-publish flow: directly enters wall_state (wallOnly=true), NEVER enters public gallery or gallery changes!
-        $this->event->update(['auto_publish' => true]);
+        $this->event->update(['manual_auto_publish' => true]);
         $batch = $this->actingAs($this->admin)->postJson('/api/admin/uploads/batches', [
             'operation_id' => 'v18-wall-live-1',
-            'total_files' => 1,
+            'policy' => 'auto_publish',
             'wall_only' => true,
         ])->assertStatus(201)->json('batch');
 
