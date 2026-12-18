@@ -73,3 +73,9 @@ test('E12 backup-restore script is fail-closed against prod, hml, and non-dispos
     }
   }
 });
+
+test('LiveBulkUpload guards against duplicate X-Aniver-Upload-Token header concatenation on Tus PATCH', () => {
+  const src = readFileSync(join(root, 'app', 'admin', 'LiveBulkUpload.jsx'), 'utf8');
+  assert.ok(src.includes("req.getHeader?.('X-Aniver-Upload-Token')"), 'onBeforeRequest must skip setHeader if token already attached');
+  assert.ok(src.includes('withCredentials: true'), 'Tus client must include same-origin credentials');
+});
