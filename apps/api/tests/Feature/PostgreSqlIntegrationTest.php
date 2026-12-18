@@ -1742,6 +1742,7 @@ final class PostgreSqlIntegrationTest extends TestCase
             'event_id' => $this->event->id,
             'command_id' => 'cmd-v18-del-target',
             'player_id' => 'tv-main',
+            'actor_id' => $this->admin->id,
             'action' => 'show_now',
             'payload_json' => json_encode(['media_id' => $target->public_id]),
             'status' => 'accepted',
@@ -1789,8 +1790,8 @@ final class PostgreSqlIntegrationTest extends TestCase
         self::assertSame($before - (int) $target->bytes, (int) DB::table('events')->where('id', $this->event->id)->value('used_bytes'));
 
         // Audit logs capture both delete request and physical purge
-        self::assertTrue(DB::table('audit_logs')->where('media_public_id', $target->public_id)->where('action', 'delete')->exists());
-        self::assertTrue(DB::table('audit_logs')->where('media_public_id', $target->public_id)->where('action', 'purged')->exists());
+        self::assertTrue(DB::table('system_audit_logs')->where('media_public_id', $target->public_id)->where('action', 'delete')->exists());
+        self::assertTrue(DB::table('system_audit_logs')->where('media_public_id', $target->public_id)->where('action', 'purged')->exists());
     }
 
     public function testV18PurgeDefersRetriedRecentRunAndRetriesPartialStorageFailureSafely(): void
@@ -1852,7 +1853,7 @@ final class PostgreSqlIntegrationTest extends TestCase
         $this->get('/media/'.$partial->public_id.'/wall_1920/1')->assertStatus(404);
         self::assertNull(DB::table('media')->where('id', $partial->id)->value('purged_at'));
         self::assertSame($usedBeforePartial, (int) DB::table('events')->where('id', $this->event->id)->value('used_bytes'));
-        self::assertTrue(DB::table('audit_logs')->where('media_public_id', $partial->public_id)->where('action', 'purge_retry')->exists());
+        self::assertTrue(DB::table('system_audit_logs')->where('media_public_id', $partial->public_id)->where('action', 'purge_retry')->exists());
 
         // Restore normal file so next reconciler run succeeds cleanly
         unlink($origPath.DIRECTORY_SEPARATOR.'lock.tmp');
@@ -1881,14 +1882,14 @@ final class PostgreSqlIntegrationTest extends TestCase
         self::assertTrue((bool) ($batchPre['wall_only'] ?? false));
 
         $regPre = $this->actingAs($this->admin)->postJson('/api/admin/uploads/batches/'.$batchPre['id'].'/files', [
-            'files' => [['client_file_id' => 'c-wall-pre', 'filename' => 'exclusiva-pre.jpg', 'mime' => 'image/jpeg', 'size' => strlen($jpegBytes)]],
-        ])->assertStatus(201)->json('files.0');
+            'files' => [['client_file_id' => 'c-wall-pre', 'name' => 'exclusiva-pre.jpg', 'kind' => 'image', 'mime' => 'image/jpeg', 'bytes' => strlen($jpegBytes)]],
+        ])->assertStatus(201)->json('accepted.0');
         self::assertTrue((bool) ($regPre['wall_only'] ?? false));
 
         // Idempotent resume re-registration preserves wall_only=true
         $regPreDup = $this->actingAs($this->admin)->postJson('/api/admin/uploads/batches/'.$batchPre['id'].'/files', [
-            'files' => [['client_file_id' => 'c-wall-pre', 'filename' => 'exclusiva-pre.jpg', 'mime' => 'image/jpeg', 'size' => strlen($jpegBytes)]],
-        ])->assertStatus(201)->json('files.0');
+            'files' => [['client_file_id' => 'c-wall-pre', 'name' => 'exclusiva-pre.jpg', 'kind' => 'image', 'mime' => 'image/jpeg', 'bytes' => strlen($jpegBytes)]],
+        ])->assertStatus(201)->json('accepted.0');
         self::assertSame($regPre['id'], $regPreDup['id']);
         self::assertTrue((bool) ($regPreDup['wall_only'] ?? false));
 
@@ -1912,8 +1913,8 @@ final class PostgreSqlIntegrationTest extends TestCase
         ])->assertStatus(201)->json('batch');
 
         $reg = $this->actingAs($this->admin)->postJson('/api/admin/uploads/batches/'.$batch['id'].'/files', [
-            'files' => [['client_file_id' => 'c-wall-live', 'filename' => 'exclusiva-telao.jpg', 'mime' => 'image/jpeg', 'size' => strlen($jpegBytes)]],
-        ])->assertStatus(201)->json('files.0');
+            'files' => [['client_file_id' => 'c-wall-live', 'name' => 'exclusiva-telao.jpg', 'kind' => 'image', 'mime' => 'image/jpeg', 'bytes' => strlen($jpegBytes)]],
+        ])->assertStatus(201)->json('accepted.0');
 
         $spool = $this->storageRoot.'/spool/tus/'.$reg['id'];
         file_put_contents($spool, $jpegBytes);
