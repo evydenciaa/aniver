@@ -17,10 +17,14 @@ function readCheckpoint(key, allowAnyId) {
       s.normalSince >= 0 &&
       s.normalSince <= 30
     ) {
+      const init = initialState();
       return {
-        ...initialState(),
+        ...init,
         ...s,
         played: (allowAnyId ? s.played : s.played.filter((x) => x.startsWith('demo-'))).slice(-5000),
+        specialSeen: Array.isArray(s.specialSeen) && s.specialSeen.every((x) => typeof x === 'string') ? s.specialSeen.slice(-500) : init.specialSeen,
+        specialRound: Number.isInteger(s.specialRound) && s.specialRound >= 0 ? s.specialRound : init.specialRound,
+        specialSeed: Number.isInteger(s.specialSeed) && s.specialSeed >= 0 ? s.specialSeed : init.specialSeed,
       };
     }
   } catch {}
@@ -63,6 +67,11 @@ export class Slideshow {
   applyFit(s) {
     if (!s || s.disposed || !this.host) return;
     const node = s.node;
+    if (s.item.wallOnly) {
+      node.style.removeProperty('aspect-ratio');
+      node.removeAttribute('data-fit');
+      return;
+    }
     const w = node.tagName === 'VIDEO'
       ? (node.videoWidth || Number(s.item.width) || 0)
       : (node.naturalWidth || Number(s.item.width) || 0);
@@ -91,7 +100,8 @@ export class Slideshow {
 
   seedExisting(items) {
     if (!this.allowAnyId || this.state.played.length > 0 || !Array.isArray(items) || items.length <= 1) return;
-    const bySeq = [...items].filter((x) => !x.hidden).sort((a, b) => a.seq - b.seq);
+    const bySeq = [...items].filter((x) => !x.hidden && !x.wallOnly).sort((a, b) => a.seq - b.seq);
+    if (bySeq.length <= 1) return;
     this.state = {...this.state, played: bySeq.slice(0, -1).map((x) => x.id).slice(-5000)};
     this.save();
   }
@@ -273,7 +283,7 @@ export class Slideshow {
       lastProgress: clock(),
       lastTime: 0,
     };
-    node.className = 'wall-buffer-layer';
+    node.className = item.wallOnly ? 'wall-buffer-layer is-exclusive' : 'wall-buffer-layer';
     node.setAttribute('aria-hidden', 'true');
     this.applyFit(s);
     if (item.type === 'video') {

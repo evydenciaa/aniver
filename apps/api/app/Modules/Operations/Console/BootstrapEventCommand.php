@@ -104,7 +104,7 @@ class BootstrapEventCommand extends Command
                 'mode' => 'live',
                 'paused' => false,
                 'feature_enabled' => true,
-                'feature_interval' => max(1, min(30, (int) ($wallCfg['featureInterval'] ?? config('aniver.wall.feature_interval', 5)))),
+                'feature_interval' => max(1, min(30, (int) ($wallCfg['featureInterval'] ?? config('aniver.wall.feature_interval', 10)))),
                 'feature_unit' => in_array($wallCfg['featureUnit'] ?? '', ['media', 'photo'], true) ? $wallCfg['featureUnit'] : 'media',
                 'photo_seconds' => max(3, min(30, (int) ($wallCfg['photoSeconds'] ?? config('aniver.wall.photo_seconds', 6)))),
                 'video_policy' => ($wallCfg['videoMuted'] ?? true) ? 'muted' : 'auto',

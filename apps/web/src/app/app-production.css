@@ -1376,13 +1376,22 @@
 
 
 /* V18: institutional/event inserts fill the screen, with no overlay or crop. */
-.wall-live-stage .wall-canvas.is-exclusive-slide { background: #000; }
-.wall-live-stage .is-exclusive-slide .wall-buffer { inset: 0; overflow: hidden; }
+.wall-live-stage .wall-canvas.is-exclusive-slide,
+.wall-live-stage:fullscreen .wall-canvas.is-exclusive-slide { background: #000; }
+.wall-live-stage .is-exclusive-slide .wall-buffer,
+.wall-live-stage:fullscreen .is-exclusive-slide .wall-buffer { inset: 0; top: 0; bottom: 0; left: 0; right: 0; overflow: hidden; }
 .wall-live-stage .wall-buffer-layer.is-exclusive,
 .wall-live-stage:fullscreen .wall-buffer-layer.is-exclusive {
-  inset: 0; width: 100%; height: 100%; max-width: 100%; max-height: 100%;
+  inset: 0; top: 0; left: 0; right: 0; bottom: 0;
+  width: 100%; height: 100%; max-width: 100%; max-height: 100%;
   object-fit: contain; border: 0; border-radius: 0; outline: none; box-shadow: none;
   background: #000; transform: none; aspect-ratio: auto !important;
+}
+.wall-live-stage .wall-buffer-layer.is-exclusive.is-visible,
+.wall-live-stage .wall-buffer-layer.is-exclusive.is-retiring,
+.wall-live-stage:fullscreen .wall-buffer-layer.is-exclusive.is-visible,
+.wall-live-stage:fullscreen .wall-buffer-layer.is-exclusive.is-retiring {
+  transform: none;
 }
 .wall-live-stage .is-exclusive-slide .wall-fs-btn { opacity: 0; }
 .wall-live-stage .is-exclusive-slide .wall-fs-btn:hover,

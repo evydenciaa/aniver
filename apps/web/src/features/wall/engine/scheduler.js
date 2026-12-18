@@ -44,6 +44,10 @@ export function choose(items,state,interval=5,options={}){
 }
 export function complete(state,selection,items,interval=5,options={}){
  if(!selection)return state;
+ if(selection.forced){
+  // Operator show_now override preserves accumulated normal credits and exclusive cycle fairness.
+  return {...state,current:selection};
+ }
  if(selection.exclusive){
   const round=selection.round??state.specialRound??0;
   const seen=round===(state.specialRound??0)?(state.specialSeen??[]):[];
@@ -51,7 +55,6 @@ export function complete(state,selection,items,interval=5,options={}){
    specialRound:round,specialSeen:[...new Set([...seen,selection.id])]};
  }
  if(items.some(m=>m.wallOnly)){
-  // A forced insert does not count as a regular slide, nor use a second credit.
   if(selection.kind==='featured')return {...state,current:selection,normalSince:0};
   const base=complete(state,selection,items.filter(m=>!m.wallOnly),interval);
   const active=options.enabled!==false&&items.some(m=>m.wallOnly&&!m.hidden);
