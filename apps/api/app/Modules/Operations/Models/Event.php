@@ -5,6 +5,8 @@ namespace App\Modules\Operations\Models;
 
 use App\Modules\Operations\Services\EventCacheService;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\DB;
+use Throwable;
 
 class Event extends Model
 {
@@ -38,7 +40,15 @@ class Event extends Model
     protected static function booted(): void
     {
         $flush = static function (self $event): void {
-            app(EventCacheService::class)->invalidate((int) $event->id, (string) $event->slug);
+            $id = (int) $event->id;
+            $slug = (string) $event->slug;
+            DB::afterCommit(static function () use ($id, $slug): void {
+                try {
+                    app(EventCacheService::class)->invalidate($id, $slug);
+                } catch (Throwable) {
+                    // Never fail an already-committed model save on transient cache error
+                }
+            });
         };
         static::saved($flush);
         static::deleted($flush);

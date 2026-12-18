@@ -1296,6 +1296,93 @@ final class PostgreSqlIntegrationTest extends TestCase
         self::assertFileDoesNotExist($spoolAbs);
     }
 
+    public function testPhase25And26CacheStaleRepopulationGuardAndEditorialVsAssetVersion(): void
+    {
+        $this->event->update(['access_mode' => 'public_link']);
+        $jpegBytes = $this->createSyntheticJpegBytes(180, 140);
+
+        $this->postJson('/api/webhooks/evolution-go', [
+            'event' => 'Message',
+            'instanceId' => 'inst-e2e',
+            'instanceToken' => 'tok-e2e',
+            'data' => [
+                'Info' => [
+                    'ID' => 'WAMID-CACHE-25-1',
+                    'Chat' => '120363000000000001@g.us',
+                    'Sender' => '5548999993333@s.whatsapp.net',
+                    'IsGroup' => true,
+                    'IsFromMe' => false,
+                ],
+                'Message' => [
+                    'imageMessage' => ['mimetype' => 'image/jpeg'],
+                    'base64' => base64_encode($jpegBytes),
+                ],
+            ],
+        ], ['X-Webhook-Secret' => 'wh-secret-e2e'])->assertOk();
+
+        $before = $this->getJson('/api/public/gallery/media?limit=24')->assertOk()->json('items.0');
+        self::assertNotNull($before);
+        self::assertStringNotContainsString('?v=', (string) $before['src']);
+        self::assertStringNotContainsString('?v=', (string) $before['wallSrc']);
+
+        // Feature toggles editorial version WITHOUT changing file URLs or assetVersion
+        $this->actingAs($this->admin)
+            ->postJson('/api/admin/media/'.$before['id'].'/feature', ['expected_revision' => 0])
+            ->assertOk();
+
+        $after = $this->getJson('/api/public/gallery/media?limit=24')->assertOk()->json('items.0');
+        self::assertGreaterThan((int) $before['version'], (int) $after['version']);
+        self::assertSame($before['assetVersion'], $after['assetVersion']);
+        self::assertSame($before['src'], $after['src']);
+        self::assertSame($before['wallSrc'], $after['wallSrc']);
+
+        // Phase 2.6: Test EventCacheService stale-repopulation guard on BOTH array cache and real Redis Lua CAS
+        $cacheSvc = app(\App\Modules\Operations\Services\EventCacheService::class);
+        $slug = (string) $this->event->slug;
+        $prevDriver = (string) config('cache.default');
+
+        foreach (array_unique([$prevDriver, 'redis']) as $driver) {
+            config(['cache.default' => $driver]);
+            $cacheSvc->invalidate((int) $this->event->id, $slug);
+
+            // Reader A starts before mutation and observes epochBefore + wm=2
+            $epochBefore = $cacheSvc->epochForSlug($slug);
+            $staleMeta = [
+                'id' => $this->event->id,
+                'slug' => $slug,
+                'name' => $this->event->name,
+                'state' => $this->event->state,
+                'access_mode' => 'public_link',
+                'branding_revision' => 0,
+                'theme_json' => [],
+                'wm' => 2,
+                'wall_rev' => 1,
+            ];
+
+            // Concurrent Writer B commits wm=3 + invalidates BEFORE Reader A writes back
+            $cacheSvc->invalidate((int) $this->event->id, $slug);
+
+            // Reader A's delayed write MUST be rejected!
+            $wroteStale = $cacheSvc->writeMetaIfFresh("ev_meta_v2:{$slug}", "ev_epoch:{$slug}", $epochBefore, $staleMeta, 60);
+            self::assertFalse($wroteStale, "Stale cache repopulation must be rejected on driver={$driver}");
+
+            // Even on same epoch, older wm MUST NOT overwrite newer cached wm
+            $freshEpoch = $cacheSvc->epochForSlug($slug);
+            $freshMeta = array_merge($staleMeta, ['wm' => 5]);
+            self::assertTrue($cacheSvc->writeMetaIfFresh("ev_meta_v2:{$slug}", "ev_epoch:{$slug}", $freshEpoch, $freshMeta, 60));
+            self::assertFalse($cacheSvc->writeMetaIfFresh("ev_meta_v2:{$slug}", "ev_epoch:{$slug}", $freshEpoch, $staleMeta, 60));
+            $readBack = $cacheSvc->currentMeta();
+            self::assertSame(5, (int) ($readBack['wm'] ?? 0));
+
+            // Stale JSON page write-back is also rejected after invalidation
+            $pageEpoch = $cacheSvc->epochForSlug($slug);
+            $cacheSvc->invalidate((int) $this->event->id, $slug);
+            self::assertFalse($cacheSvc->putRawIfFresh('g_media_json:test_stale', $slug, $pageEpoch, '{"stale":true}', 60));
+        }
+
+        config(['cache.default' => $prevDriver]);
+    }
+
     private function createSyntheticJpegBytes(int $w, int $h): string
     {
         $im = imagecreatetruecolor($w, $h);

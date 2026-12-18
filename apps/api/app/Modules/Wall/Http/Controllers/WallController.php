@@ -52,7 +52,12 @@ class WallController
             ]);
         }
 
-        $jsonBody = Cache::remember("wall_state_json:{$eventId}:{$wm}:{$rev}", 60, function () use ($eventId): string {
+        $cacheKey = "wall_state_json:{$eventId}:{$wm}:{$rev}";
+        $slug = (string) ($event['slug'] ?? config('aniver.event_slug', 'aniver-2026'));
+
+        $jsonBody = $this->eventCache->getRaw($cacheKey);
+        if ($jsonBody === null) {
+            $epochBefore = $this->eventCache->epochForSlug($slug);
             $state = DB::transaction(function () use ($eventId): array {
                 $watermark = (int) (DB::table('event_counters')->where('event_id', $eventId)->value('last_change_seq') ?? 0);
                 $settings = DB::table('wall_settings')->where('event_id', $eventId)->first();
@@ -105,8 +110,14 @@ class WallController
                 ];
             });
 
-            return (string) json_encode($state, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-        });
+            $jsonBody = (string) json_encode($state, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            $actualWm = (int) $state['watermark'];
+            $actualRev = (int) $state['settings']['revision'];
+            $etag = "W/\"ws-{$eventId}-{$actualWm}-{$actualRev}\"";
+            if ($actualWm === $wm && $actualRev === $rev) {
+                $this->eventCache->putRawIfFresh($cacheKey, $slug, $epochBefore, $jsonBody, 60);
+            }
+        }
 
         return response($jsonBody, 200, [
             'Content-Type' => 'application/json',
