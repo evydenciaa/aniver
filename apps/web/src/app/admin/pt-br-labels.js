@@ -59,6 +59,7 @@ export const WALL_COMMAND_LABELS = {
   skip: 'Avançar mídia',
   mode: 'Alterar modo',
   clear_cache: 'Limpar memória da TV',
+  show_now: 'Exibir agora no telão',
 };
 
 export const WALL_COMMAND_STATUS_LABELS = {

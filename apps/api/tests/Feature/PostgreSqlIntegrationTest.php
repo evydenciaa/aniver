@@ -1574,6 +1574,91 @@ final class PostgreSqlIntegrationTest extends TestCase
         self::assertMatchesRegularExpression('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/', (string) $auditRes[0]['created_at']);
     }
 
+    public function testPhase36ShowNowWallCommandAndBulkModeration(): void
+    {
+        $this->event->update(['access_mode' => 'public_link']);
+        $jpegBytes = $this->createSyntheticJpegBytes(160, 120);
+        $b64 = base64_encode($jpegBytes);
+
+        for ($i = 1; $i <= 3; $i++) {
+            $this->postJson('/api/webhooks/evolution-go', [
+                'event' => 'Message',
+                'instanceId' => 'inst-e2e',
+                'instanceToken' => 'tok-e2e',
+                'data' => [
+                    'Info' => [
+                        'ID' => 'WAMID-P36-'.$i,
+                        'Chat' => '120363000000000001@g.us',
+                        'Sender' => '554899999000'.$i.'@s.whatsapp.net',
+                        'IsGroup' => true,
+                        'IsFromMe' => false,
+                    ],
+                    'Message' => ['imageMessage' => ['mimetype' => 'image/jpeg'], 'base64' => $b64],
+                ],
+            ], ['X-Webhook-Secret' => 'wh-secret-e2e'])->assertOk();
+        }
+
+        $ids = DB::table('media')->orderBy('id')->pluck('public_id')->all();
+        self::assertCount(3, $ids);
+
+        // 1. show_now succeeds (202) for published visible media
+        $this->actingAs($this->admin)
+            ->postJson('/api/admin/wall/commands', [
+                'command_id' => 'cmd-show-now-1',
+                'player_id' => 'tv-main',
+                'action' => 'show_now',
+                'payload' => ['media_id' => $ids[0]],
+            ])
+            ->assertStatus(202)
+            ->assertJsonPath('command.action', 'show_now');
+
+        // 2. Bulk hide 2 items via EditorialService with deterministic idempotency
+        $bulkHide = $this->actingAs($this->admin)
+            ->withHeader('Idempotency-Key', 'bulk-op-hide-1')
+            ->postJson('/api/admin/media/bulk', [
+                'media_ids' => [$ids[0], $ids[1]],
+                'action' => 'hide',
+            ])
+            ->assertOk()
+            ->json();
+        self::assertTrue((bool) $bulkHide['ok']);
+        self::assertCount(2, $bulkHide['succeeded']);
+        self::assertSame(1, (int) $this->getJson('/api/public/gallery/media?limit=24')->assertOk()->json('total'));
+
+        // Replaying same Idempotency-Key is idempotent
+        $bulkReplay = $this->actingAs($this->admin)
+            ->withHeader('Idempotency-Key', 'bulk-op-hide-1')
+            ->postJson('/api/admin/media/bulk', [
+                'media_ids' => [$ids[0], $ids[1]],
+                'action' => 'hide',
+            ])
+            ->assertOk()
+            ->json();
+        self::assertSame($bulkHide['succeeded'][0]['change_sequence'], $bulkReplay['succeeded'][0]['change_sequence']);
+
+        // 3. show_now MUST reject hidden media (422 fail-closed!)
+        $this->actingAs($this->admin)
+            ->postJson('/api/admin/wall/commands', [
+                'command_id' => 'cmd-show-now-hidden',
+                'player_id' => 'tv-main',
+                'action' => 'show_now',
+                'payload' => ['media_id' => $ids[0]],
+            ])
+            ->assertStatus(422)
+            ->assertJson(['error' => 'media_not_eligible_for_wall']);
+
+        // 4. Bulk restore brings both back cleanly
+        $this->actingAs($this->admin)
+            ->withHeader('Idempotency-Key', 'bulk-op-restore-1')
+            ->postJson('/api/admin/media/bulk', [
+                'media_ids' => [$ids[0], $ids[1]],
+                'action' => 'restore',
+            ])
+            ->assertOk()
+            ->assertJson(['ok' => true]);
+        self::assertSame(3, (int) $this->getJson('/api/public/gallery/media?limit=24')->assertOk()->json('total'));
+    }
+
     private function createSyntheticJpegBytes(int $w, int $h): string
     {
         $im = imagecreatetruecolor($w, $h);

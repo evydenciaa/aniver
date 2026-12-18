@@ -44,6 +44,7 @@ export class Slideshow {
     this.active = null;
     this.pending = null;
     this.retiring = null;
+    this.forcedMediaId = null;
     this.last = clock();
     this.due = true;
     this.dead = false;
@@ -120,6 +121,9 @@ export class Slideshow {
         this.active.node.classList.toggle('is-featured', isFeat);
       }
     }
+    if (this.forcedMediaId && !items.some((m) => m.id === this.forcedMediaId && !m.hidden)) {
+      this.forcedMediaId = null;
+    }
     for (const id of this.failures.keys()) {
       if (!items.some((m) => m.id === id && !m.hidden)) this.failures.delete(id);
     }
@@ -165,6 +169,29 @@ export class Slideshow {
       this.save();
     }
     this.tick();
+  }
+
+  /**
+   * Operator remote override: immediately display a specific eligible visible media item on the wall.
+   * Respects hidden-media guards and leaves scheduler state & checkpoints intact.
+   */
+  showNow(mediaId) {
+    if (this.mode !== 'live' || typeof mediaId !== 'string' || !mediaId) return false;
+    const item = this.items.find((m) => m.id === mediaId && !m.hidden);
+    if (!item) return false;
+    if (this.active?.item.id === mediaId && !this.due) return true;
+    this.forcedMediaId = mediaId;
+    this.failures.delete(mediaId);
+    if (this.pending && this.pending.item.id !== mediaId) {
+      this.dispose(this.pending);
+      this.pending = null;
+    }
+    if (this.active && !this.due) {
+      this.active.node.pause?.();
+      this.due = true;
+    }
+    this.tick();
+    return true;
   }
 
   save() {
@@ -318,6 +345,9 @@ export class Slideshow {
     this.pending = null;
     this.active = s;
     this.due = false;
+    if (s.selection?.forced && this.forcedMediaId === s.item.id) {
+      this.forcedMediaId = null;
+    }
     s.lastProgress = now;
     s.lastTime = s.node.currentTime ?? 0;
     this.applyFit(s);
@@ -393,8 +423,14 @@ export class Slideshow {
       }
     }
     const eligible = eligibleItems(this.items, this.failures, now);
+    const forcedItem = this.forcedMediaId ? this.items.find((x) => x.id === this.forcedMediaId && !x.hidden) : null;
+    if (this.forcedMediaId && !forcedItem) {
+      this.forcedMediaId = null;
+    }
     const predicted = this.active && !this.due ? complete(this.state, this.active.selection, this.items, this.interval) : this.state;
-    const target = choose(eligible, predicted, this.interval);
+    const target = forcedItem
+      ? {id: forcedItem.id, kind: forcedItem.featured ? 'featured' : 'normal', seq: forcedItem.seq, forced: true}
+      : choose(eligible, predicted, this.interval);
     if (this.pending && (!target || this.pending.selection.id !== target.id || this.pending.selection.kind !== target.kind)) {
       this.dispose(this.pending);
       this.pending = null;
@@ -406,6 +442,9 @@ export class Slideshow {
         (!s.ready && now - s.created >= TIMING.startupMs) ||
         (s.starting && !s.firstFrame && now - s.startedAt >= TIMING.startupMs)
       ) {
+        if (s.selection?.forced && this.forcedMediaId === s.item.id) {
+          this.forcedMediaId = null;
+        }
         this.fail(s);
       } else if (this.due && s.ready) {
         if (s.item.type === 'image') this.promote(s, now);
@@ -421,8 +460,11 @@ export class Slideshow {
     }
     if (!this.pending && !this.retiring) {
       const pool = eligibleItems(this.items, this.failures, now);
+      const nextForced = this.forcedMediaId ? this.items.find((x) => x.id === this.forcedMediaId && !x.hidden) : null;
       const projected = this.active && !this.due ? complete(this.state, this.active.selection, this.items, this.interval) : this.state;
-      const next = choose(pool, projected, this.interval);
+      const next = nextForced
+        ? {id: nextForced.id, kind: nextForced.featured ? 'featured' : 'normal', seq: nextForced.seq, forced: true}
+        : choose(pool, projected, this.interval);
       if (next) this.prepare(next);
     }
     this.report(now);

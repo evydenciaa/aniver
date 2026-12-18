@@ -177,6 +177,65 @@ class EditorialController
         }
     }
 
+    /**
+     * Bulk moderation action (up to 50 items per request).
+     * Delegates item-by-item to EditorialService::mutate() with deterministic per-item
+     * operation_id so idempotency, editorial_audit, change_log, and outbox remain 100% consistent.
+     */
+    public function bulkAction(Request $request): JsonResponse
+    {
+        $event = Event::current();
+        if ($event === null) {
+            return response()->json(['error' => 'event_unavailable'], 503);
+        }
+
+        $data = $request->validate([
+            'media_ids' => ['required', 'array', 'min:1', 'max:50'],
+            'media_ids.*' => ['required', 'string', 'max:40'],
+            'action' => ['required', 'in:hide,restore,feature,unfeature'],
+            'operation_id' => ['nullable', 'string', 'max:80'],
+        ]);
+
+        $batchOpId = (string) ($request->header('Idempotency-Key')
+            ?: ($data['operation_id'] ?? Str::uuid()->toString()));
+        $actorId = (int) $request->user()->id;
+        $action = (string) $data['action'];
+        $uniqueIds = array_values(array_unique(array_map('strval', $data['media_ids'])));
+
+        $succeeded = [];
+        $failed = [];
+        foreach ($uniqueIds as $publicId) {
+            $itemOpId = substr($batchOpId, 0, 75).':'.$publicId;
+            try {
+                $succeeded[] = $this->editorial->mutate(
+                    $event->id,
+                    $publicId,
+                    $actorId,
+                    $itemOpId,
+                    $action,
+                    null,
+                );
+            } catch (RuntimeException $e) {
+                $code = (int) $e->getCode();
+                if ($code < 400 || $code > 599) {
+                    $code = 422;
+                }
+                $failed[] = [
+                    'media_id' => $publicId,
+                    'error' => $e->getMessage(),
+                    'status' => $code,
+                ];
+            }
+        }
+
+        return response()->json([
+            'ok' => $failed === [],
+            'action' => $action,
+            'succeeded' => $succeeded,
+            'failed' => $failed,
+        ]);
+    }
+
     private function baseQuery(int $eventId)
     {
         return DB::table('media')

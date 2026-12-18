@@ -1134,6 +1134,35 @@
   border-color: #4ade80aa;
   box-shadow: 0 0 0 1px #4ade8055;
 }
+.adm-card.is-selected {
+  border-color: #e7c68b;
+  box-shadow: 0 0 0 2px #e7c68b88;
+}
+.adm-badge.select {
+  background: #0d0e14dd;
+  color: #f2e9da;
+}
+.adm-badge.select.is-checked {
+  background: #e7c68b;
+  color: #17121a;
+  border-color: #e7c68b;
+}
+.adm-bulk-bar {
+  position: sticky;
+  bottom: 10px;
+  z-index: 30;
+  margin: 0 12px 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: #141926f2;
+  border: 1px solid #e7c68b66;
+  box-shadow: 0 12px 32px #00000099;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
 .adm-card-busy {
   position: absolute;
   inset: 0;

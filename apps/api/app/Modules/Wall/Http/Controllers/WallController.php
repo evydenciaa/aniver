@@ -431,9 +431,28 @@ class WallController
             'command_id' => ['nullable', 'string', 'max:120'],
             'player_id' => ['required', 'string', 'max:80'],
             'expected_session_id' => ['nullable', 'integer'],
-            'action' => ['required', 'in:pause,resume,skip,mode,clear_cache'],
+            'action' => ['required', 'in:pause,resume,skip,mode,clear_cache,show_now'],
             'payload' => ['nullable', 'array'],
         ]);
+
+        // Fail-closed validation for immediate wall display: ONLY published, approved, visible media may be shown
+        if ($data['action'] === 'show_now') {
+            $targetMediaId = is_string($data['payload']['media_id'] ?? null) ? trim($data['payload']['media_id']) : '';
+            if ($targetMediaId === '' || strlen($targetMediaId) > 40) {
+                return response()->json(['error' => 'missing_media_id'], 422);
+            }
+            $eligible = MediaVisibilityScope::applyPublicVisible(
+                DB::table('media')->join('media_editorial', 'media_editorial.media_id', '=', 'media.id'),
+                $event->id
+            )
+                ->where('media.public_id', $targetMediaId)
+                ->exists();
+
+            if (!$eligible) {
+                return response()->json(['error' => 'media_not_eligible_for_wall'], 422);
+            }
+            $data['payload'] = ['media_id' => $targetMediaId];
+        }
 
         $commandId = (string) ($data['command_id'] ?? $request->header('Idempotency-Key') ?: Str::uuid()->toString());
 

@@ -2,6 +2,7 @@ import React from 'react';
 import {
   AlertTriangle,
   Check,
+  CheckSquare,
   Clock,
   Eye,
   EyeOff,
@@ -11,14 +12,26 @@ import {
   MessageSquare,
   MoreVertical,
   Play,
+  Square,
   Star,
+  Tv,
   Upload,
 } from 'lucide-react';
 import {responsiveMedia} from '../../features/gallery/feed/model.js';
 import {formatDuration, formatSaoPauloCompact, getSenderDisplay, getSenderRoleInfo} from './admin-media-store.js';
 import {ERROR_CODE_LABELS, WA_INTENT_STATE_LABELS, labelOf} from './pt-br-labels.js';
 
-function AdminMediaCardInner({media, busy, confirmedVersion, onQuickAction, onOpenModal}) {
+function AdminMediaCardInner({
+  media,
+  busy,
+  confirmedVersion,
+  selectMode = false,
+  selected = false,
+  onToggleSelect,
+  onQuickAction,
+  onShowOnWall,
+  onOpenModal,
+}) {
   const isVideo = media.type === 'video';
   const asset = responsiveMedia(media, {poster: isVideo, grid: true});
   const durationLabel = isVideo ? formatDuration(media.durationMs) : null;
@@ -29,6 +42,7 @@ function AdminMediaCardInner({media, busy, confirmedVersion, onQuickAction, onOp
   const isFailed = media.processingStatus === 'failed' || media.safetyStatus === 'quarantined';
   const isWa = media.sourceKind === 'whatsapp';
   const isConfirmed = Boolean(confirmedVersion);
+  const canShowOnWall = !media.hidden && media.processingStatus === 'ready' && media.safetyStatus === 'approved' && Boolean(media.publishedAt);
 
   return (
     <article
@@ -38,6 +52,7 @@ function AdminMediaCardInner({media, busy, confirmedVersion, onQuickAction, onOp
         + (media.featured && !media.hidden ? ' is-featured' : '')
         + (isFailed ? ' is-failed' : '')
         + (isConfirmed ? ' is-confirmed' : '')
+        + (selected ? ' is-selected' : '')
       }
       data-testid="admin-media-card"
       data-media-id={media.id}
@@ -53,12 +68,13 @@ function AdminMediaCardInner({media, busy, confirmedVersion, onQuickAction, onOp
         className="adm-card-thumb"
         role="button"
         tabIndex={0}
-        aria-label={`Abrir visualização de ${sender}`}
-        onClick={() => onOpenModal(media.id, 'viewer')}
+        aria-label={selectMode ? `Selecionar mídia de ${sender}` : `Abrir visualização de ${sender}`}
+        onClick={() => (selectMode ? onToggleSelect?.(media.id) : onOpenModal(media.id, 'viewer'))}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
-            onOpenModal(media.id, 'viewer');
+            if (selectMode) onToggleSelect?.(media.id);
+            else onOpenModal(media.id, 'viewer');
           }
         }}
       >
@@ -79,6 +95,11 @@ function AdminMediaCardInner({media, busy, confirmedVersion, onQuickAction, onOp
         )}
 
         <div className="adm-card-top-left">
+          {selectMode && (
+            <span className={'adm-badge select' + (selected ? ' is-checked' : '')} data-testid="card-select-indicator">
+              {selected ? <CheckSquare size={12} /> : <Square size={12} />}
+            </span>
+          )}
           <span
             className={'adm-badge source' + (roleInfo.role === 'own_account' ? ' own' : '')}
             title={roleInfo.fullLabel}
@@ -178,6 +199,20 @@ function AdminMediaCardInner({media, busy, confirmedVersion, onQuickAction, onOp
         >
           <Star size={15} fill={media.featured && !media.hidden ? 'currentColor' : 'none'} />
         </button>
+
+        {onShowOnWall && (
+          <button
+            type="button"
+            className="adm-act-btn"
+            data-testid="card-show-now"
+            disabled={busy || !canShowOnWall}
+            title={canShowOnWall ? 'Exibir agora no telão' : 'Disponível apenas para mídias publicadas e visíveis'}
+            aria-label="Exibir agora no telão"
+            onClick={() => onShowOnWall(media)}
+          >
+            <Tv size={15} />
+          </button>
+        )}
 
         <button
           type="button"

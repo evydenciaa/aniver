@@ -1,5 +1,5 @@
 import React, {useEffect, useRef, useState} from 'react';
-import {Eye, EyeOff, RefreshCw, Send, Star, X} from 'lucide-react';
+import {Eye, EyeOff, RefreshCw, Send, Star, Tv, X} from 'lucide-react';
 import {formatDuration, formatSaoPauloFull, getSenderDisplay, getSenderRoleInfo} from './admin-media-store.js';
 import {ERROR_CODE_LABELS, MEDIA_STATUS_LABELS, WA_INTENT_STATE_LABELS, labelOf} from './pt-br-labels.js';
 
@@ -12,6 +12,7 @@ export function AdminMediaModal({
   templates = [],
   onClose,
   onAction,
+  onShowOnWall,
   onReact,
   onReply,
 }) {
@@ -89,6 +90,17 @@ export function AdminMediaModal({
         </div>
 
         <div className="adm-modal-actions">
+          {onShowOnWall && !media.hidden && media.processingStatus === 'ready' && media.safetyStatus === 'approved' && media.publishedAt && (
+            <button
+              type="button"
+              className="action gold"
+              data-testid="modal-show-now"
+              disabled={busy}
+              onClick={() => onShowOnWall(media)}
+            >
+              <Tv size={16} /> Exibir agora no telão
+            </button>
+          )}
           <button
             type="button"
             className="action gold"
