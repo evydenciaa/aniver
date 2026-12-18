@@ -1442,6 +1442,138 @@ final class PostgreSqlIntegrationTest extends TestCase
         self::assertGreaterThan($byKey['poster_960']['width'], $byKey['poster_960']['height'], 'Portrait video poster must be portrait');
     }
 
+    public function testPhase31To35AttributionIsoTimestampsAndUnifiedCounters(): void
+    {
+        $this->event->update(['access_mode' => 'public_link']);
+        config(['aniver.evogo.allow_from_me' => true]);
+        $jpegBytes = $this->createSyntheticJpegBytes(180, 120);
+        $b64 = base64_encode($jpegBytes);
+
+        // 1. Participant without PushName -> masked senderTag, participant role, groupContext
+        $this->postJson('/api/webhooks/evolution-go', [
+            'event' => 'Message',
+            'instanceId' => 'inst-e2e',
+            'instanceToken' => 'tok-e2e',
+            'data' => [
+                'Info' => [
+                    'ID' => 'WAMID-P3-ANON',
+                    'Chat' => '120363000000000001@g.us',
+                    'Sender' => '5548999993954@s.whatsapp.net',
+                    'IsGroup' => true,
+                    'IsFromMe' => false,
+                ],
+                'Message' => ['imageMessage' => ['mimetype' => 'image/jpeg'], 'base64' => $b64],
+            ],
+        ], ['X-Webhook-Secret' => 'wh-secret-e2e'])->assertOk();
+
+        // 2. Connected phone own account (IsFromMe=true)
+        $this->postJson('/api/webhooks/evolution-go', [
+            'event' => 'Message',
+            'instanceId' => 'inst-e2e',
+            'instanceToken' => 'tok-e2e',
+            'data' => [
+                'Info' => [
+                    'ID' => 'WAMID-P3-OWN',
+                    'Chat' => '120363000000000001@g.us',
+                    'Sender' => '5548999991111@s.whatsapp.net',
+                    'PushName' => 'Celular Festa',
+                    'IsGroup' => true,
+                    'IsFromMe' => true,
+                ],
+                'Message' => ['imageMessage' => ['mimetype' => 'image/jpeg'], 'base64' => $b64],
+            ],
+        ], ['X-Webhook-Secret' => 'wh-secret-e2e'])->assertOk();
+
+        // 3. Unpublished featured item MUST NOT inflate admin featured counter or featured tab!
+        $inbox3 = DB::table('inbox_messages')->insertGetId([
+            'event_id' => $this->event->id,
+            'provider' => 'evolution_go',
+            'instance_id' => 'inst-e2e',
+            'group_id' => '120363000000000001@g.us',
+            'message_id' => 'WAMID-P3-UNPUB',
+            'participant' => '5548999992222@s.whatsapp.net',
+            'kind' => 'image',
+            'received_at' => now(),
+            'status' => 'queued',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $src3 = DB::table('media_sources')->insertGetId([
+            'event_id' => $this->event->id,
+            'kind' => 'whatsapp',
+            'whatsapp_inbox_id' => $inbox3,
+            'created_at' => now(),
+        ]);
+        $unpubId = DB::table('media')->insertGetId([
+            'public_id' => '01unpubfeat000000000000001',
+            'event_id' => $this->event->id,
+            'source_id' => $src3,
+            'media_type' => 'image',
+            'storage_key' => 'pending/unpub',
+            'processing_status' => 'queued',
+            'safety_status' => 'pending',
+            'active_generation' => 1,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        DB::table('media_editorial')->insert([
+            'media_id' => $unpubId,
+            'hidden' => false,
+            'featured' => true,
+            'feature_sequence' => 999,
+            'revision' => 0,
+            'updated_at' => now(),
+        ]);
+
+        // Feature one published item
+        $pubMedia = DB::table('media')->whereNotNull('published_sequence')->orderBy('id')->first();
+        $this->actingAs($this->admin)
+            ->postJson('/api/admin/media/'.$pubMedia->public_id.'/feature', ['expected_revision' => 0])
+            ->assertOk();
+
+        // Verify admin attribution + strict RFC3339 timestamps (T separator) + zero raw phone leak in public
+        $adminItems = $this->actingAs($this->admin)->getJson('/api/admin/media?tab=published')->assertOk()->json('items');
+        self::assertCount(2, $adminItems);
+        $byRole = [];
+        foreach ($adminItems as $it) {
+            $byRole[$it['senderRole']] = $it;
+            self::assertMatchesRegularExpression('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/', (string) $it['timestamps']['receivedAt']);
+            self::assertMatchesRegularExpression('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/', (string) $it['publishedAt']);
+        }
+        self::assertArrayHasKey('participant', $byRole);
+        self::assertSame('••3954', $byRole['participant']['senderTag']);
+        self::assertSame('Grupo autorizado', $byRole['participant']['groupContext']);
+        self::assertArrayHasKey('own_account', $byRole);
+        self::assertTrue((bool) $byRole['own_account']['senderFromMe']);
+
+        // Verify unified counters match 1:1 across Diagnostics, Admin featured tab, Public gallery, and Public changes!
+        $diag = $this->actingAs($this->admin)->getJson('/api/admin/diagnostics')->assertOk()->json('media');
+        $adminFeat = $this->actingAs($this->admin)->getJson('/api/admin/media?tab=featured')->assertOk()->json('items');
+        $pubGal = $this->getJson('/api/public/gallery/media?limit=24')->assertOk()->json();
+        $pubChanges = $this->getJson('/api/public/changes?after=0&limit=50')->assertOk()->json();
+
+        self::assertSame(2, (int) $diag['published']);
+        self::assertSame(1, (int) $diag['featured'], 'Unpublished featured item must NOT be counted');
+        self::assertCount(1, $adminFeat);
+        self::assertSame(2, (int) $pubGal['total']);
+        self::assertSame(2, (int) $pubGal['counts']['all']);
+        self::assertSame(1, (int) $pubGal['counts']['featured']);
+        self::assertSame(2, (int) $pubChanges['counts']['all']);
+        self::assertSame(1, (int) $pubChanges['counts']['featured']);
+
+        // Public projection NEVER leaks senderTag, groupContext, or phone
+        $pubRaw = json_encode($pubGal);
+        self::assertStringNotContainsString('3954', (string) $pubRaw);
+        self::assertStringNotContainsString('Celular Festa', (string) $pubRaw);
+        self::assertStringNotContainsString('Grupo autorizado', (string) $pubRaw);
+
+        // Audit logs include operator username + strict ISO-8601 created_at
+        $auditRes = $this->actingAs($this->admin)->getJson('/api/admin/audit-logs?category=editorial')->assertOk()->json('logs');
+        self::assertNotEmpty($auditRes);
+        self::assertSame('admin_e2e', $auditRes[0]['actor_username']);
+        self::assertMatchesRegularExpression('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/', (string) $auditRes[0]['created_at']);
+    }
+
     private function createSyntheticJpegBytes(int $w, int $h): string
     {
         $im = imagecreatetruecolor($w, $h);

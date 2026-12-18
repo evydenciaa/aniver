@@ -1,6 +1,6 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {Eye, EyeOff, RefreshCw, Send, Star, X} from 'lucide-react';
-import {formatDuration, formatSaoPauloFull, getSenderDisplay} from './admin-media-store.js';
+import {formatDuration, formatSaoPauloFull, getSenderDisplay, getSenderRoleInfo} from './admin-media-store.js';
 import {ERROR_CODE_LABELS, MEDIA_STATUS_LABELS, WA_INTENT_STATE_LABELS, labelOf} from './pt-br-labels.js';
 
 const QUICK_EMOJIS = ['📸', '🕒', '❤️', '👍', '🎉'];
@@ -37,6 +37,7 @@ export function AdminMediaModal({
   if (!media) return null;
 
   const sender = getSenderDisplay(media);
+  const roleInfo = getSenderRoleInfo(media);
   const ts = media.timestamps || {};
   const durationLabel = media.type === 'video' ? formatDuration(media.durationMs) : null;
 
@@ -57,7 +58,7 @@ export function AdminMediaModal({
               {media.hidden ? 'Ocultada' : media.featured ? 'Destaque' : labelOf(MEDIA_STATUS_LABELS, media.processingStatus)}
             </h2>
             <p className="small muted">
-              {sender} · {media.sourceKind === 'whatsapp' ? 'WhatsApp' : 'Envio da câmera'}
+              {sender} · {roleInfo.fullLabel}
             </p>
           </div>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Fechar">
@@ -73,10 +74,12 @@ export function AdminMediaModal({
 
         <div className="admin-row-wrap">
           <span className="state-pill">
-            {media.sourceKind === 'whatsapp' ? 'WhatsApp' : 'Envio da câmera'}
+            {roleInfo.badgeLabel}
           </span>
-          {media.senderFromMe && <span className="state-pill" data-s="published">próprio celular</span>}
-          <span className="state-pill">Versão #{media.editorialRevision ?? 0}</span>
+          {media.senderFromMe && <span className="state-pill" data-s="published">Conta própria</span>}
+          <span className="state-pill" data-testid="modal-confirmed-version">
+            Rev #{media.editorialRevision ?? 0} · Pub v{media.version ?? 0}
+          </span>
           {media.width && media.height && <span className="state-pill">{media.width}×{media.height}</span>}
           {media.reactionState && (
             <span className="state-pill" data-s={media.reactionState === 'sent' ? 'published' : media.reactionState === 'failed' ? 'failed' : 'processing'}>
@@ -119,6 +122,8 @@ export function AdminMediaModal({
           <dl className="adm-dl">
             <dt>Enviado por</dt>
             <dd>{sender}</dd>
+            <dt>Origem / Papel</dt>
+            <dd>{roleInfo.fullLabel}</dd>
             {media.originalFilename && (
               <>
                 <dt>Nome do arquivo</dt>

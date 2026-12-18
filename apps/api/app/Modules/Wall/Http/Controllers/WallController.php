@@ -4,9 +4,11 @@ declare(strict_types=1);
 namespace App\Modules\Wall\Http\Controllers;
 
 use App\Modules\Media\Services\ProjectionBuilder;
+use App\Modules\Media\Support\MediaVisibilityScope;
 use App\Modules\Operations\Models\Event;
 use App\Modules\Operations\Services\EventCacheService;
 use App\Modules\Operations\Services\SafeQueueDispatcher;
+use App\Modules\Operations\Support\TimestampFormatter;
 use App\Modules\Publication\Jobs\DispatchOutboxJob;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -62,14 +64,10 @@ class WallController
                 $watermark = (int) (DB::table('event_counters')->where('event_id', $eventId)->value('last_change_seq') ?? 0);
                 $settings = DB::table('wall_settings')->where('event_id', $eventId)->first();
 
-                $rows = DB::table('media')
-                    ->join('media_editorial', 'media_editorial.media_id', '=', 'media.id')
-                    ->where('media.event_id', $eventId)
-                    ->whereNotNull('media.published_sequence')
-                    ->whereNotNull('media.first_published_at')
-                    ->where('media.processing_status', 'ready')
-                    ->where('media.safety_status', 'approved')
-                    ->where('media_editorial.hidden', false)
+                $rows = MediaVisibilityScope::applyPublicVisible(
+                    DB::table('media')->join('media_editorial', 'media_editorial.media_id', '=', 'media.id'),
+                    $eventId
+                )
                     ->orderByDesc('media.published_sequence')
                     ->limit(500)
                     ->select([
@@ -312,7 +310,7 @@ class WallController
                     'player_id' => $s->player_id,
                     'session_epoch' => (int) $s->session_epoch,
                     'heartbeat_seq' => (int) $s->heartbeat_seq,
-                    'last_seen_at' => (string) $s->last_seen_at,
+                    'last_seen_at' => TimestampFormatter::toIso8601($s->last_seen_at),
                     'age_seconds' => $ageSec,
                     'health' => $health,
                     'current_media_id' => $s->current_media_id,
@@ -324,7 +322,17 @@ class WallController
             ->where('event_id', $event->id)
             ->orderByDesc('id')
             ->limit(10)
-            ->get(['command_id', 'player_id', 'action', 'status', 'acknowledged_at', 'created_at']);
+            ->get(['command_id', 'player_id', 'action', 'payload_json', 'status', 'acknowledged_at', 'created_at'])
+            ->map(static fn ($c) => [
+                'command_id' => (string) $c->command_id,
+                'player_id' => (string) $c->player_id,
+                'action' => (string) $c->action,
+                'payload' => $c->payload_json ? json_decode((string) $c->payload_json, true) : null,
+                'status' => (string) $c->status,
+                'acknowledged_at' => TimestampFormatter::toIso8601($c->acknowledged_at),
+                'created_at' => TimestampFormatter::toIso8601($c->created_at),
+            ])
+            ->values();
 
         return response()->json([
             'desired' => $settings,

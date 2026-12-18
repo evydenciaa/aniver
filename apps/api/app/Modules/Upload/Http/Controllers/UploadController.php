@@ -6,6 +6,7 @@ namespace App\Modules\Upload\Http\Controllers;
 use App\Modules\Media\Services\ProjectionBuilder;
 use App\Modules\Media\Services\StorageService;
 use App\Modules\Operations\Models\Event;
+use App\Modules\Operations\Support\TimestampFormatter;
 use App\Modules\Upload\Services\UploadService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -307,7 +308,17 @@ class UploadController
         }
 
         return response()->json([
-            'batches' => $query->get(['public_id as id', 'policy', 'state', 'declared_files', 'declared_bytes', 'created_at']),
+            'batches' => $query
+                ->get(['public_id as id', 'policy', 'state', 'declared_files', 'declared_bytes', 'created_at'])
+                ->map(static fn ($b) => [
+                    'id' => (string) $b->id,
+                    'policy' => (string) $b->policy,
+                    'state' => (string) $b->state,
+                    'declared_files' => (int) $b->declared_files,
+                    'declared_bytes' => (int) $b->declared_bytes,
+                    'created_at' => TimestampFormatter::toIso8601($b->created_at),
+                ])
+                ->values(),
         ]);
     }
 

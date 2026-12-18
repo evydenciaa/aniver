@@ -31,17 +31,28 @@ export function computeGridColumns(width) {
   return 2;
 }
 
+function parseTimestamp(value) {
+  if (!value) return null;
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value;
+  let str = String(value).trim();
+  if (!str) return null;
+  // Normalize legacy Postgres "YYYY-MM-DD HH:MM:SS+00" for WebKit/Safari compatibility
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/.test(str)) {
+    str = str.replace(' ', 'T').replace(/([+-]\d{2})$/, '$1:00');
+  }
+  const d = new Date(str);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
 export function formatSaoPauloCompact(iso) {
-  if (!iso) return '—';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '—';
+  const d = parseTimestamp(iso);
+  if (!d) return '—';
   return compactFmt.format(d).replace(',', '');
 }
 
 export function formatSaoPauloFull(iso) {
-  if (!iso) return 'Não informado';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return 'Não informado';
+  const d = parseTimestamp(iso);
+  if (!d) return 'Não informado';
   return fullFmt.format(d).replace(',', '');
 }
 
@@ -60,12 +71,43 @@ export function getSenderDisplay(item) {
     if (item.senderName && String(item.senderName).trim() !== '') {
       return String(item.senderName).trim();
     }
-    return item.senderFromMe ? 'Próprio celular' : 'WhatsApp';
+    if (item.senderFromMe || item.senderRole === 'own_account') {
+      return 'Próprio celular';
+    }
+    if (item.senderTag && String(item.senderTag).trim() !== '') {
+      return `Participante ${String(item.senderTag).trim()}`;
+    }
+    return 'WhatsApp';
   }
   if (item.senderName && String(item.senderName).trim() !== '') {
     return String(item.senderName).trim();
   }
   return 'Envio da câmera';
+}
+
+export function getSenderRoleInfo(item) {
+  if (!item) return {role: 'unknown', badgeLabel: 'Mídia', fullLabel: 'Origem desconhecida'};
+  const isWa = item.sourceKind === 'whatsapp';
+  if (isWa && (item.senderFromMe || item.senderRole === 'own_account')) {
+    return {
+      role: 'own_account',
+      badgeLabel: 'Conta própria',
+      fullLabel: item.groupContext ? `${item.groupContext} · Conta própria` : 'Conta própria (WhatsApp)',
+    };
+  }
+  if (isWa) {
+    return {
+      role: 'participant',
+      badgeLabel: 'Grupo WA',
+      fullLabel: item.groupContext ? `${item.groupContext} · Participante` : 'Participante (WhatsApp)',
+    };
+  }
+  const opUser = item.operatorUsername ? `@${item.operatorUsername}` : '';
+  return {
+    role: 'operator',
+    badgeLabel: 'Operador',
+    fullLabel: opUser ? `Operador ${opUser} (Câmera)` : 'Operador (Envio da câmera)',
+  };
 }
 
 export function matchesAdminTab(item, activeTab = 'all') {
@@ -74,7 +116,7 @@ export function matchesAdminTab(item, activeTab = 'all') {
     case 'published':
       return Boolean(item.publishedAt) && item.processingStatus === 'ready' && item.safetyStatus === 'approved' && !item.hidden;
     case 'featured':
-      return Boolean(item.featured) && !item.hidden;
+      return Boolean(item.publishedAt) && item.processingStatus === 'ready' && item.safetyStatus === 'approved' && Boolean(item.featured) && !item.hidden;
     case 'hidden':
       return Boolean(item.hidden);
     case 'processing':
@@ -84,6 +126,19 @@ export function matchesAdminTab(item, activeTab = 'all') {
     default:
       return true;
   }
+}
+
+export function isIncomingStale(oldItem, incomingItem) {
+  if (!oldItem || !incomingItem || oldItem.id !== incomingItem.id) return false;
+  const oldRev = Number(oldItem.editorialRevision) || 0;
+  const incRev = Number(incomingItem.editorialRevision) || 0;
+  if (incRev < oldRev) return true;
+  if (incRev === oldRev) {
+    const oldVer = Number(oldItem.version) || 0;
+    const incVer = Number(incomingItem.version) || 0;
+    if (incVer < oldVer) return true;
+  }
+  return false;
 }
 
 export function isAdminItemUnchanged(a, b) {
@@ -115,20 +170,23 @@ export function mergeAdminItems(existing, incoming, mode = 'replace') {
   const next = Array.isArray(incoming) ? incoming : [];
   const prevById = new Map(prev.map((item) => [item.id, item]));
 
-  const reuseOrNew = (item) => {
+  const reuseOrNew = (item, guardMonotonic = false) => {
     const old = prevById.get(item.id);
+    if (old && guardMonotonic && isIncomingStale(old, item)) {
+      return old;
+    }
     return old && isAdminItemUnchanged(old, item) ? old : item;
   };
 
   if (mode === 'replace') {
-    return next.map(reuseOrNew);
+    return next.map((item) => reuseOrNew(item, false));
   }
 
   if (mode === 'append') {
     const out = prev.slice();
     const indexById = new Map(out.map((item, idx) => [item.id, idx]));
     for (const item of next) {
-      const resolved = reuseOrNew(item);
+      const resolved = reuseOrNew(item, true);
       const idx = indexById.get(item.id);
       if (idx === undefined) {
         indexById.set(item.id, out.length);
@@ -141,7 +199,7 @@ export function mergeAdminItems(existing, incoming, mode = 'replace') {
   }
 
   if (mode === 'prepend') {
-    const incomingById = new Map(next.map((item) => [item.id, reuseOrNew(item)]));
+    const incomingById = new Map(next.map((item) => [item.id, reuseOrNew(item, true)]));
     const brandNew = [];
     for (const item of next) {
       if (!prevById.has(item.id)) {
@@ -153,7 +211,7 @@ export function mergeAdminItems(existing, incoming, mode = 'replace') {
     return [...brandNew, ...updatedPrev];
   }
 
-  return next.map(reuseOrNew);
+  return next.map((item) => reuseOrNew(item, false));
 }
 
 /**
@@ -199,8 +257,9 @@ export function replaceAdminItem(items, freshItem, activeTab = 'all') {
       next.push(item);
       continue;
     }
-    if (matchesAdminTab(freshItem, activeTab)) {
-      next.push(isAdminItemUnchanged(item, freshItem) ? item : freshItem);
+    const chosen = isIncomingStale(item, freshItem) ? item : freshItem;
+    if (matchesAdminTab(chosen, activeTab)) {
+      next.push(isAdminItemUnchanged(item, chosen) ? item : chosen);
     }
   }
   return next;

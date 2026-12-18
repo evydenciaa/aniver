@@ -91,6 +91,7 @@ export default function AdminPage() {
   const [nextCursorId, setNextCursorId] = useState(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [pendingIds, setPendingIds] = useState(() => new Set());
+  const [confirmedMap, setConfirmedMap] = useState(() => new Map());
   const [modalState, setModalState] = useState(null); // { id, mode }
 
   // Operational & section-specific states
@@ -118,6 +119,7 @@ export default function AdminPage() {
   const mediaAbortRef = useRef(null);
   const pollInFlightRef = useRef(false);
   const pendingIdsRef = useRef(new Set());
+  const confirmTimersRef = useRef(new Map());
   const itemsRef = useRef([]);
   const toastTimerRef = useRef(null);
 
@@ -363,7 +365,31 @@ export default function AdminPage() {
     } catch {}
   }, [tab]);
 
-  // Quick 1-click moderation with per-media double-click lock, CAS receipt, 409 recovery, and Undo toast
+  const markConfirmed = useCallback((mediaId, revision, publicVersion, action) => {
+    const prevTimer = confirmTimersRef.current.get(mediaId);
+    if (prevTimer) clearTimeout(prevTimer);
+    setConfirmedMap((prev) => {
+      const next = new Map(prev);
+      next.set(mediaId, {
+        revision: Number(revision) || 0,
+        publicVersion: Number(publicVersion) || 0,
+        action,
+      });
+      return next;
+    });
+    const t = setTimeout(() => {
+      confirmTimersRef.current.delete(mediaId);
+      setConfirmedMap((prev) => {
+        if (!prev.has(mediaId)) return prev;
+        const next = new Map(prev);
+        next.delete(mediaId);
+        return next;
+      });
+    }, 4500);
+    confirmTimersRef.current.set(mediaId, t);
+  }, []);
+
+  // Quick 1-click moderation with per-media double-click lock, CAS receipt, visual version confirmation, 409 recovery, and Undo toast
   const handleMediaAction = useCallback(async (media, action, overrideRevision = null) => {
     const id = typeof media === 'string' ? media : media?.id;
     if (!id || pendingIdsRef.current.has(id)) return;
@@ -386,24 +412,26 @@ export default function AdminPage() {
       });
 
       setItems((prev) => applyEditorialReceipt(prev, receipt, tab));
+      markConfirmed(id, receipt.revision, receipt.public_version, action);
       void loadDiagnostics();
 
+      const verTag = `rev #${receipt.revision}`;
       if (action === 'hide') {
         showToast(
-          'Mídia ocultada da galeria e do telão.',
+          `Mídia ocultada da galeria e do telão (${verTag}).`,
           {mediaId: id, revision: Number(receipt.revision)},
           6000
         );
       } else if (action === 'restore') {
-        showToast('Mídia restaurada na galeria e no telão.');
+        showToast(`Mídia restaurada na galeria e no telão (${verTag}).`);
       } else if (action === 'feature') {
-        showToast('Mídia destacada na galeria e no telão.');
+        showToast(`Mídia destacada na galeria e no telão (${verTag}).`);
       } else if (action === 'unfeature') {
-        showToast('Destaque retirado.');
+        showToast(`Destaque retirado (${verTag}).`);
       } else if (action === 'reprocess') {
-        showToast('Reprocessamento solicitado.');
+        showToast(`Reprocessamento solicitado (${verTag}).`);
       } else {
-        showToast(`Ação "${labelOf(ACTION_LABELS, action)}" aplicada.`);
+        showToast(`Ação "${labelOf(ACTION_LABELS, action)}" aplicada (${verTag}).`);
       }
     } catch (e) {
       if (e?.status === 409) {
@@ -418,7 +446,7 @@ export default function AdminPage() {
       pendingIdsRef.current.delete(id);
       setPendingIds(new Set(pendingIdsRef.current));
     }
-  }, [tab, loadDiagnostics, refreshSingleMedia, showToast]);
+  }, [tab, loadDiagnostics, markConfirmed, refreshSingleMedia, showToast]);
 
   const handleUndoHide = useCallback(() => {
     const u = toast?.undo;
@@ -667,6 +695,7 @@ export default function AdminPage() {
               items={items}
               scrollRef={scrollRef}
               pendingIds={pendingIds}
+              confirmedMap={confirmedMap}
               hasMore={hasMore}
               loadingMore={loadingMore}
               onLoadMore={loadMoreMedia}

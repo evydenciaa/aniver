@@ -11,6 +11,7 @@ export function AdminMediaGrid({
   items,
   scrollRef,
   pendingIds,
+  confirmedMap,
   hasMore,
   loadingMore,
   onLoadMore,
@@ -120,6 +121,7 @@ export function AdminMediaGrid({
                   key={media.id}
                   media={media}
                   busy={Boolean(pendingIds?.has(media.id))}
+                  confirmedVersion={confirmedMap?.get(media.id) ?? null}
                   onQuickAction={onQuickAction}
                   onOpenModal={onOpenModal}
                 />

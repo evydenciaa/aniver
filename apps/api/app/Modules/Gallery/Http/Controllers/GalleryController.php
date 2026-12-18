@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace App\Modules\Gallery\Http\Controllers;
 
 use App\Modules\Media\Services\ProjectionBuilder;
+use App\Modules\Media\Support\MediaVisibilityScope;
 use App\Modules\Operations\Services\EventCacheService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -59,20 +60,18 @@ class GalleryController
             $snapshot = DB::transaction(function () use ($eventId, $type, $limit, $cursorSeq): array {
                 $watermark = (int) (DB::table('event_counters')->where('event_id', $eventId)->value('last_change_seq') ?? 0);
 
-                $base = DB::table('media')
-                    ->join('media_editorial', 'media_editorial.media_id', '=', 'media.id')
-                    ->where('media.event_id', $eventId)
-                    ->whereNotNull('media.published_sequence')
-                    ->whereNotNull('media.first_published_at')
-                    ->where('media.processing_status', 'ready')
-                    ->where('media.safety_status', 'approved')
-                    ->where('media_editorial.hidden', false);
+                $base = MediaVisibilityScope::applyPublicVisible(
+                    DB::table('media')->join('media_editorial', 'media_editorial.media_id', '=', 'media.id'),
+                    $eventId
+                );
+
+                $counts = MediaVisibilityScope::publicCounts($eventId);
 
                 if ($type !== 'all') {
                     $base->where('media.media_type', $type);
                 }
 
-                $total = (int) (clone $base)->count();
+                $total = $type === 'image' ? $counts['image'] : ($type === 'video' ? $counts['video'] : $counts['all']);
 
                 if ($cursorSeq !== null) {
                     $base->where('media.published_sequence', '<', $cursorSeq);
@@ -111,6 +110,7 @@ class GalleryController
                 return [
                     'watermark' => $watermark,
                     'total' => $total,
+                    'counts' => $counts,
                     'has_more' => $hasMore,
                     'next_cursor' => $nextCursor,
                     'items' => $this->projections->buildMany($slice),
@@ -271,10 +271,23 @@ class GalleryController
         }
 
         if ($after >= $wm && $wm > 0) {
+            $countsKey = "g_counts_json:{$eventId}:{$wm}";
+            $slug = (string) ($event['slug'] ?? config('aniver.event_slug', 'aniver-2026'));
+            $countsJson = $this->eventCache->getRaw($countsKey);
+            if ($countsJson === null) {
+                $epochBefore = $this->eventCache->epochForSlug($slug);
+                $counts = MediaVisibilityScope::publicCounts($eventId);
+                $countsJson = (string) json_encode($counts, JSON_UNESCAPED_UNICODE);
+                $this->eventCache->putRawIfFresh($countsKey, $slug, $epochBefore, $countsJson, 60);
+            } else {
+                $counts = json_decode($countsJson, true) ?: MediaVisibilityScope::publicCounts($eventId);
+            }
+
             return response()->json([
                 'resync_required' => false,
                 'watermark' => $wm,
                 'latest_watermark' => $wm,
+                'counts' => $counts,
                 'has_more' => false,
                 'changes' => [],
             ])->withHeaders([
@@ -324,11 +337,13 @@ class GalleryController
                 ])->all();
 
                 $nextWatermark = $slice->isNotEmpty() ? (int) $slice->last()->change_sequence : $watermark;
+                $counts = MediaVisibilityScope::publicCounts($eventId);
 
                 return [
                     'resync_required' => false,
                     'watermark' => $nextWatermark,
                     'latest_watermark' => $watermark,
+                    'counts' => $counts,
                     'has_more' => $hasMore,
                     'changes' => $changes,
                 ];

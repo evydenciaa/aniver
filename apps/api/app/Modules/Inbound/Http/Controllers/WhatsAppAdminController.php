@@ -7,6 +7,7 @@ use App\Modules\Inbound\Jobs\SendWhatsAppOutboundJob;
 use App\Modules\Media\Services\ProjectionBuilder;
 use App\Modules\Operations\Models\Event;
 use App\Modules\Operations\Services\SafeQueueDispatcher;
+use App\Modules\Operations\Support\TimestampFormatter;
 use App\Modules\WhatsApp\EvolutionGo\Contract;
 use App\Modules\WhatsApp\EvolutionGo\EvolutionGoClient;
 use Illuminate\Http\JsonResponse;
@@ -55,6 +56,9 @@ class WhatsAppAdminController
                 'inbox_messages.kind',
                 'inbox_messages.from_me',
                 'inbox_messages.sender_name',
+                'inbox_messages.participant',
+                'inbox_messages.sender_alt',
+                'inbox_messages.group_id',
                 'inbox_messages.provider_sent_at',
                 'inbox_messages.text_body',
                 'inbox_messages.caption',
@@ -91,16 +95,31 @@ class WhatsAppAdminController
             }
             $intent = $latestIntents[(int) $r->id] ?? null;
 
+            $isFromMe = (bool) ($r->from_me ?? false);
+            $senderTag = null;
+            if (!$isFromMe) {
+                $rawId = (is_string($r->sender_alt) && $r->sender_alt !== '')
+                    ? $r->sender_alt
+                    : (is_string($r->participant) ? $r->participant : '');
+                $digits = preg_replace('/\D+/', '', explode('@', $rawId)[0] ?? '');
+                if (is_string($digits) && strlen($digits) >= 4) {
+                    $senderTag = '••'.substr($digits, -4);
+                }
+            }
+
             return [
                 'id' => (int) $r->id,
                 'kind' => (string) $r->kind,
-                'from_me' => (bool) ($r->from_me ?? false),
+                'from_me' => $isFromMe,
+                'sender_role' => $isFromMe ? 'own_account' : 'participant',
                 'sender_name' => $r->sender_name,
-                'provider_sent_at' => $r->provider_sent_at ? (string) $r->provider_sent_at : null,
+                'sender_tag' => $senderTag,
+                'group_context' => !empty($r->group_id) ? 'Grupo autorizado' : null,
+                'provider_sent_at' => TimestampFormatter::toIso8601($r->provider_sent_at),
                 'text_body' => $r->text_body,
                 'caption' => $r->caption,
                 'quoted_message_id' => $r->quoted_message_id,
-                'received_at' => (string) $r->received_at,
+                'received_at' => TimestampFormatter::toIso8601($r->received_at),
                 'status' => (string) $r->status,
                 'media_id' => $r->media_public_id,
                 'media_hidden' => (bool) ($r->media_hidden ?? false),
@@ -112,7 +131,7 @@ class WhatsAppAdminController
                     'emoji' => $intent->emoji,
                     'preview_text' => $intent->preview_text,
                     'state' => (string) $intent->state,
-                    'sent_at' => $intent->sent_at ? (string) $intent->sent_at : null,
+                    'sent_at' => TimestampFormatter::toIso8601($intent->sent_at),
                 ] : null,
             ];
         })->values();
@@ -160,7 +179,24 @@ class WhatsAppAdminController
                 'inbox_messages.kind as inbox_kind',
                 'media.public_id as media_id',
             ])
-            ->get();
+            ->get()
+            ->map(static fn ($it) => [
+                'id' => (int) $it->id,
+                'inbox_id' => (int) $it->inbox_id,
+                'purpose' => (string) $it->purpose,
+                'kind' => (string) $it->kind,
+                'emoji' => $it->emoji,
+                'preview_text' => $it->preview_text,
+                'state' => (string) $it->state,
+                'attempts' => (int) $it->attempts,
+                'last_error' => $it->last_error,
+                'provider_message_id' => $it->provider_message_id,
+                'sent_at' => TimestampFormatter::toIso8601($it->sent_at),
+                'created_at' => TimestampFormatter::toIso8601($it->created_at),
+                'inbox_kind' => $it->inbox_kind,
+                'media_id' => $it->media_id,
+            ])
+            ->values();
 
         return response()->json([
             'intents' => $rows,

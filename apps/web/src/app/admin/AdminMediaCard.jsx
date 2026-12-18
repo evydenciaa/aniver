@@ -1,5 +1,7 @@
 import React from 'react';
 import {
+  AlertTriangle,
+  Check,
   Clock,
   Eye,
   EyeOff,
@@ -11,21 +13,22 @@ import {
   Play,
   Star,
   Upload,
-  AlertTriangle,
 } from 'lucide-react';
 import {responsiveMedia} from '../../features/gallery/feed/model.js';
-import {formatDuration, formatSaoPauloCompact, getSenderDisplay} from './admin-media-store.js';
+import {formatDuration, formatSaoPauloCompact, getSenderDisplay, getSenderRoleInfo} from './admin-media-store.js';
 import {ERROR_CODE_LABELS, WA_INTENT_STATE_LABELS, labelOf} from './pt-br-labels.js';
 
-function AdminMediaCardInner({media, busy, onQuickAction, onOpenModal}) {
+function AdminMediaCardInner({media, busy, confirmedVersion, onQuickAction, onOpenModal}) {
   const isVideo = media.type === 'video';
   const asset = responsiveMedia(media, {poster: isVideo, grid: true});
   const durationLabel = isVideo ? formatDuration(media.durationMs) : null;
   const sender = getSenderDisplay(media);
+  const roleInfo = getSenderRoleInfo(media);
   const receivedLabel = formatSaoPauloCompact(media.timestamps?.receivedAt || media.createdAt);
   const isProcessing = ['received', 'downloading', 'queued', 'processing', 'retrying'].includes(media.processingStatus);
   const isFailed = media.processingStatus === 'failed' || media.safetyStatus === 'quarantined';
   const isWa = media.sourceKind === 'whatsapp';
+  const isConfirmed = Boolean(confirmedVersion);
 
   return (
     <article
@@ -34,13 +37,16 @@ function AdminMediaCardInner({media, busy, onQuickAction, onOpenModal}) {
         + (media.hidden ? ' is-hidden' : '')
         + (media.featured && !media.hidden ? ' is-featured' : '')
         + (isFailed ? ' is-failed' : '')
+        + (isConfirmed ? ' is-confirmed' : '')
       }
       data-testid="admin-media-card"
       data-media-id={media.id}
       data-hidden={String(Boolean(media.hidden))}
       data-featured={String(Boolean(media.featured))}
       data-revision={String(media.editorialRevision ?? 0)}
+      data-confirmed-revision={confirmedVersion ? String(confirmedVersion.revision) : ''}
       data-source={media.sourceKind || 'unknown'}
+      data-sender-role={roleInfo.role}
       data-type={media.type}
     >
       <div
@@ -73,8 +79,11 @@ function AdminMediaCardInner({media, busy, onQuickAction, onOpenModal}) {
         )}
 
         <div className="adm-card-top-left">
-          <span className="adm-badge source" title={isWa ? 'Recebido pelo WhatsApp' : 'Enviado pela câmera'}>
-            {isWa ? 'WhatsApp' : <><Upload size={10} /> Câmera</>}
+          <span
+            className={'adm-badge source' + (roleInfo.role === 'own_account' ? ' own' : '')}
+            title={roleInfo.fullLabel}
+          >
+            {isWa ? roleInfo.badgeLabel : <><Upload size={10} /> {roleInfo.badgeLabel}</>}
           </span>
           {isVideo && (
             <span className="adm-badge video" data-testid="card-duration">
@@ -84,6 +93,15 @@ function AdminMediaCardInner({media, busy, onQuickAction, onOpenModal}) {
         </div>
 
         <div className="adm-card-top-right">
+          {isConfirmed && (
+            <span
+              className="adm-badge ok"
+              data-testid="card-confirmed-badge"
+              title={`Confirmado pelo servidor (revisão #${confirmedVersion.revision} · versão pública v${confirmedVersion.publicVersion})`}
+            >
+              <Check size={10} /> v{confirmedVersion.revision}
+            </span>
+          )}
           {media.featured && !media.hidden && (
             <span className="adm-badge star" title="Destaque ativo">
               <Star size={11} fill="currentColor" />
