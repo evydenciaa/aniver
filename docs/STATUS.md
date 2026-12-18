@@ -1,6 +1,6 @@
-# Estado atual V17 (Homologado — Aguardando Autorização para Produção) — 2026-12-18
+# Estado atual V17 — 2026-12-18
 
-**Produção ao vivo na VPS (`aniver-prod`) permanece intocada na V16 (`1b51c44`, `11/11` containers saudáveis)** até autorização explícita para rollout. **O pacote de confiabilidade, performance e moderação V17 (`fix/reliability-hardening-v17`, PR #2) está 100% concluído, aprovado em CI Linux `5/5` (`50303205687`) e homologado em `aniver-hml` (`127.0.0.1:18080`, `EVOGO_DRY_RUN=true`) com recomendação objetiva: `GO` para promoção controlada em `aniver-prod`.**
+**Produção ao vivo na VPS (`aniver-prod`, atualizada com o release V17 `e762f59` / tag `v1.0.0-v17`, `12/12` containers saudáveis, `~337 MiB` RAM total)**: `https://foto.etijucas.com.br/`, `https://foto.etijucas.com.br/admin` e `https://foto.etijucas.com.br/tela` publicados com TLS válido via Caddy, **hardening completo de confiabilidade, concorrência, cache e vídeo vertical (`720×1280`)**, **split `worker-realtime` (somente rede interna) + `worker-whatsapp` (egress isolado)**, **autorização TUS na borda (`HTTP 401` em `PATCH`/`DELETE` anônimos)**, **calibração medida de cgroups (`0 MiB` líquidos de RAM)**, **Central de Moderação com `show_now`, ações coletivas opt-in e selo de versão confirmada (`✓ vN`)**, **Evolution Go `0.7.3` conectado (`0 failed_jobs`, `8/8` filas zeradas)** e todos os serviços vizinhos intocados sem reinício.
 
 ## O que entra no release V17 (`8187b14` .. `123b5cd`, PR #2) — Confiabilidade, Performance & Central de Moderação
 - **Fase 1 — Reprodução, Integridade & Concorrência**:
@@ -19,20 +19,14 @@
   - **Contadores unificados & confirmação por versão**: `MediaVisibilityScope` unifica filtros e contadores públicos/admin (`/api/public/changes` passa a devolver `counts` autoritativos); cada card exibe badge confirmado pelo servidor (`✓ v{rev}`) com guarda monotônica anti-poll stale (`isIncomingStale`).
   - **Ações coletivas & exibição imediata no telão**: `show_now` fail-closed (`POST /api/admin/wall/commands`, `202` em mídia elegível / `422` em oculta ou inexistente) e moderação em lote opt-in (`POST /api/admin/media/bulk`, até 50 itens delegando ao `EditorialService::mutate`).
 
-## Digests imutáveis V17 prontos para promoção autorizada (CI `50303205687`, `43ec994`, homologados em `aniver-hml`)
-- `aniver-api`: `ghcr.io/evydenciaa/aniver-api@sha256:6deb0acf7f9a1ab608c7fbb331039b51bc87a230e7d62af9693a1d78a3e6993b`
-- `aniver-gateway`: `ghcr.io/evydenciaa/aniver-gateway@sha256:cc51e0a3b18b1582d3825188004b239f8b921190c47f306096db5016b4fdb4bc`
-- *Nota*: `123b5cd` alterou apenas `deploy/vps/compose.{prod,hml}.yaml` (calibração de cgroups) e documentação; os digests acima correspondem à imagem exata validada em `aniver-hml` e no CI 5/5 (atualizados se houver novo build do `publish-images` no merge).
-
-## Base consolidada em produção (`aniver-prod`, V16 `1b51c44` — sem alteração automática)
-- `https://foto.etijucas.com.br/`, `https://foto.etijucas.com.br/admin` e `https://foto.etijucas.com.br/tela` seguem ativos com TLS válido via Caddy, `11/11` containers saudáveis (`Up 15h–34h`), host com `6.441 MiB` RAM livre (`Mem PSI 0.00`), vizinhos (`caddy`, `evolution-go`, `smartdialer`, `asterisk`, `meta`, `sms`, `telegram`) intocados.
-- **Digests em execução em `aniver-prod` (V16 — referência imediata de rollback)**:
-  - `aniver-api`: `ghcr.io/evydenciaa/aniver-api@sha256:1df0c1b77902d8a2d15703b95141403b52826497069bd5c78f3e5761589b346c`
-  - `aniver-gateway`: `ghcr.io/evydenciaa/aniver-gateway@sha256:6833f685f761286e58a800175f8df6e6381e63a9eca914e13898c2c4ab1e555b`
-  - `postgres`: `postgres@sha256:1d04b9ba1d4996401f2552b51beda8187f175c0645c091e4781134fc9c9a3eef`
-  - `redis`: `redis@sha256:02419de7eddf55aa5bcf49efb74e88fa8d931b4d77c07eff8a6b2144472b6952`
-  - `tusd`: `tusproject/tusd@sha256:060f117d224d057a5f25be79b4a4535168a0901515cc20cd02f62d0b8e623f5f`
-- **Backup pré-rollout V16 com `SHA256SUMS`**: `/srv/backups/aniver-prod/pre-v16-20261217-223850` (e backup HML em `/srv/backups/aniver-hml/pre-v17-*`).
+## Digests imutáveis em execução em `aniver-prod` (rollout autorizado V17 concluído em 2026-12-18)
+- `aniver-api`: `ghcr.io/evydenciaa/aniver-api@sha256:2a17724874e685725197e1da20e752d7d62b5a3a8a32cd81b2e10706135253c9`
+- `aniver-gateway`: `ghcr.io/evydenciaa/aniver-gateway@sha256:e38c929b69716aeab6c38af6d751fb0d0f162873051362446d22a1f1974b8072`
+- `postgres`: `postgres@sha256:1d04b9ba1d4996401f2552b51beda8187f175c0645c091e4781134fc9c9a3eef`
+- `redis`: `redis@sha256:02419de7eddf55aa5bcf49efb74e88fa8d931b4d77c07eff8a6b2144472b6952`
+- `tusd`: `tusproject/tusd@sha256:060f117d224d057a5f25be79b4a4535168a0901515cc20cd02f62d0b8e623f5f`
+- **Backup pré-rollout V17 com `SHA256SUMS`**: `/srv/backups/aniver-prod/pre-v17-20261218-110818` (`postgres.dump`, `prod.env` `0600` com digests V16 `1df0c1b7...` / `6833f685...`, `compose.prod.yaml` V16 — prontos para rollback imediato).
+- **Smoke HTTPS pós-rollout (`https://foto.etijucas.com.br/`, 2026-12-18)**: `/`, `/admin`, `/tela`, `/manifest.webmanifest`, `/api/health` (`production`), `/api/health/ready` `200`; `/api/internal/tus/hooks`, `/media/{id}/original/1` `404`; `/api/admin/*` e `PATCH`/`DELETE /api/admin/uploads/tus/*` anônimos `401`; `/api/public/gallery/media` (`32` visíveis / `43` no banco intactas, `used_bytes=188.786.653`, `hasQueryV=false`, ISO-8601, `ETag/304`, `hasPrivateLeak=false`); `/api/public/changes` (`counts` presentes); `/api/public/wall/state` (`32` itens, `ETag/304`); `Evolution Go` conectado (`worker-whatsapp` alcança Evolution Go; `worker-realtime` confirmado `INTERNAL_ONLY_OK`); `8/8` filas = `0`, `0 failed_jobs`; `12/12` containers Up/healthy (`~337 MiB` RAM total); host com `6.467 MiB` RAM livres (`Mem PSI 0.00`, `46 GB` livres em `/`) e todos os vizinhos sem reinício.
 
 ## O que entra no release V16 (`0791f09` .. `1b51c44`) — Telão Full HD Royal Duo & Otimização 300 Clientes
 - **Redesign do slide do telão Full HD (`/tela`, janela e `:fullscreen`)**:
@@ -105,7 +99,6 @@
   - Host VPS com `6.433 MiB` RAM disponível (`Mem PSI 0.00`, `49 GB` livres em `/`); todos os serviços vizinhos (`caddy`, `evolution-go`, `smartdialer`, `meta-cloudapi`, `sms-gateway`, `telegram-campaign`, `asterisk`) intocados sem reinício.
 
 ## Pendências finais antes do evento (20/12/2026)
-- **Promoção autorizada da V17 em `aniver-prod`**: merge da PR #2 (`fix/reliability-hardening-v17`), backup pré-rollout com `SHA256SUMS`, aplicação do `compose.prod.yaml` calibrado (substituindo `worker-core` por `worker-realtime` + `worker-whatsapp` via `--no-build --remove-orphans`) e smoke test HTTPS estrito.
-- **Homologação física**: Android Chrome, iPhone Safari, TV física Full HD 1920×1080 (soak 8h), teste de novo lote Canon EOS R6 Mark II + foto simultânea WhatsApp e rotação da senha inicial de `/admin`.
+- **Homologação física**: Android Chrome, iPhone Safari, TV física Full HD 1920×1080 (soak 8h), teste de novo lote Canon EOS R6 Mark II + foto/vídeo vertical simultâneos no WhatsApp e rotação da senha inicial de `/admin`.
 
 Histórico preservado em [history/STATUS-V1-V8.md](history/STATUS-V1-V8.md).

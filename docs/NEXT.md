@@ -1,10 +1,9 @@
-# Próximos passos — Checklist Pré-Evento (Pós-V17 Homologado)
+# Próximos passos — Checklist Pré-Evento (Pós-V17 em Produção)
 
-Leia [STATUS.md](STATUS.md), [VERIFY.md](VERIFY.md) e, quando precisar operar o sistema no evento, [ops/OPERATOR-RUNBOOK.md](ops/OPERATOR-RUNBOOK.md). A produção (`https://foto.etijucas.com.br/`) segue operando na V16 até autorização explícita; o pacote de confiabilidade V17 (`fix/reliability-hardening-v17`, PR #2) está aprovado em CI Linux (`5/5`) e homologado em `aniver-hml` com recomendação **`GO`**.
+Leia [STATUS.md](STATUS.md), [VERIFY.md](VERIFY.md) e, quando precisar operar o sistema no evento, [ops/OPERATOR-RUNBOOK.md](ops/OPERATOR-RUNBOOK.md). Todas as entregas `F01–F10` e `V10–V17` (tag `v1.0.0-v17`) estão concluídas, aprovadas em CI Linux (`5/5`) e ativas em produção (`https://foto.etijucas.com.br/`, `12/12` containers saudáveis).
 
 | Ordem | Pendência pré-evento (20/12/2026) | Prova de conclusão |
 | --- | --- | --- |
-| 0 | **Autorizar e promover V17 (PR #2) para `aniver-prod`** | Merge PR #2, backup `SHA256SUMS` em `/srv/backups/aniver-prod/`, `compose.prod.yaml` calibrado + digests imutáveis V17 via `up -d --no-build --remove-orphans` (`worker-realtime` + `worker-whatsapp`, `12/12` containers) e smoke HTTPS estrito |
 | 1 | Rotacionar a senha inicial do usuário `admin` em produção | Login em `/admin` com nova credencial forte (`0600` fora do Git) |
 | 2 | Validação física em Android Chrome e iPhone Safari | Hero Royal Duo em arco, cards limpos sem rodapé, zoom/swipe no viewer, header sticky, dock inferior e datas corretas no Safari |
 | 3 | Validação física na TV Full HD (`1920×1080`, `F11` / tela cheia) + soak contínuo | Contorno dourado ajustado em retratos/paisagens, coroa `★ Momento especial`, comando `Exibir agora`, recuperação de reload/heartbeat e estabilidade por 8h |
