@@ -21,6 +21,8 @@ export default function GalleryPage() {
   const watermarkRef = useRef(0);
   const storeRef = useRef(store);
   const filterRef = useRef(filter);
+  const syncInFlightRef = useRef(false);
+  const syncRerunRef = useRef(false);
   watermarkRef.current = store.watermark;
   storeRef.current = store;
   filterRef.current = filter;
@@ -87,35 +89,53 @@ export default function GalleryPage() {
   }, []);
 
   const syncChanges = useCallback(async () => {
+    if (syncInFlightRef.current) {
+      syncRerunRef.current = true;
+      return;
+    }
+    syncInFlightRef.current = true;
     try {
-      let after = watermarkRef.current;
-      let loops = 0;
-      while (loops < 5) {
-        loops += 1;
-        const res = await apiFetch(`/api/public/changes?after=${after}&limit=100`);
-        if (res.resync_required) {
-          await loadInitial(filter);
-          return;
-        }
-        const changes = res.changes ?? [];
-        if (changes.length > 0) {
-          const countDelta = computeCountDelta(storeRef.current.byId, changes, filterRef.current);
-          setStore((prev) => {
-            let next = prev;
-            for (const c of changes) {
-              next = applyDelta(next, c, {fromRealtime: false});
-            }
-            return {...next, watermark: Math.max(next.watermark, Number(res.watermark) || 0), needsGapSync: false};
-          });
-          if (countDelta !== 0) {
-            setTotalCount((n) => Math.max(0, n + countDelta));
+      do {
+        syncRerunRef.current = false;
+        let after = watermarkRef.current;
+        let loops = 0;
+        while (loops < 10) {
+          loops += 1;
+          const res = await apiFetch(`/api/public/changes?after=${after}&limit=100`);
+          if (res.resync_required) {
+            await loadInitial(filterRef.current);
+            return;
           }
+          const changes = res.changes ?? [];
+          if (changes.length > 0) {
+            const countDelta = computeCountDelta(storeRef.current.byId, changes, filterRef.current);
+            setStore((prev) => {
+              let next = prev;
+              for (const c of changes) {
+                next = applyDelta(next, c, {fromRealtime: false});
+              }
+              return {...next, watermark: Math.max(next.watermark, Number(res.watermark) || 0), needsGapSync: false};
+            });
+            if (countDelta !== 0) {
+              setTotalCount((n) => Math.max(0, n + countDelta));
+            }
+          }
+          if (res.counts && typeof res.counts === 'object') {
+            const f = filterRef.current;
+            const authCount = f === 'image' ? res.counts.image : f === 'video' ? res.counts.video : res.counts.all;
+            if (Number.isFinite(Number(authCount))) {
+              setTotalCount(Number(authCount));
+            }
+          }
+          after = Number(res.watermark) || after;
+          watermarkRef.current = Math.max(watermarkRef.current, after);
+          if (!res.has_more) break;
         }
-        after = Number(res.watermark) || after;
-        if (!res.has_more) break;
-      }
-    } catch {}
-  }, [filter, loadInitial]);
+      } while (syncRerunRef.current);
+    } catch {} finally {
+      syncInFlightRef.current = false;
+    }
+  }, [computeCountDelta, loadInitial]);
 
   useEffect(() => {
     void loadInitial(filter);
@@ -171,10 +191,15 @@ export default function GalleryPage() {
     const onVis = () => {
       if (document.visibilityState === 'visible') void syncChanges();
     };
+    const onOnline = () => {
+      void syncChanges();
+    };
     document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('online', onOnline);
     return () => {
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('online', onOnline);
     };
   }, [denied, live, syncChanges]);
 

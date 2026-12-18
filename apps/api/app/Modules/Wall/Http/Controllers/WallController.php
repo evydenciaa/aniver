@@ -195,13 +195,13 @@ class WallController
             'metrics' => ['nullable', 'array'],
         ]);
 
-        $accepted = DB::transaction(function () use ($session, $data): bool {
+        $outcome = DB::transaction(function () use ($session, $data): array {
             $locked = DB::table('wall_player_sessions')->where('id', (int) $session->id)->lockForUpdate()->first();
             if ($locked === null || $locked->status === 'replaced') {
-                return false;
+                return ['accepted' => false, 'reason' => 'session_replaced', 'current_heartbeat_seq' => (int) ($locked->heartbeat_seq ?? 0)];
             }
             if ((int) $data['heartbeat_seq'] <= (int) $locked->heartbeat_seq) {
-                return false;
+                return ['accepted' => false, 'reason' => 'stale_seq', 'current_heartbeat_seq' => (int) $locked->heartbeat_seq];
             }
 
             DB::table('wall_player_sessions')->where('id', (int) $locked->id)->update([
@@ -214,11 +214,15 @@ class WallController
                 'updated_at' => now(),
             ]);
 
-            return true;
+            return ['accepted' => true, 'reason' => null, 'current_heartbeat_seq' => (int) $data['heartbeat_seq']];
         });
 
-        if (!$accepted) {
-            return response()->json(['error' => 'stale_heartbeat_or_session'], 409);
+        if (!$outcome['accepted']) {
+            return response()->json([
+                'error' => 'stale_heartbeat_or_session',
+                'reason' => $outcome['reason'],
+                'current_heartbeat_seq' => $outcome['current_heartbeat_seq'],
+            ], 409);
         }
 
         $settings = DB::table('wall_settings')->where('event_id', (int) $session->event_id)->first();
@@ -412,7 +416,7 @@ class WallController
             'payload' => ['nullable', 'array'],
         ]);
 
-        $commandId = $data['command_id'] ?? Str::uuid()->toString();
+        $commandId = (string) ($data['command_id'] ?? $request->header('Idempotency-Key') ?: Str::uuid()->toString());
 
         $out = DB::transaction(function () use ($event, $request, $data, $commandId): array {
             $existing = DB::table('wall_commands')->where('command_id', $commandId)->first();

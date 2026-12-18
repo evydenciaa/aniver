@@ -16,6 +16,12 @@ export function applySnapshot(state, items, watermark, {replace = false} = {}) {
   for (const item of items ?? []) {
     if (!item || typeof item.id !== 'string') continue;
     const ver = Number(item.version) || 0;
+    if (item.hidden) {
+      const prevTomb = tombstones.get(item.id) ?? -1;
+      if (ver >= prevTomb) tombstones.set(item.id, ver);
+      byId.delete(item.id);
+      continue;
+    }
     const tombVer = tombstones.get(item.id) ?? -1;
     // Never allow stale history or snapshot response to resurrect a tombstoned item
     if (tombVer >= ver) continue;
@@ -24,11 +30,14 @@ export function applySnapshot(state, items, watermark, {replace = false} = {}) {
       byId.set(item.id, item);
     }
   }
+  const snapWm = Number(watermark) || 0;
   return {
     byId,
     tombstones,
-    watermark: Math.max(state.watermark, Number(watermark) || 0),
-    needsGapSync: false,
+    // CRITICAL: pagination append (replace=false) MUST NOT advance an established watermark over unseen deltas!
+    // Full replace (replace=true) adopts the exact snapshot watermark so deltas > snapWm are never skipped.
+    watermark: replace ? snapWm : (state.watermark === 0 ? snapWm : state.watermark),
+    needsGapSync: replace ? false : state.needsGapSync,
   };
 }
 
@@ -38,8 +47,24 @@ export function applyDelta(state, delta, {fromRealtime = false} = {}) {
   const ver = Number(delta.public_version) || 0;
   const id = delta.public_id;
 
-  // Detect sequence gap on realtime push: do NOT advance watermark over gap
-  if (fromRealtime && seq > state.watermark + 1) {
+  const isGap = fromRealtime && seq > state.watermark + 1;
+
+  // Detect sequence gap on realtime push: do NOT advance watermark over gap,
+  // EXCEPT always apply 'remove' (hide) immediately so revoked media disappears in 0ms!
+  if (isGap) {
+    if (delta.operation === 'remove') {
+      const byId = new Map(state.byId);
+      const tombstones = new Map(state.tombstones);
+      const prevTomb = tombstones.get(id) ?? -1;
+      if (ver >= prevTomb) {
+        tombstones.set(id, ver);
+      }
+      const existing = byId.get(id);
+      if (existing && (Number(existing.version) || 0) <= ver) {
+        byId.delete(id);
+      }
+      return {...state, byId, tombstones, needsGapSync: true};
+    }
     return {...state, needsGapSync: true};
   }
 
@@ -56,11 +81,17 @@ export function applyDelta(state, delta, {fromRealtime = false} = {}) {
       byId.delete(id);
     }
   } else if (delta.operation === 'upsert' && delta.media) {
-    const prevTomb = tombstones.get(id) ?? -1;
-    if (ver > prevTomb) {
-      const existing = byId.get(id);
-      if (!existing || (Number(existing.version) || 0) <= ver) {
-        byId.set(id, delta.media);
+    if (delta.media.hidden) {
+      const prevTomb = tombstones.get(id) ?? -1;
+      if (ver >= prevTomb) tombstones.set(id, ver);
+      byId.delete(id);
+    } else {
+      const prevTomb = tombstones.get(id) ?? -1;
+      if (ver > prevTomb) {
+        const existing = byId.get(id);
+        if (!existing || (Number(existing.version) || 0) <= ver) {
+          byId.set(id, delta.media);
+        }
       }
     }
   }
@@ -130,13 +161,14 @@ export function connectRealtime({key, channel, onMediaChange, onWallSettings, on
 
       if (event === 'pusher:connection_established') {
         ws?.send(JSON.stringify({event: 'pusher:subscribe', data: {channel}}));
-        onStateChange?.(true);
         clearInterval(pingTimer);
         pingTimer = setInterval(() => {
           if (ws?.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({event: 'pusher:ping', data: {}}));
           }
         }, 25000);
+      } else if (event === 'pusher_internal:subscription_succeeded' || event === 'pusher:subscription_succeeded') {
+        onStateChange?.(true);
       } else if (event === 'media.changed') {
         onMediaChange?.(data);
       } else if (event === 'wall.settings') {
@@ -163,5 +195,137 @@ export function connectRealtime({key, channel, onMediaChange, onWallSettings, on
     clearTimeout(reconnectTimer);
     clearInterval(pingTimer);
     try { ws?.close(); } catch {}
+  };
+}
+
+/**
+ * Bounded command_id deduplication ledger for official wall sessions.
+ * Ensures side-effecting commands (skip, clear_cache, show_now, pause, resume, mode)
+ * execute at most once even when delivered concurrently via WebSocket and heartbeat polling.
+ */
+export function createCommandLedger(storage = null, storageKey = 'aniver_wall_cmds_v1', maxEntries = 100) {
+  const entries = new Map();
+
+  const load = () => {
+    if (!storage) return;
+    try {
+      const raw = JSON.parse(storage.getItem(storageKey) || '[]');
+      if (Array.isArray(raw)) {
+        for (const [id, rec] of raw) {
+          if (typeof id === 'string' && rec && typeof rec === 'object') {
+            entries.set(id, {
+              status: rec.status === 'failed' ? 'failed' : 'applied',
+              acked: Boolean(rec.acked),
+              ts: Number(rec.ts) || Date.now(),
+            });
+          }
+        }
+      }
+    } catch {}
+  };
+
+  const persist = () => {
+    if (!storage) return;
+    try {
+      while (entries.size > maxEntries) {
+        const oldestKey = entries.keys().next().value;
+        entries.delete(oldestKey);
+      }
+      const serializable = [...entries.entries()].filter(([, v]) => v.status !== 'in_flight');
+      storage.setItem(storageKey, JSON.stringify(serializable));
+    } catch {}
+  };
+
+  load();
+
+  return {
+    begin(commandId) {
+      if (typeof commandId !== 'string' || commandId === '') return 'skip';
+      const cur = entries.get(commandId);
+      if (!cur) {
+        entries.set(commandId, {status: 'in_flight', acked: false, ts: Date.now()});
+        return 'execute';
+      }
+      if (cur.status === 'in_flight') return 'skip';
+      if (!cur.acked) return 'ack_only';
+      return 'skip';
+    },
+    finish(commandId, applied, acked = false) {
+      if (typeof commandId !== 'string' || commandId === '') return;
+      entries.set(commandId, {
+        status: applied ? 'applied' : 'failed',
+        acked: Boolean(acked),
+        ts: Date.now(),
+      });
+      persist();
+    },
+    markAcked(commandId) {
+      const cur = entries.get(commandId);
+      if (cur) {
+        entries.set(commandId, {...cur, acked: true, ts: Date.now()});
+        persist();
+      }
+    },
+    statusOf(commandId) {
+      return entries.get(commandId) ?? null;
+    },
+  };
+}
+
+/**
+ * Persistent monotonic heartbeat sequence tracker per wall session_id.
+ * Survives TV browser reloads without tripping 409 stale_heartbeat_or_session.
+ */
+export function createHeartbeatTracker(storage = null, storageKey = 'aniver_wall_hb_seq_v1') {
+  const readRecord = () => {
+    if (!storage) return null;
+    try {
+      const raw = JSON.parse(storage.getItem(storageKey) || 'null');
+      if (raw && Number.isFinite(Number(raw.session_id)) && Number.isFinite(Number(raw.seq))) {
+        return {session_id: Number(raw.session_id), seq: Math.max(0, Math.floor(Number(raw.seq)))};
+      }
+    } catch {}
+    return null;
+  };
+
+  const writeRecord = (sessionId, seq) => {
+    if (!storage) return;
+    try {
+      storage.setItem(storageKey, JSON.stringify({session_id: Number(sessionId), seq: Math.max(0, Math.floor(Number(seq)))}));
+    } catch {}
+  };
+
+  let memSessionId = null;
+  let memSeq = 0;
+
+  return {
+    next(sessionId) {
+      const sid = Number(sessionId) || 0;
+      if (memSessionId !== sid) {
+        const saved = readRecord();
+        memSessionId = sid;
+        memSeq = saved && saved.session_id === sid ? saved.seq : 0;
+      }
+      memSeq += 1;
+      writeRecord(sid, memSeq);
+      return memSeq;
+    },
+    fastForward(sessionId, serverSeq) {
+      const sid = Number(sessionId) || 0;
+      const target = Math.max(0, Math.floor(Number(serverSeq) || 0));
+      if (memSessionId !== sid) {
+        memSessionId = sid;
+        memSeq = target;
+      } else {
+        memSeq = Math.max(memSeq, target);
+      }
+      writeRecord(sid, memSeq);
+      return memSeq;
+    },
+    clear() {
+      memSessionId = null;
+      memSeq = 0;
+      try { storage?.removeItem(storageKey); } catch {}
+    },
   };
 }

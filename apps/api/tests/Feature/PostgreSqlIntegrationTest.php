@@ -282,15 +282,24 @@ final class PostgreSqlIntegrationTest extends TestCase
         $this->patchJson('/api/admin/wall/settings', ['expected_revision' => 1, 'feature_interval' => 7])->assertOk();
         $this->patchJson('/api/admin/wall/settings', ['expected_revision' => 1, 'feature_interval' => 9])->assertStatus(409);
 
-        // Wall pairing & monotonic heartbeat
+        // Wall pairing & monotonic heartbeat + structured 409 stale_seq recovery + session_replaced
         $pair = $this->postJson('/api/wall/pair', ['player_id' => 'tv-main'])->assertStatus(201)->json();
         $tok = $pair['session_token'];
         $this->withHeader('Authorization', 'Bearer '.$tok)
             ->postJson('/api/wall/heartbeat', ['heartbeat_seq' => 5])
             ->assertOk();
-        $this->withHeader('Authorization', 'Bearer '.$tok)
+        $staleResp = $this->withHeader('Authorization', 'Bearer '.$tok)
             ->postJson('/api/wall/heartbeat', ['heartbeat_seq' => 3])
-            ->assertStatus(409);
+            ->assertStatus(409)
+            ->assertJson([
+                'error' => 'stale_heartbeat_or_session',
+                'reason' => 'stale_seq',
+                'current_heartbeat_seq' => 5,
+            ]);
+        // Recovering immediately with current_heartbeat_seq + 1 succeeds 200 OK
+        $this->withHeader('Authorization', 'Bearer '.$tok)
+            ->postJson('/api/wall/heartbeat', ['heartbeat_seq' => ((int) $staleResp->json('current_heartbeat_seq')) + 1])
+            ->assertOk();
     }
 
     public function testWhatsAppEmojiReactionsQuotedRepliesAndLiveOutboundLifecycle(): void
