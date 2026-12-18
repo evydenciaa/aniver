@@ -45,7 +45,7 @@ class WallController
             $wm = $ver['wm'];
             $rev = $ver['wall_rev'];
         }
-        $etag = "W/\"ws-{$eventId}-{$wm}-{$rev}\"";
+        $etag = "W/\"ws18-{$eventId}-{$wm}-{$rev}\"";
 
         if ($request->headers->get('If-None-Match') === $etag) {
             return response('', 304, [
@@ -54,7 +54,7 @@ class WallController
             ]);
         }
 
-        $cacheKey = "wall_state_json:{$eventId}:{$wm}:{$rev}";
+        $cacheKey = "wall_state18_json:{$eventId}:{$wm}:{$rev}";
         $slug = (string) ($event['slug'] ?? config('aniver.event_slug', 'aniver-2026'));
 
         $jsonBody = $this->eventCache->getRaw($cacheKey);
@@ -99,7 +99,7 @@ class WallController
                         'mode' => (string) ($settings->mode ?? 'live'),
                         'paused' => (bool) ($settings->paused ?? false),
                         'feature_enabled' => (bool) ($settings->feature_enabled ?? true),
-                        'feature_interval' => (int) ($settings->feature_interval ?? 5),
+                        'feature_interval' => (int) ($settings->feature_interval ?? 10),
                         'feature_unit' => (string) ($settings->feature_unit ?? 'media'),
                         'photo_seconds' => (int) ($settings->photo_seconds ?? 6),
                         'video_policy' => (string) ($settings->video_policy ?? 'muted'),
@@ -111,7 +111,7 @@ class WallController
             $jsonBody = (string) json_encode($state, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
             $actualWm = (int) $state['watermark'];
             $actualRev = (int) $state['settings']['revision'];
-            $etag = "W/\"ws-{$eventId}-{$actualWm}-{$actualRev}\"";
+            $etag = "W/\"ws18-{$eventId}-{$actualWm}-{$actualRev}\"";
             if ($actualWm === $wm && $actualRev === $rev) {
                 $this->eventCache->putRawIfFresh($cacheKey, $slug, $epochBefore, $jsonBody, 60);
             }
@@ -522,3 +522,4 @@ class WallController
             ->first();
     }
 }
+

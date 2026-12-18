@@ -60,7 +60,7 @@ class PublisherService
             $media = DB::table('media')->where('id', $mediaId)->lockForUpdate()->first();
             $editorial = DB::table('media_editorial')->where('media_id', $mediaId)->lockForUpdate()->first();
 
-            if ($media === null || $editorial === null) {
+            if ($media === null || $media->deleted_at !== null || $editorial === null) {
                 return null;
             }
 
@@ -303,3 +303,4 @@ class PublisherService
         return $result;
     }
 }
+

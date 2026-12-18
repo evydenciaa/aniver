@@ -42,7 +42,7 @@ class GalleryController
         $eventId = $event['id'];
         $wm = (int) ($event['wm'] ?? $this->eventCache->versions($eventId)['wm']);
         $cursorKey = $cursorSeq ?? 'top';
-        $etag = "W/\"gm-{$eventId}-{$wm}-{$type}-{$limit}-{$cursorKey}\"";
+        $etag = "W/\"gm18-{$eventId}-{$wm}-{$type}-{$limit}-{$cursorKey}\"";
 
         if ($request->headers->get('If-None-Match') === $etag) {
             return response('', 304, [
@@ -51,7 +51,7 @@ class GalleryController
             ]);
         }
 
-        $cacheKey = "g_media_json:{$eventId}:{$wm}:{$type}:{$limit}:{$cursorKey}";
+        $cacheKey = "g_media18_json:{$eventId}:{$wm}:{$type}:{$limit}:{$cursorKey}";
         $slug = (string) ($event['slug'] ?? config('aniver.event_slug', 'aniver-2026'));
 
         $jsonBody = $this->eventCache->getRaw($cacheKey);
@@ -63,7 +63,7 @@ class GalleryController
                 $base = MediaVisibilityScope::applyPublicVisible(
                     DB::table('media')->join('media_editorial', 'media_editorial.media_id', '=', 'media.id'),
                     $eventId
-                );
+                )->where('media_editorial.featured', false);
 
                 $counts = MediaVisibilityScope::publicCounts($eventId);
 
@@ -119,7 +119,7 @@ class GalleryController
 
             $jsonBody = (string) json_encode($snapshot, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
             $actualWm = (int) $snapshot['watermark'];
-            $etag = "W/\"gm-{$eventId}-{$actualWm}-{$type}-{$limit}-{$cursorKey}\"";
+            $etag = "W/\"gm18-{$eventId}-{$actualWm}-{$type}-{$limit}-{$cursorKey}\"";
             if ($actualWm === $wm) {
                 $this->eventCache->putRawIfFresh($cacheKey, $slug, $epochBefore, $jsonBody, 60);
             }
@@ -133,7 +133,7 @@ class GalleryController
     }
 
     /**
-     * Separate keyset-paginated featured section ordered by feature_sequence DESC.
+     * Legacy gallery endpoint: exclusive wall inserts must never appear in public gallery.
      */
     public function featured(Request $request): Response
     {
@@ -145,103 +145,19 @@ class GalleryController
             return response()->json(['error' => 'event_unavailable'], 503);
         }
 
-        $type = (string) $request->query('type', 'all');
-        if (!in_array($type, ['all', 'image', 'video'], true)) {
+        if (!in_array((string) $request->query('type', 'all'), ['all', 'image', 'video'], true)) {
             return response()->json(['error' => 'invalid_type'], 422);
         }
-
-        $limit = max(1, min(24, (int) $request->query('limit', 8)));
-        $cursorSeq = $this->decodeCursor((string) $request->query('cursor', ''));
-        $eventId = $event['id'];
-        $wm = (int) ($event['wm'] ?? $this->eventCache->versions($eventId)['wm']);
-        $cursorKey = $cursorSeq ?? 'top';
-        $etag = "W/\"gf-{$eventId}-{$wm}-{$type}-{$limit}-{$cursorKey}\"";
-
-        if ($request->headers->get('If-None-Match') === $etag) {
-            return response('', 304, [
-                'ETag' => $etag,
-                'Cache-Control' => 'private, no-cache',
-            ]);
-        }
-
-        $cacheKey = "g_feat_json:{$eventId}:{$wm}:{$type}:{$limit}:{$cursorKey}";
-        $slug = (string) ($event['slug'] ?? config('aniver.event_slug', 'aniver-2026'));
-
-        $jsonBody = $this->eventCache->getRaw($cacheKey);
-        if ($jsonBody === null) {
-            $epochBefore = $this->eventCache->epochForSlug($slug);
-            $featData = DB::transaction(function () use ($eventId, $type, $limit, $cursorSeq): array {
-                $dbWm = (int) (DB::table('event_counters')->where('event_id', $eventId)->value('last_change_seq') ?? 0);
-                $base = DB::table('media_editorial')
-                    ->join('media', 'media.id', '=', 'media_editorial.media_id')
-                    ->where('media.event_id', $eventId)
-                    ->whereNotNull('media.published_sequence')
-                    ->whereNotNull('media.first_published_at')
-                    ->where('media.processing_status', 'ready')
-                    ->where('media.safety_status', 'approved')
-                    ->where('media_editorial.featured', true)
-                    ->where('media_editorial.hidden', false);
-
-                if ($type !== 'all') {
-                    $base->where('media.media_type', $type);
-                }
-                if ($cursorSeq !== null) {
-                    $base->where('media_editorial.feature_sequence', '<', $cursorSeq);
-                }
-
-                $rows = $base
-                    ->orderByDesc('media_editorial.feature_sequence')
-                    ->limit($limit + 1)
-                    ->select([
-                        'media.id',
-                        'media.public_id',
-                        'media.media_type',
-                        'media.mime',
-                        'media.width',
-                        'media.height',
-                        'media.duration_ms',
-                        'media.published_sequence',
-                        'media.public_version',
-                        'media.active_generation',
-                        'media.first_published_at',
-                        'media.processing_status',
-                        'media.safety_status',
-                        'media_editorial.hidden',
-                        'media_editorial.featured',
-                        'media_editorial.feature_sequence',
-                        'media_editorial.revision as editorial_revision',
-                    ])
-                    ->get();
-
-                $hasMore = $rows->count() > $limit;
-                $slice = $hasMore ? $rows->slice(0, $limit)->values() : $rows;
-
-                return [
-                    'db_wm' => $dbWm,
-                    'payload' => [
-                        'watermark' => $dbWm,
-                        'items' => $this->projections->buildMany($slice),
-                        'has_more' => $hasMore,
-                        'next_cursor' => $hasMore && $slice->isNotEmpty()
-                            ? $this->encodeCursor((int) $slice->last()->feature_sequence)
-                            : null,
-                    ],
-                ];
-            });
-
-            $jsonBody = (string) json_encode($featData['payload'], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-            $actualWm = (int) $featData['db_wm'];
-            $etag = "W/\"gf-{$eventId}-{$actualWm}-{$type}-{$limit}-{$cursorKey}\"";
-            if ($actualWm === $wm) {
-                $this->eventCache->putRawIfFresh($cacheKey, $slug, $epochBefore, $jsonBody, 60);
-            }
-        }
-
-        return response($jsonBody, 200, [
-            'Content-Type' => 'application/json',
-            'ETag' => $etag,
-            'Cache-Control' => 'private, no-cache',
-        ]);
+        $wm = (int) ($event['wm'] ?? $this->eventCache->versions($event['id'])['wm']);
+        $etag = 'W/"gf18-'.$event['id'].'-'.$wm.'"';
+        $headers = ['Cache-Control' => 'private, no-cache', 'ETag' => $etag];
+        if ($request->headers->get('If-None-Match') === $etag) return response('', 304, $headers);
+        return response()->json([
+            'watermark' => $wm,
+            'items' => [],
+            'has_more' => false,
+            'next_cursor' => null,
+        ])->withHeaders($headers);
     }
 
     /**
@@ -257,11 +173,13 @@ class GalleryController
             return response()->json(['error' => 'event_unavailable'], 503);
         }
 
+        $wall = $request->query('audience') === 'wall';
+        $audience = $wall ? 'wall' : 'gallery';
         $after = max(0, (int) $request->query('after', 0));
         $limit = max(1, min(200, (int) $request->query('limit', 100)));
         $eventId = $event['id'];
         $wm = (int) ($event['wm'] ?? $this->eventCache->versions($eventId)['wm']);
-        $etag = "W/\"gc-{$eventId}-{$wm}-{$after}-{$limit}\"";
+        $etag = "W/\"gc18-{$audience}-{$eventId}-{$wm}-{$after}-{$limit}\"";
 
         if ($request->headers->get('If-None-Match') === $etag) {
             return response('', 304, [
@@ -271,16 +189,16 @@ class GalleryController
         }
 
         if ($after >= $wm && $wm > 0) {
-            $countsKey = "g_counts_json:{$eventId}:{$wm}";
+            $countsKey = "g_counts18_json:{$audience}:{$eventId}:{$wm}";
             $slug = (string) ($event['slug'] ?? config('aniver.event_slug', 'aniver-2026'));
             $countsJson = $this->eventCache->getRaw($countsKey);
             if ($countsJson === null) {
                 $epochBefore = $this->eventCache->epochForSlug($slug);
-                $counts = MediaVisibilityScope::publicCounts($eventId);
+                $counts = MediaVisibilityScope::publicCounts($eventId, $wall);
                 $countsJson = (string) json_encode($counts, JSON_UNESCAPED_UNICODE);
                 $this->eventCache->putRawIfFresh($countsKey, $slug, $epochBefore, $countsJson, 60);
             } else {
-                $counts = json_decode($countsJson, true) ?: MediaVisibilityScope::publicCounts($eventId);
+                $counts = json_decode($countsJson, true) ?: MediaVisibilityScope::publicCounts($eventId, $wall);
             }
 
             return response()->json([
@@ -296,13 +214,13 @@ class GalleryController
             ]);
         }
 
-        $cacheKey = "g_chg_json:{$eventId}:{$wm}:{$after}:{$limit}";
+        $cacheKey = "g_chg18_json:{$audience}:{$eventId}:{$wm}:{$after}:{$limit}";
         $slug = (string) ($event['slug'] ?? config('aniver.event_slug', 'aniver-2026'));
 
         $jsonBody = $this->eventCache->getRaw($cacheKey);
         if ($jsonBody === null) {
             $epochBefore = $this->eventCache->epochForSlug($slug);
-            $result = DB::transaction(function () use ($eventId, $after, $limit): array {
+            $result = DB::transaction(function () use ($eventId, $after, $limit, $wall): array {
                 $watermark = (int) (DB::table('event_counters')->where('event_id', $eventId)->value('last_change_seq') ?? 0);
                 $minAvailable = DB::table('media_change_log')->where('event_id', $eventId)->min('change_sequence');
 
@@ -326,18 +244,30 @@ class GalleryController
                 $hasMore = $rows->count() > $limit;
                 $slice = $hasMore ? $rows->slice(0, $limit)->values() : $rows;
 
-                $changes = $slice->map(static fn ($r) => [
-                    'change_sequence' => (int) $r->change_sequence,
-                    'operation' => (string) $r->operation,
-                    'public_id' => (string) $r->public_id,
-                    'public_version' => (int) $r->public_version,
-                    'media' => $r->operation === 'upsert' && $r->projection_json
-                        ? json_decode((string) $r->projection_json, true)
-                        : null,
-                ])->all();
+                // Keep every change sequence, but represent wall-only media as a gallery tombstone.
+                // Also redact earlier upserts if the item is currently exclusive or deleted.
+                $excluded = DB::table('media')->join('media_editorial', 'media_editorial.media_id', '=', 'media.id')
+                    ->whereIn('media.id', $slice->pluck('media_id'))
+                    ->where(function ($q) use ($wall): void {
+                        $q->whereNotNull('media.deleted_at');
+                        if (!$wall) $q->orWhere('media_editorial.featured', true);
+                    })->pluck('media.public_id')->all();
+                $changes = $slice->map(static function ($r) use ($wall, $excluded): array {
+                    $projection = $r->operation === 'upsert' && $r->projection_json
+                        ? json_decode((string) $r->projection_json, true) : null;
+                    $remove = $r->operation === 'remove' || in_array($r->public_id, $excluded, true)
+                        || (!$wall && !empty($projection['featured']));
+                    return [
+                        'change_sequence' => (int) $r->change_sequence,
+                        'operation' => $remove ? 'remove' : 'upsert',
+                        'public_id' => (string) $r->public_id,
+                        'public_version' => (int) $r->public_version,
+                        'media' => $remove ? null : $projection,
+                    ];
+                })->all();
 
                 $nextWatermark = $slice->isNotEmpty() ? (int) $slice->last()->change_sequence : $watermark;
-                $counts = MediaVisibilityScope::publicCounts($eventId);
+                $counts = MediaVisibilityScope::publicCounts($eventId, $wall);
 
                 return [
                     'resync_required' => false,
@@ -351,7 +281,7 @@ class GalleryController
 
             $jsonBody = (string) json_encode($result, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
             $actualWm = (int) ($result['latest_watermark'] ?? $result['watermark']);
-            $etag = "W/\"gc-{$eventId}-{$actualWm}-{$after}-{$limit}\"";
+            $etag = "W/\"gc18-{$audience}-{$eventId}-{$actualWm}-{$after}-{$limit}\"";
             if ($actualWm === $wm) {
                 $this->eventCache->putRawIfFresh($cacheKey, $slug, $epochBefore, $jsonBody, 60);
             }
@@ -385,3 +315,4 @@ class GalleryController
             : null;
     }
 }
+

@@ -35,8 +35,8 @@ export const MEDIA_STATUS_LABELS = {
 export const ACTION_LABELS = {
   hide: 'Ocultar',
   restore: 'Restaurar',
-  feature: 'Destacar',
-  unfeature: 'Retirar destaque',
+  feature: 'Exclusiva do telão',
+  unfeature: 'Voltar à galeria',
   approve: 'Aprovar',
   reprocess: 'Reprocessar',
 };
@@ -122,8 +122,9 @@ export const AUDIT_ACTION_LABELS = {
   'branding.updated': 'Identidade da festa atualizada',
   'editorial.hide': 'Mídia ocultada',
   'editorial.restore': 'Mídia restaurada',
-  'editorial.feature': 'Mídia destacada',
-  'editorial.unfeature': 'Destaque retirado',
+  'editorial.feature': 'Mídia exclusiva do telão',
+  'editorial.unfeature': 'Mídia retornou à galeria',
+  'editorial.delete': 'Exclusão permanente solicitada',
   'editorial.reprocess': 'Reprocessamento solicitado',
   'editorial.approve': 'Mídia aprovada',
   'editorial.conflict_409': 'Conflito de edição simultânea',
@@ -224,3 +225,4 @@ export function formatAuditContextPt(context) {
   if (context.from_me === true) parts.push('Próprio celular');
   return parts.join(' · ');
 }
+

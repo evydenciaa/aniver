@@ -13,7 +13,8 @@ import {
   MoreVertical,
   Play,
   Square,
-  Star,
+  MonitorPlay,
+  Trash2,
   Tv,
   Upload,
 } from 'lucide-react';
@@ -31,6 +32,7 @@ function AdminMediaCardInner({
   onQuickAction,
   onShowOnWall,
   onOpenModal,
+  canDelete = false,
 }) {
   const isVideo = media.type === 'video';
   const asset = responsiveMedia(media, {poster: isVideo, grid: true});
@@ -124,8 +126,8 @@ function AdminMediaCardInner({
             </span>
           )}
           {media.featured && !media.hidden && (
-            <span className="adm-badge star" title="Destaque ativo">
-              <Star size={11} fill="currentColor" />
+            <span className="adm-badge star" title="Exclusiva do telão">
+              <MonitorPlay size={11} /> Só telão
             </span>
           )}
           {media.hidden && (
@@ -176,6 +178,10 @@ function AdminMediaCardInner({
       </div>
 
       <div className="adm-card-actions" role="group" aria-label="Moderação rápida">
+        {canDelete && <button type="button" className="adm-act-btn is-delete"
+          data-testid="card-delete" disabled={busy || !['ready','failed'].includes(media.processingStatus)}
+          title="Excluir permanentemente" aria-label="Excluir permanentemente"
+          onClick={() => onOpenModal(media.id, 'delete')}><Trash2 size={15}/></button>}
         <button
           type="button"
           className={'adm-act-btn' + (media.hidden ? ' is-restore' : ' is-hide')}
@@ -192,12 +198,12 @@ function AdminMediaCardInner({
           type="button"
           className={'adm-act-btn' + (media.featured && !media.hidden ? ' is-gold' : '')}
           data-testid="card-toggle-feature"
-          disabled={busy || media.hidden}
-          title={media.featured ? 'Retirar destaque' : 'Destacar na galeria e telão'}
-          aria-label={media.featured ? 'Retirar destaque' : 'Destacar mídia'}
+          disabled={busy || media.hidden || !canShowOnWall}
+          title={media.featured ? 'Voltar à galeria e ao rodízio normal' : 'Exclusiva do telão (inserção recorrente)'}
+          aria-label={media.featured ? 'Retirar exclusividade do telão' : 'Tornar exclusiva do telão'}
           onClick={() => onQuickAction(media, media.featured ? 'unfeature' : 'feature')}
         >
-          <Star size={15} fill={media.featured && !media.hidden ? 'currentColor' : 'none'} />
+          <MonitorPlay size={15} />
         </button>
 
         {onShowOnWall && (
@@ -254,3 +260,4 @@ function AdminMediaCardInner({
 }
 
 export const AdminMediaCard = React.memo(AdminMediaCardInner);
+

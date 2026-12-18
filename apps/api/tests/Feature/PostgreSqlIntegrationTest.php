@@ -1560,7 +1560,8 @@ final class PostgreSqlIntegrationTest extends TestCase
             ->assertOk();
 
         // Verify admin attribution + strict RFC3339 timestamps (T separator) + zero raw phone leak in public
-        $adminItems = $this->actingAs($this->admin)->getJson('/api/admin/media?tab=published')->assertOk()->json('items');
+        $adminItems = $this->actingAs($this->admin)->getJson('/api/admin/media?tab=all')->assertOk()->json('items');
+        $adminItems = array_values(array_filter($adminItems, static fn ($it) => !empty($it['publishedAt'])));
         self::assertCount(2, $adminItems);
         $byRole = [];
         foreach ($adminItems as $it) {
@@ -1580,14 +1581,23 @@ final class PostgreSqlIntegrationTest extends TestCase
         $pubGal = $this->getJson('/api/public/gallery/media?limit=24')->assertOk()->json();
         $pubChanges = $this->getJson('/api/public/changes?after=0&limit=50')->assertOk()->json();
 
-        self::assertSame(2, (int) $diag['published']);
+        self::assertSame(1, (int) $diag['published']);
         self::assertSame(1, (int) $diag['featured'], 'Unpublished featured item must NOT be counted');
         self::assertCount(1, $adminFeat);
-        self::assertSame(2, (int) $pubGal['total']);
-        self::assertSame(2, (int) $pubGal['counts']['all']);
-        self::assertSame(1, (int) $pubGal['counts']['featured']);
-        self::assertSame(2, (int) $pubChanges['counts']['all']);
-        self::assertSame(1, (int) $pubChanges['counts']['featured']);
+        self::assertSame(1, (int) $pubGal['total']);
+        self::assertSame(1, (int) $pubGal['counts']['all']);
+        self::assertSame(0, (int) $pubGal['counts']['featured']);
+        self::assertSame(1, (int) $pubChanges['counts']['all']);
+        self::assertSame(0, (int) $pubChanges['counts']['featured']);
+        self::assertNotContains($pubMedia->public_id, array_column($pubGal['items'], 'id'));
+        self::assertSame([], $this->getJson('/api/public/gallery/featured')->assertOk()->json('items'));
+        $wall = $this->getJson('/api/public/wall/state')->assertOk()->json('items');
+        self::assertContains($pubMedia->public_id, array_column($wall, 'id'));
+        foreach ($pubChanges['changes'] as $change) {
+            if ($change['public_id'] === $pubMedia->public_id) self::assertSame('remove', $change['operation']);
+        }
+        $wallChanges = $this->getJson('/api/public/changes?audience=wall&after=0')->assertOk()->json('changes');
+        self::assertContains($pubMedia->public_id, array_column(array_filter($wallChanges, fn ($c) => $c['operation'] === 'upsert'), 'public_id'));
 
         // Public projection NEVER leaks senderTag, groupContext, or phone
         $pubRaw = json_encode($pubGal);
@@ -1687,6 +1697,50 @@ final class PostgreSqlIntegrationTest extends TestCase
         self::assertSame(3, (int) $this->getJson('/api/public/gallery/media?limit=24')->assertOk()->json('total'));
     }
 
+    public function testV18PermanentDeletionRequiresAdminConfirmationAndPurgesOnlyTarget(): void
+    {
+        $this->event->update(['access_mode' => 'public_link']);
+        $b64 = base64_encode($this->createSyntheticJpegBytes(160, 120));
+        foreach ([1, 2] as $n) {
+            $this->postJson('/api/webhooks/evolution-go', [
+                'event' => 'Message', 'instanceId' => 'inst-e2e', 'instanceToken' => 'tok-e2e',
+                'data' => [
+                    'Info' => ['ID' => 'WAMID-V18-'.$n, 'Chat' => '120363000000000001@g.us',
+                        'Sender' => '5548999990001@s.whatsapp.net', 'IsGroup' => true, 'IsFromMe' => false],
+                    'Message' => ['imageMessage' => ['mimetype' => 'image/jpeg'], 'base64' => $b64],
+                ],
+            ], ['X-Webhook-Secret' => 'wh-secret-e2e'])->assertOk();
+        }
+        $rows = DB::table('media')->orderBy('id')->get();
+        $target = $rows[0]; $neighbor = $rows[1];
+        $url = '/api/admin/media/'.$target->public_id;
+        $storage = app(StorageService::class);
+        $before = (int) DB::table('events')->where('id', $this->event->id)->value('used_bytes');
+        self::assertFileExists($storage->absolutePath($target->storage_key));
+        $this->deleteJson($url, ['confirm' => true, 'expected_revision' => 0])->assertStatus(401);
+        $this->actingAs($this->operator)->deleteJson($url, ['confirm' => true, 'expected_revision' => 0])->assertStatus(403);
+        $this->actingAs($this->admin)->deleteJson($url, ['expected_revision' => 0])->assertStatus(422);
+        $this->deleteJson($url, ['confirm' => true, 'expected_revision' => 99])->assertStatus(409);
+        $this->deleteJson($url, ['confirm' => true, 'expected_revision' => 0], ['Idempotency-Key' => 'v18-delete'])
+            ->assertOk()->assertJsonPath('deleted', true);
+        $this->deleteJson($url, ['confirm' => true, 'expected_revision' => 0], ['Idempotency-Key' => 'v18-delete'])
+            ->assertOk()->assertJsonPath('deleted', true);
+        $this->getJson($url)->assertStatus(404);
+        $this->postJson($url.'/restore')->assertStatus(404);
+        $this->get('/media/'.$target->public_id.'/wall_1920/1')->assertStatus(404);
+        self::assertNotContains($target->public_id, array_column($this->getJson('/api/public/wall/state')->assertOk()->json('items'), 'id'));
+        // Advance the synthetic run timestamps past stale-worker grace; no wait or real files.
+        DB::table('processing_runs')->where('media_id', $target->id)->update(['started_at' => now()->subMinutes(8)]);
+        $purge = app(\App\Modules\Media\Services\PermanentMediaPurge::class);
+        self::assertSame(1, $purge->run());
+        self::assertSame(0, $purge->run());
+        self::assertFileDoesNotExist($storage->absolutePath($target->storage_key));
+        self::assertFileExists($storage->absolutePath($neighbor->storage_key));
+        self::assertSame(0, DB::table('media_variants')->where('media_id', $target->id)->count());
+        self::assertNotNull(DB::table('media')->where('id', $target->id)->value('purged_at'));
+        self::assertSame($before - (int) $target->bytes, (int) DB::table('events')->where('id', $this->event->id)->value('used_bytes'));
+    }
+
     private function createSyntheticJpegBytes(int $w, int $h): string
     {
         $im = imagecreatetruecolor($w, $h);
@@ -1700,3 +1754,4 @@ final class PostgreSqlIntegrationTest extends TestCase
         return $bytes;
     }
 }
+

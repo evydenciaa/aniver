@@ -1,5 +1,5 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {Maximize, Smartphone, Star} from 'lucide-react';
+import {Maximize, Smartphone} from 'lucide-react';
 import {PartyBrand, Ornaments, formatEventTitle} from '../../design-system/PartyBrand.jsx';
 import {QrSvg} from '../../design-system/QrSvg.jsx';
 import {Slideshow} from '../../features/wall/engine/slideshow.js';
@@ -30,7 +30,7 @@ export default function WallPage() {
   const [settings, setSettings] = useState({
     mode: 'live',
     paused: false,
-    feature_interval: 5,
+    feature_interval: 10,
     photo_seconds: 6,
   });
   const [status, setStatus] = useState({cache: {}, current: null, featured: false});
@@ -58,6 +58,7 @@ export default function WallPage() {
     return toVisibleList(store).map((m) => ({
       ...m,
       src: m.wallSrc || m.src,
+      wallOnly: Boolean(m.wallOnly || m.featured),
     }));
   }, [store]);
 
@@ -87,7 +88,7 @@ export default function WallPage() {
         let loops = 0;
         while (loops < 10) {
           loops += 1;
-          const res = await apiFetch(`/api/public/changes?after=${after}&limit=100`);
+          const res = await apiFetch(`/api/public/changes?audience=wall&after=${after}&limit=100`);
           if (res.resync_required) {
             await loadState();
             return;
@@ -185,7 +186,7 @@ export default function WallPage() {
     playerRef.current?.setPhotoSeconds(settings.photo_seconds || 6);
     playerRef.current?.setMode(settings.mode || 'live');
     playerRef.current?.setPaused(Boolean(settings.paused));
-    playerRef.current?.update(wallItems, settings.feature_interval || 5);
+    playerRef.current?.update(wallItems, settings.feature_interval || 10, {enabled: settings.feature_enabled !== false, unit: settings.feature_unit || 'media'});
   }, [wallItems, settings]);
 
   useEffect(() => {
@@ -299,7 +300,7 @@ export default function WallPage() {
   const mode = settings.mode || 'live';
   const currentItem = wallItems.find((x) => x.id === status.current && !x.hidden) || null;
   const showMedia = mode === 'live' && Boolean(currentItem);
-  const isFeatured = Boolean(showMedia && (status.featured || currentItem?.featured));
+  const isExclusive = Boolean(showMedia && currentItem?.wallOnly);
   const eventInfo = manifest?.event ?? {title: 'Nossa celebração', honorees: []};
   const wallShowDate = eventInfo?.presentation?.wallShowDate !== false;
   const wallShowVenue = Boolean(eventInfo?.presentation?.wallShowVenue);
@@ -317,22 +318,13 @@ export default function WallPage() {
   return (
     <main className="wall-live-page" data-theme="royal-duo">
       <div className="wall-stage wall-live-stage" ref={stageRef}>
-        <div className={'wall-canvas' + (showMedia ? ' is-playing' : '') + (isFeatured ? ' is-featured-slide' : '')}>
-          <Ornaments />
-          {showMedia && (
+        <div className={'wall-canvas' + (showMedia ? ' is-playing' : '') + (isExclusive ? ' is-exclusive-slide' : '')}>
+          {!isExclusive && <Ornaments />}
+          {showMedia && !isExclusive && (
             <>
               <div className="wall-side-accent left" aria-hidden="true" />
               <div className="wall-side-accent right" aria-hidden="true" />
             </>
-          )}
-          {isFeatured && (
-            <div className="wall-featured-crown" data-testid="wall-featured-badge" aria-hidden="true">
-              <span className="wall-crown-wing" />
-              <span className="wall-crown-pill">
-                <Star size={14} fill="currentColor" /> Momento especial
-              </span>
-              <span className="wall-crown-wing" />
-            </div>
           )}
           <div ref={hostRef} className={'wall-buffer ' + (mode === 'live' ? '' : 'wall-buffer-off')} aria-label="Reprodução ao vivo" />
           {!showMedia && (
@@ -360,8 +352,8 @@ export default function WallPage() {
               )}
             </div>
           )}
-          {showMedia && (
-            <div className={'wall-live-ribbon-wrap' + (isFeatured ? ' is-featured' : '')} aria-hidden="true">
+          {showMedia && !isExclusive && (
+            <div className="wall-live-ribbon-wrap" aria-hidden="true">
               <span className="wall-ribbon-wing" />
               <div className="wall-live-ribbon" data-testid="wall-live-ribbon">
                 <PartyBrand event={eventInfo} compact />
@@ -377,3 +369,4 @@ export default function WallPage() {
     </main>
   );
 }
+

@@ -1,5 +1,5 @@
 import React, {useEffect, useRef, useState} from 'react';
-import {Eye, EyeOff, RefreshCw, Send, Star, Tv, X} from 'lucide-react';
+import {Eye, EyeOff, RefreshCw, Send, MonitorPlay, Tv, X} from 'lucide-react';
 import {formatDuration, formatSaoPauloFull, getSenderDisplay, getSenderRoleInfo} from './admin-media-store.js';
 import {ERROR_CODE_LABELS, MEDIA_STATUS_LABELS, WA_INTENT_STATE_LABELS, labelOf} from './pt-br-labels.js';
 
@@ -56,7 +56,7 @@ export function AdminMediaModal({
           <div>
             <h2>
               {media.type === 'video' ? `Vídeo${durationLabel ? ` · ${durationLabel}` : ''}` : 'Foto'} ·{' '}
-              {media.hidden ? 'Ocultada' : media.featured ? 'Destaque' : labelOf(MEDIA_STATUS_LABELS, media.processingStatus)}
+              {media.hidden ? 'Ocultada' : media.featured ? 'Só telão' : labelOf(MEDIA_STATUS_LABELS, media.processingStatus)}
             </h2>
             <p className="small muted">
               {sender} · {roleInfo.fullLabel}
@@ -107,8 +107,8 @@ export function AdminMediaModal({
             disabled={busy || media.hidden}
             onClick={() => onAction(media, media.featured ? 'unfeature' : 'feature')}
           >
-            <Star fill={media.featured ? 'currentColor' : 'none'} />
-            {media.featured ? 'Retirar destaque' : 'Destacar nos dois destinos'}
+            <MonitorPlay />
+            {media.featured ? 'Voltar à galeria' : 'Exclusiva do telão'}
           </button>
           <button
             type="button"
@@ -211,3 +211,4 @@ export function AdminMediaModal({
     </dialog>
   );
 }
+

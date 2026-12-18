@@ -47,7 +47,7 @@ return [
     'wall' => [
         'photo_seconds' => (int) env('WALL_PHOTO_SECONDS', 6),
         'video_muted' => filter_var(env('WALL_VIDEO_MUTED', true), FILTER_VALIDATE_BOOL),
-        'feature_interval' => (int) env('WALL_FEATURE_INTERVAL', 5),
+        'feature_interval' => (int) env('WALL_FEATURE_INTERVAL', 10),
         'heartbeat_degraded_seconds' => 45,
         'heartbeat_offline_seconds' => 90,
         'pairing_secret' => env('ANIVER_WALL_PAIRING_SECRET', ''),
@@ -81,3 +81,4 @@ return [
         'max_inline_base64_bytes' => (int) env('EVOGO_MAX_INLINE_BASE64_BYTES', 64 * 1024 * 1024),
     ],
 ];
+

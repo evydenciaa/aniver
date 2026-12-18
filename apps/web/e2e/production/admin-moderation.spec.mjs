@@ -112,6 +112,12 @@ test('ADM01-ADM04 + ADM08 + ADM12 + ADM13: 1-click card moderation, Undo, live s
     // ADM04: 1-click Feature & Unfeature directly on card without opening modal
     await card.getByTestId('card-toggle-feature').click();
     await expect(card).toHaveAttribute('data-featured', 'true', {timeout: 15000});
+    await expect(mobileTile).toHaveCount(0, {timeout: 15000});
+    await card.getByTestId('card-delete').click();
+    await expect(a.getByTestId('admin-delete-modal')).toBeVisible();
+    await expect(a.getByTestId('confirm-delete')).toBeDisabled();
+    await a.getByRole('button', {name:'Cancelar',exact:true}).click();
+    await expect(a.getByTestId('admin-delete-modal')).toHaveCount(0);
     await expect(a.getByTestId('admin-media-modal')).toHaveCount(0);
     await card.getByTestId('card-toggle-feature').click();
     await expect(card).toHaveAttribute('data-featured', 'false', {timeout: 15000});
@@ -304,3 +310,4 @@ test('ADM09 + ADM10: load > 60 items via keyset cursor pagination and preserve s
     await ctx.close();
   }
 });
+

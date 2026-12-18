@@ -87,9 +87,11 @@ Route::middleware(['web'])->group(function (): void {
 
         // Admin-only event, branding & WhatsApp policy toggles
         Route::middleware(['role:admin'])->group(function (): void {
+            Route::delete('/media/{publicId}', [EditorialController::class, 'destroy']);
             Route::patch('/whatsapp/settings', [WhatsAppAdminController::class, 'updateSettings']);
             Route::patch('/event/settings', [DiagnosticsController::class, 'updateEventSettings']);
             Route::patch('/event/branding', [DiagnosticsController::class, 'updateBranding']);
         });
     });
 });
+

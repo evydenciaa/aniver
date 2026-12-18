@@ -114,7 +114,7 @@ export function matchesAdminTab(item, activeTab = 'all') {
   if (!item) return false;
   switch (activeTab) {
     case 'published':
-      return Boolean(item.publishedAt) && item.processingStatus === 'ready' && item.safetyStatus === 'approved' && !item.hidden;
+      return !item.featured && Boolean(item.publishedAt) && item.processingStatus === 'ready' && item.safetyStatus === 'approved' && !item.hidden;
     case 'featured':
       return Boolean(item.publishedAt) && item.processingStatus === 'ready' && item.safetyStatus === 'approved' && Boolean(item.featured) && !item.hidden;
     case 'hidden':
@@ -220,6 +220,7 @@ export function mergeAdminItems(existing, incoming, mode = 'replace') {
  */
 export function applyEditorialReceipt(items, receipt, activeTab = 'all') {
   if (!Array.isArray(items) || !receipt?.media_id) return items ?? [];
+  if (receipt.deleted || receipt.action === 'delete') return items.filter(item => item.id !== receipt.media_id);
   const next = [];
   for (const item of items) {
     if (item.id !== receipt.media_id) {
@@ -264,3 +265,4 @@ export function replaceAdminItem(items, freshItem, activeTab = 'all') {
   }
   return next;
 }
+

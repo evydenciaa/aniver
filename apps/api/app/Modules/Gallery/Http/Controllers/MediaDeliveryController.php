@@ -55,6 +55,7 @@ class MediaDeliveryController
             ->join('media_variants', 'media_variants.media_id', '=', 'media.id')
             ->where('media.event_id', $event['id'])
             ->where('media.public_id', $publicId)
+            ->whereNull('media.deleted_at')
             ->where('media_variants.variant_key', $variantKey)
             ->where('media_variants.generation', $generation)
             ->where('media_variants.confirmed', true)
@@ -179,3 +180,4 @@ class MediaDeliveryController
         }, $status, $headers);
     }
 }
+

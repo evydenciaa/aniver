@@ -1,5 +1,5 @@
 import React from 'react';
-import {AlertTriangle, CheckCircle2, Clock, EyeOff, MessageSquare, Star, Tv} from 'lucide-react';
+import {AlertTriangle, CheckCircle2, Clock, EyeOff, MessageSquare, MonitorPlay, Tv} from 'lucide-react';
 import {WALL_MODE_LABELS, labelOf} from './pt-br-labels.js';
 
 export function AdminStatusStrip({diag, waStatus, onSelectTab}) {
@@ -16,15 +16,17 @@ export function AdminStatusStrip({diag, waStatus, onSelectTab}) {
         <span>Publicadas</span>
       </button>
       <button type="button" className="adm-kpi" onClick={() => onSelectTab?.('featured')}>
-        <Star size={14} />
+        <MonitorPlay size={14} />
         <strong>{m.featured ?? 0}</strong>
-        <span>Destaques</span>
+        <span>Só telão</span>
       </button>
       <button type="button" className="adm-kpi" onClick={() => onSelectTab?.('hidden')}>
         <EyeOff size={14} />
         <strong>{m.hidden ?? 0}</strong>
         <span>Ocultadas</span>
       </button>
+      {(m.pending_purge ?? 0) > 0 && <div className="adm-kpi is-warn" title="Mídias revogadas; limpeza física pendente">
+        <Clock size={14}/><strong>{m.pending_purge}</strong><span>Exclusão em andamento</span></div>}
       <button type="button" className={'adm-kpi' + ((m.processing ?? 0) > 0 ? ' is-warn' : '')} onClick={() => onSelectTab?.('processing')}>
         <Clock size={14} />
         <strong>{m.processing ?? 0}</strong>
@@ -46,3 +48,4 @@ export function AdminStatusStrip({diag, waStatus, onSelectTab}) {
     </section>
   );
 }
+

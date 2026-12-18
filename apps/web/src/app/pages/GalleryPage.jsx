@@ -3,7 +3,7 @@ import {Lock} from 'lucide-react';
 import GalleryView from '../../features/gallery/GalleryView.jsx';
 import {PartyBrand, Ornaments, formatEventTitle} from '../../design-system/PartyBrand.jsx';
 import {apiFetch} from '../api/client.js';
-import {applyDelta, applySnapshot, connectRealtime, createStoreState, toVisibleList} from '../store/media-store.js';
+import {applyDelta, applySnapshot, connectRealtime, createStoreState, galleryDelta, toVisibleList} from '../store/media-store.js';
 
 export default function GalleryPage() {
   const [manifest, setManifest] = useState(null);
@@ -61,10 +61,9 @@ export default function GalleryPage() {
     abortRef.current = ac;
 
     try {
-      const [m, page, feat] = await Promise.all([
+      const [m, page] = await Promise.all([
         apiFetch('/api/public/manifest', {signal: ac.signal}),
         apiFetch(`/api/public/gallery/media?limit=24&type=${encodeURIComponent(type)}`, {signal: ac.signal}),
-        apiFetch(`/api/public/gallery/featured?limit=8&type=${encodeURIComponent(type)}`, {signal: ac.signal}),
       ]);
       if (myEpoch !== epochRef.current) return;
       setManifest(m);
@@ -73,7 +72,7 @@ export default function GalleryPage() {
       setHasMore(Boolean(page.has_more));
       setTotalCount(Number(page.total) || 0);
       setStore((prev) => {
-        const merged = [...(feat.items ?? []), ...(page.items ?? [])];
+        const merged = (page.items ?? []).filter(m => !m.featured && !m.wallOnly);
         return applySnapshot(prev, merged, page.watermark, {replace: true});
       });
     } catch (e) {
@@ -106,7 +105,7 @@ export default function GalleryPage() {
             await loadInitial(filterRef.current);
             return;
           }
-          const changes = res.changes ?? [];
+          const changes = (res.changes ?? []).map(galleryDelta);
           if (changes.length > 0) {
             const countDelta = computeCountDelta(storeRef.current.byId, changes, filterRef.current);
             setStore((prev) => {
@@ -156,7 +155,8 @@ export default function GalleryPage() {
         setLive(connected);
         if (connected) void syncChanges();
       },
-      onMediaChange: (delta) => {
+      onMediaChange: (incoming) => {
+        const delta = galleryDelta(incoming);
         const seq = Number(delta?.change_sequence) || 0;
         const isGap = seq > watermarkRef.current + 1;
         const countDelta = isGap ? 0 : computeCountDelta(storeRef.current.byId, [delta], filterRef.current);
@@ -215,7 +215,7 @@ export default function GalleryPage() {
       setNextCursor(page.next_cursor ?? null);
       setHasMore(Boolean(page.has_more));
       setTotalCount(Number(page.total) || 0);
-      setStore((prev) => applySnapshot(prev, page.items ?? [], page.watermark, {replace: false}));
+      setStore((prev) => applySnapshot(prev, (page.items ?? []).filter(m => !m.featured && !m.wallOnly), page.watermark, {replace: false}));
     } catch {
       // Retry remains available via sentinel button
     } finally {
@@ -223,7 +223,7 @@ export default function GalleryPage() {
     }
   }, [filter, hasMore, loadingMore, nextCursor]);
 
-  const items = useMemo(() => toVisibleList(store), [store]);
+  const items = useMemo(() => toVisibleList(store).filter(m => !m.featured && !m.wallOnly), [store]);
 
   if (denied) {
     return (
@@ -256,3 +256,4 @@ export default function GalleryPage() {
     />
   );
 }
+

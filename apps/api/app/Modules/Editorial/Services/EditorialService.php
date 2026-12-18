@@ -76,7 +76,7 @@ class EditorialService
                 ->lockForUpdate()
                 ->first();
 
-            if ($media === null) {
+            if ($media === null || $media->deleted_at !== null) {
                 throw new RuntimeException('media_not_found', 404);
             }
 
@@ -124,6 +124,31 @@ class EditorialService
             $reprocessQueue = null;
 
             switch ($action) {
+                case 'delete':
+                    // Only terminal, quiescent work can be purged. Active work is never interrupted under a filesystem race.
+                    if ($expectedRevision === null || !in_array($media->processing_status, ['ready', 'failed'], true)
+                        || DB::table('processing_runs')->where('media_id', $media->id)
+                            ->whereIn('state', ['pending', 'running', 'retrying'])->exists()) {
+                        throw new RuntimeException('media_busy_delete', 409);
+                    }
+                    $nextHidden = true;
+                    $nextFeatured = false;
+                    $nextFeatureSeq = null;
+                    $changedEditorial = true;
+                    DB::table('media')->where('id', $media->id)->update(['deleted_at' => now()]);
+                    // Preserve the inbox/source for provider redelivery dedupe; erase projections without deleting sequence rows.
+                    DB::table('media_change_log')->where('media_id', $media->id)
+                        ->update(['operation' => 'remove', 'projection_json' => null]);
+                    DB::table('outbox')->where('event_id', $eventId)->where('kind', 'media.changed')
+                        ->whereRaw("payload->>'public_id' = ?", [$mediaPublicId])
+                        ->update(['payload' => DB::raw("jsonb_set(jsonb_set(payload, '{operation}', to_jsonb('remove'::text)), '{media}', 'null'::jsonb)")]);
+                    $source = DB::table('media_sources')->where('id', $media->source_id)->first();
+                    if ($source?->whatsapp_inbox_id !== null) {
+                        DB::table('reaction_intents')->where('inbox_id', $source->whatsapp_inbox_id)
+                            ->where('state', 'pending')->update(['state' => 'cancelled', 'updated_at' => now()]);
+                    }
+                    break;
+
                 case 'hide':
                     if (!$nextHidden) {
                         $nextHidden = true;
@@ -228,7 +253,7 @@ class EditorialService
             $outboxId = null;
             $emitOp = null;
 
-            if ($wasVisible && !$nowVisible) {
+            if ($action === 'delete' || ($wasVisible && !$nowVisible)) {
                 $emitOp = 'remove';
             } elseif ($nowVisible && ($changedEditorial || !$wasVisible)) {
                 $emitOp = 'upsert';
@@ -319,6 +344,7 @@ class EditorialService
 
             $payload = [
                 'media_id' => $mediaPublicId,
+                'deleted' => $action === 'delete',
                 'action' => $action,
                 'hidden' => $nextHidden,
                 'featured' => $nextFeatured,
@@ -398,3 +424,4 @@ class EditorialService
         return $result['payload'];
     }
 }
+
