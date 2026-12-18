@@ -31,13 +31,15 @@ class UploadController
         $data = $request->validate([
             'operation_id' => ['required', 'string', 'max:120'],
             'policy' => ['nullable', 'in:auto_publish,manual_review'],
+            'wall_only' => ['nullable', 'boolean'],
         ]);
 
         $actor = $request->user();
         // Direct automatic publication (no manual review queue)
         $policy = $data['policy'] ?? ($event->manual_auto_publish ? 'auto_publish' : 'auto_publish');
+        $wallOnly = (bool) ($data['wall_only'] ?? false);
 
-        $batch = DB::transaction(function () use ($event, $actor, $data, $policy) {
+        $batch = DB::transaction(function () use ($event, $actor, $data, $policy, $wallOnly) {
             $existing = DB::table('upload_batches')
                 ->where('event_id', $event->id)
                 ->where('actor_id', $actor->id)
@@ -55,6 +57,7 @@ class UploadController
                 'actor_id' => $actor->id,
                 'operation_id' => $data['operation_id'],
                 'policy' => $policy,
+                'wall_only' => $wallOnly,
                 'state' => 'open',
                 'declared_files' => 0,
                 'declared_bytes' => 0,
@@ -69,6 +72,7 @@ class UploadController
             'batch' => [
                 'id' => $batch->public_id,
                 'policy' => $batch->policy,
+                'wall_only' => (bool) ($batch->wall_only ?? false),
                 'state' => $batch->state,
                 'tus_endpoint' => (string) config('aniver.tus.public_endpoint', '/api/admin/uploads/tus'),
                 'limits' => [
@@ -108,6 +112,7 @@ class UploadController
             'files.*.kind' => ['required', 'in:image,video'],
             'files.*.mime' => ['nullable', 'string', 'max:120'],
             'files.*.bytes' => ['required', 'integer', 'min:1'],
+            'files.*.wall_only' => ['nullable', 'boolean'],
         ]);
 
         $maxFiles = (int) config('aniver.limits.max_batch_files', 500);
@@ -133,6 +138,7 @@ class UploadController
                         'id' => $existing->public_id,
                         'client_file_id' => $existing->client_file_id,
                         'state' => $existing->state,
+                        'wall_only' => (bool) ($existing->wall_only ?? false),
                         'received_bytes' => (int) $existing->received_bytes,
                         'declared_bytes' => (int) $existing->declared_bytes,
                         'tus_id' => $existing->tus_id,
@@ -156,6 +162,9 @@ class UploadController
                 }
 
                 $filePublicId = strtolower((string) Str::ulid());
+                $fileWallOnly = array_key_exists('wall_only', $item)
+                    ? (bool) $item['wall_only']
+                    : (bool) ($lockedBatch->wall_only ?? false);
                 DB::table('upload_files')->insert([
                     'public_id' => $filePublicId,
                     'batch_id' => (int) $batch->id,
@@ -167,6 +176,7 @@ class UploadController
                     'declared_mime' => $item['mime'] ?? null,
                     'declared_bytes' => (int) $item['bytes'],
                     'received_bytes' => 0,
+                    'wall_only' => $fileWallOnly,
                     'state' => 'selected',
                     'expires_at' => now()->addSeconds($ttl),
                     'created_at' => now(),
@@ -185,6 +195,7 @@ class UploadController
                     'id' => $filePublicId,
                     'client_file_id' => $item['client_file_id'],
                     'state' => 'selected',
+                    'wall_only' => $fileWallOnly,
                     'received_bytes' => 0,
                     'declared_bytes' => (int) $item['bytes'],
                     'tus_id' => null,
@@ -239,6 +250,7 @@ class UploadController
                 'upload_files.declared_kind',
                 'upload_files.declared_bytes',
                 'upload_files.received_bytes',
+                'upload_files.wall_only',
                 'upload_files.state',
                 'upload_files.error_code',
                 'upload_files.error_message',
@@ -268,6 +280,7 @@ class UploadController
                     'kind' => $f->declared_kind,
                     'declared_bytes' => (int) $f->declared_bytes,
                     'received_bytes' => (int) $f->received_bytes,
+                    'wall_only' => (bool) ($f->wall_only ?? false),
                     'state' => $isDeleted ? 'deleted' : $f->state,
                     'error_code' => $isDeleted ? null : $f->error_code,
                     'error_message' => $isDeleted ? null : $f->error_message,
@@ -287,6 +300,7 @@ class UploadController
             'batch' => [
                 'id' => $batch->public_id,
                 'policy' => $batch->policy,
+                'wall_only' => (bool) ($batch->wall_only ?? false),
                 'state' => $batch->state,
                 'declared_files' => (int) $batch->declared_files,
                 'declared_bytes' => (int) $batch->declared_bytes,

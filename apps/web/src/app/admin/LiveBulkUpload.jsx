@@ -2,7 +2,7 @@ import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import Uppy from '@uppy/core';
 import Tus from '@uppy/tus';
 import {useVirtualizer} from '@tanstack/react-virtual';
-import {Eye, EyeOff, Pause, Play, RefreshCw, Upload, X} from 'lucide-react';
+import {Eye, EyeOff, Images, MonitorPlay, Pause, Play, RefreshCw, Upload, X} from 'lucide-react';
 import {LIMITS, selectFiles} from '../../features/admin/upload/selection.js';
 import {apiFetch} from '../api/client.js';
 import {UPLOAD_STATE_LABELS, formatBytesPt, labelOf} from './pt-br-labels.js';
@@ -19,6 +19,7 @@ export default function LiveBulkUpload({eventAutoPublish = false, onMediaMutated
   const batchIdRef = useRef(sessionStorage.getItem(BATCH_STORAGE_KEY) || '');
 
   const [batchId, setBatchId] = useState(() => sessionStorage.getItem(BATCH_STORAGE_KEY) || '');
+  const [wallOnly, setWallOnly] = useState(false);
   const [rows, setRows] = useState([]);
   const [errors, setErrors] = useState([]);
   const [drag, setDrag] = useState(false);
@@ -49,6 +50,7 @@ export default function LiveBulkUpload({eventAutoPublish = false, onMediaMutated
             received_bytes: Math.max(Number(sf.received_bytes) || 0, Number(local?.received_bytes) || 0),
             state: sf.state,
             media_id: sf.media_id || null,
+            wall_only: Boolean(sf.wall_only || sf.featured),
             hidden: Boolean(sf.hidden),
             featured: Boolean(sf.featured),
             editorial_revision: Number(sf.editorial_revision) || 0,
@@ -189,14 +191,14 @@ export default function LiveBulkUpload({eventAutoPublish = false, onMediaMutated
     if (batchIdRef.current) return batchIdRef.current;
     const res = await apiFetch('/api/admin/uploads/batches', {
       method: 'POST',
-      body: {operation_id: crypto.randomUUID(), policy: 'auto_publish'},
+      body: {operation_id: crypto.randomUUID(), policy: 'auto_publish', wall_only: wallOnly},
     });
     const id = res.batch.id;
     batchIdRef.current = id;
     sessionStorage.setItem(BATCH_STORAGE_KEY, id);
     setBatchId(id);
     return id;
-  }, []);
+  }, [wallOnly]);
 
   const handleFiles = useCallback(async (fileList) => {
     const incoming = Array.from(fileList ?? []);
@@ -232,6 +234,7 @@ export default function LiveBulkUpload({eventAutoPublish = false, onMediaMutated
           kind,
           mime: file.type || (kind === 'video' ? 'video/mp4' : 'image/jpeg'),
           bytes: file.size,
+          wall_only: wallOnly,
         };
       });
 
@@ -281,8 +284,9 @@ export default function LiveBulkUpload({eventAutoPublish = false, onMediaMutated
           received_bytes: item.received_bytes || 0,
           state: item.state === 'selected' ? 'uploading' : item.state,
           media_id: null,
+          wall_only: Boolean(item.wall_only ?? wallOnly),
           hidden: false,
-          featured: false,
+          featured: Boolean(item.wall_only ?? wallOnly),
           editorial_revision: 0,
           thumb_url: null,
           error_message: null,
@@ -305,7 +309,7 @@ export default function LiveBulkUpload({eventAutoPublish = false, onMediaMutated
     } catch (e) {
       setNotice(e?.code === 'quota_exceeded' ? 'Cota de armazenamento do evento atingida (429).' : (e?.message || 'Erro ao iniciar envio.'));
     }
-  }, [ensureBatch, rows]);
+  }, [ensureBatch, rows, wallOnly]);
 
   const mutateRowMedia = useCallback(async (row, action) => {
     if (!row.media_id) return;
@@ -443,11 +447,37 @@ export default function LiveBulkUpload({eventAutoPublish = false, onMediaMutated
           <Upload size={16} />
           <span>
             <strong>Enviar fotos ou vídeos</strong>
-            <small className="muted"> · Arraste aqui ou clique (até 500 arquivos · publicação automática)</small>
+            <small className="muted">
+              {wallOnly
+                ? ' · Destino: Só telão (inserções programadas — fora da galeria)'
+                : ' · Arraste aqui ou clique (até 500 arquivos · galeria e telão)'}
+            </small>
           </span>
         </button>
 
         <div className="admin-row-wrap">
+          <div className="adm-upload-dest" role="group" aria-label="Destino do envio manual">
+            <button
+              type="button"
+              className={'mini-btn' + (!wallOnly ? ' gold' : '')}
+              data-testid="upload-dest-normal"
+              aria-pressed={!wallOnly}
+              onClick={() => setWallOnly(false)}
+              title="Publicação normal na galeria mobile e no rodízio do telão"
+            >
+              <Images size={13} /> Galeria e telão
+            </button>
+            <button
+              type="button"
+              className={'mini-btn' + (wallOnly ? ' gold' : '')}
+              data-testid="upload-dest-wall-only"
+              aria-pressed={wallOnly}
+              onClick={() => setWallOnly(true)}
+              title="Exclusiva do telão — entra apenas nas inserções programadas em tela cheia"
+            >
+              <MonitorPlay size={13} /> Só telão
+            </button>
+          </div>
           {rows.length > 0 && (
             <>
               <span className="state-pill" data-s={totals.active > 0 ? 'processing' : totals.failed > 0 ? 'failed' : 'published'}>
@@ -541,6 +571,11 @@ export default function LiveBulkUpload({eventAutoPublish = false, onMediaMutated
                       <strong>{row.name}</strong>
                       <div className="admin-row-wrap">
                         <span className="state-pill" data-s={row.state}>{labelOf(UPLOAD_STATE_LABELS, row.state)}</span>
+                        {(row.wall_only || row.featured) && row.state !== 'deleted' && (
+                          <span className="state-pill is-wall-only" data-testid="upload-row-wall-only">
+                            <MonitorPlay size={11} /> Só telão
+                          </span>
+                        )}
                         <span className="muted">{pct}% · {formatBytesPt(row.declared_bytes)}</span>
                         {row.error_message && <span className="muted">{row.error_message}</span>}
                       </div>
