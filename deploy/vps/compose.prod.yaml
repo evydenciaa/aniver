@@ -1,7 +1,7 @@
 # VPS Production stack (aniver-prod): ONLY gateway joins external `edge` network under alias `aniver-gateway`.
 # DB, Redis, tusd, Reverb, photo/video workers, and scheduler stay strictly on internal isolated network (no published host ports).
 # ONLY api and worker-whatsapp join restricted outbound-only `egress` bridge for Evolution Go 0.7.3 HTTPS TLS calls.
-# Calibrated to 2026-12-16 live VPS forensic audit: <= 1.65 GiB RAM hard ceiling, <= 1.65 vCPU cap (6 vCPU host), 20 GB hard disk quota.
+# Calibrated to 2026-12-18 aniver-hml cgroup v2 telemetry: <= 1.65 GiB RAM (0 MiB net delta), measured CPU rebalance for 300-client peaks on 6-vCPU host, 20 GB hard disk quota.
 name: aniver-prod
 
 x-log-opts: &log-opts
@@ -19,8 +19,8 @@ services:
     volumes:
       - ${ANIVER_RUNTIME_DIR:?runtime dir required}/postgres:/var/lib/postgresql/data
     networks: [internal]
-    mem_limit: 320m
-    cpus: 0.20
+    mem_limit: 288m
+    cpus: 0.25
     logging: *log-opts
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
@@ -36,7 +36,7 @@ services:
       - ${ANIVER_RUNTIME_DIR:?runtime dir required}/redis:/data
     networks: [internal]
     mem_limit: 160m
-    cpus: 0.10
+    cpus: 0.15
     logging: *log-opts
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
@@ -59,7 +59,7 @@ services:
         aliases: [aniver-api]
       egress: {}
     mem_limit: 288m
-    cpus: 0.25
+    cpus: 0.50
     logging: *log-opts
 
   tusd:
@@ -146,7 +146,7 @@ services:
       redis: { condition: service_healthy }
     networks: [internal]
     mem_limit: 224m
-    cpus: 0.60
+    cpus: 0.45
     logging: *log-opts
 
   worker-photo-whatsapp:
@@ -162,7 +162,7 @@ services:
       redis: { condition: service_healthy }
     networks: [internal]
     mem_limit: 192m
-    cpus: 0.30
+    cpus: 0.25
     logging: *log-opts
 
   worker-video:
@@ -193,8 +193,8 @@ services:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
     networks: [internal]
-    mem_limit: 96m
-    cpus: 0.05
+    mem_limit: 128m
+    cpus: 0.08
     logging: *log-opts
 
   gateway:
@@ -209,7 +209,7 @@ services:
       edge:
         aliases: [aniver-gateway]
     mem_limit: 48m
-    cpus: 0.05
+    cpus: 0.15
     logging: *log-opts
 
 networks:
