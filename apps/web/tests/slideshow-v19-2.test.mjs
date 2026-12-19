@@ -264,6 +264,19 @@ test('V19.2 requires server ownership before painting and starts duration at pro
     assert.equal(player.active, null);
     assert.equal(player.paused, true);
     assert.equal(events.at(-1).reason, 'operator_skipped');
+
+    player.updatePresentations([notice('transient-failure')]);
+    await settle();
+    admissions[4].resolve(false);
+    await settle();
+    assert.equal(player.active, null);
+    player.retryPresentation('transient-failure');
+    await settle();
+    const retry = admissions[5];
+    assert.equal(retry.request.presentation.id, 'transient-failure');
+    retry.resolve(true);
+    await settle();
+    assert.equal(player.active?.presentation.id, 'transient-failure');
   } finally {
     player.destroy();
     globalThis.document = prevDoc;

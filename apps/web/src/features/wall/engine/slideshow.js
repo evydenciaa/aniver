@@ -511,6 +511,11 @@ export class Slideshow {
     }
   }
 
+  retryPresentation(presentationId) {
+    if (this.dead || !this.completedLocalPresentationIds.delete(presentationId)) return;
+    this.updatePresentations(this.presentations);
+  }
+
   updatePresentations(list, {seenIds, displaying, displayOptions} = {}) {
     this.presentations = Array.isArray(list) ? list : [];
     if (Array.isArray(displaying)) {

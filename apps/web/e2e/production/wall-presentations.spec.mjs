@@ -208,6 +208,30 @@ test('V19: admin text_notice (XSS-safe), paired TV confirmation, unpaired isolat
     await a.getByTestId('pres-filter-completed').click();
     await expect(a.getByTestId('pres-row').filter({hasText: 'Aviso retry confirmacao'}).first()).toHaveAttribute('data-state', 'completed', {timeout: 12000});
 
+    const admissionErrorsPattern = '**/api/wall/presentations/*/started';
+    let admissionErrors = 0;
+    await wPaired.route(admissionErrorsPattern, async (route) => {
+      if (admissionErrors < 2) {
+        admissionErrors++;
+        await route.fulfill({status: 503, json: {error: 'temporary_unavailable'}});
+      } else {
+        await route.continue();
+      }
+    });
+    try {
+      await a.getByTestId('pres-filter-active').click();
+      await a.getByTestId('pres-text-input').fill('Aviso após retorno da rede');
+      await a.getByTestId('pres-dur-input').fill('2');
+      await a.getByTestId('pres-submit-now').click();
+      await expect.poll(() => admissionErrors).toBe(2);
+      await expect(pairedPres).toHaveCount(0);
+      await expect(pairedPres.getByTestId('wall-presentation-text')).toHaveText('Aviso após retorno da rede', {timeout: 15000});
+      await a.getByTestId('pres-filter-completed').click();
+      await expect(a.getByTestId('pres-row').filter({hasText: 'Aviso após retorno da rede'}).first()).toHaveAttribute('data-state', 'completed', {timeout: 12000});
+    } finally {
+      await wPaired.unroute(admissionErrorsPattern);
+    }
+
     // 5. V19.2: Two simultaneous tabs in the same paired TV browser -> at most ONE tab displays the notice!
     const wPairedTab2 = await pairedCtx.newPage();
     const startPattern = '**/api/wall/presentations/*/started';

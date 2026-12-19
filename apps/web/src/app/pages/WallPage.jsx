@@ -179,6 +179,7 @@ export default function WallPage() {
   const authorizePresentation = useCallback(async ({presentation, playbackId, cacheHit}) => {
     const paired = readPairedSession();
     if (!paired) return false;
+    const player = playerRef.current;
     const ledger = officialLedgerRef.current;
     if (!(await ledger.claimTabAtomic(presentation.id, TAB_ID))) return false;
 
@@ -215,13 +216,19 @@ export default function WallPage() {
             } catch {}
             return true;
           }
-          if (resp.status >= 400 && resp.status < 500) return false;
+          if (resp.status >= 400 && resp.status < 500 && resp.status !== 408 && resp.status !== 429) return false;
         } catch {
           // The same playback ID can recover a committed request whose response was lost.
         } finally {
           clearTimeout(timeout);
         }
       }
+      // A transport failure leaves the notice eligible if the server still reports it queued.
+      setTimeout(() => {
+        if (playerRef.current === player && readPairedSession()?.session_token === paired.session_token) {
+          player?.retryPresentation(presentation.id);
+        }
+      }, 5000);
       return false;
     } finally {
       if (!accepted) ledger.releaseTab(presentation.id, TAB_ID);
