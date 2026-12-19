@@ -51,7 +51,7 @@ class WallController
             $rev = $ver['wall_rev'];
             $presRev = (int) ($ver['pres_rev'] ?? 0);
         }
-        $etag = "W/\"ws19-{$eventId}-{$wm}-{$rev}-{$presRev}\"";
+        $etag = "W/\"ws192-{$eventId}-{$wm}-{$rev}-{$presRev}\"";
 
         if ($request->headers->get('If-None-Match') === $etag) {
             return response('', 304, [
@@ -60,7 +60,7 @@ class WallController
             ]);
         }
 
-        $cacheKey = "wall_state19_json:{$eventId}:{$wm}:{$rev}:{$presRev}";
+        $cacheKey = "wall_state192_json:{$eventId}:{$wm}:{$rev}:{$presRev}";
         $slug = (string) ($event['slug'] ?? config('aniver.event_slug', 'aniver-2026'));
 
         $jsonBody = $this->eventCache->getRaw($cacheKey);
@@ -115,6 +115,7 @@ class WallController
                     ],
                     'items' => $this->projections->buildMany($rows),
                     'presentations' => $this->presentations->buildPublicActiveQueue($eventId),
+                    'displaying_presentations' => $this->presentations->buildPublicDisplayingList($eventId),
                 ];
             });
 
@@ -122,7 +123,7 @@ class WallController
             $actualWm = (int) $state['watermark'];
             $actualRev = (int) $state['settings']['revision'];
             $actualPresRev = (int) ($state['presentation_rev'] ?? 0);
-            $etag = "W/\"ws19-{$eventId}-{$actualWm}-{$actualRev}-{$actualPresRev}\"";
+            $etag = "W/\"ws192-{$eventId}-{$actualWm}-{$actualRev}-{$actualPresRev}\"";
             if ($actualWm === $wm && $actualRev === $rev && $actualPresRev === $presRev) {
                 $this->eventCache->putRawIfFresh($cacheKey, $slug, $epochBefore, $jsonBody, 60);
             }

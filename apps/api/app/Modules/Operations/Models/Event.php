@@ -92,6 +92,7 @@ class Event extends Model
         $wallShowDate = array_key_exists('showDate', $presWall) ? (bool) $presWall['showDate'] : true;
         $wallShowVenue = array_key_exists('showVenue', $presWall) ? (bool) $presWall['showVenue'] : false;
         $wallShowQr = array_key_exists('showQr', $presWall) ? (bool) $presWall['showQr'] : true;
+        $presSettings = $this->presentationSettings();
 
         $venueName = is_string($venue['name'] ?? null) && trim($venue['name']) !== ''
             ? mb_substr(trim($venue['name']), 0, 120)
@@ -114,6 +115,8 @@ class Event extends Model
                 'wallShowDate' => $wallShowDate,
                 'wallShowVenue' => $wallShowVenue,
                 'wallShowQr' => $wallShowQr,
+                'wallPresentationShowTimer' => $presSettings['show_timer_on_wall'],
+                'wallPresentationShowProgress' => $presSettings['show_progress_on_wall'],
             ],
             'copy' => [
                 'waiting' => mb_substr((string) ($copy['waiting'] ?? 'Os melhores momentos estão chegando.'), 0, 180),
@@ -235,10 +238,16 @@ class Event extends Model
             }
         }
 
-        $ttl = (int) ($wp['default_ttl_minutes'] ?? config('aniver.wall_presentations.default_ttl_minutes', 120));
+        $ttl = (int) ($wp['default_ttl_minutes'] ?? config('aniver.wall_presentations.default_ttl_minutes', 30));
         $ttl = max(5, min(1440, $ttl));
         $defaultSec = (int) ($wp['default_duration_seconds'] ?? config('aniver.wall_presentations.default_duration_seconds', 30));
         $defaultSec = max(1, min(120, $defaultSec));
+        $showTimerOnWall = array_key_exists('show_timer_on_wall', $wp)
+            ? (bool) $wp['show_timer_on_wall']
+            : (bool) config('aniver.wall_presentations.show_timer_on_wall', false);
+        $showProgressOnWall = array_key_exists('show_progress_on_wall', $wp)
+            ? (bool) $wp['show_progress_on_wall']
+            : (bool) config('aniver.wall_presentations.show_progress_on_wall', false);
 
         return [
             'whatsapp_enabled' => $enabled,
@@ -247,6 +256,8 @@ class Event extends Model
             'identity_synced_at' => is_string($wp['identity_synced_at'] ?? null) ? $wp['identity_synced_at'] : null,
             'default_ttl_minutes' => $ttl,
             'default_duration_seconds' => $defaultSec,
+            'show_timer_on_wall' => $showTimerOnWall,
+            'show_progress_on_wall' => $showProgressOnWall,
         ];
     }
 
@@ -267,6 +278,8 @@ class Event extends Model
             'identity_synced_at' => $s['identity_synced_at'],
             'default_ttl_minutes' => $s['default_ttl_minutes'],
             'default_duration_seconds' => $s['default_duration_seconds'],
+            'show_timer_on_wall' => $s['show_timer_on_wall'],
+            'show_progress_on_wall' => $s['show_progress_on_wall'],
         ];
     }
 }

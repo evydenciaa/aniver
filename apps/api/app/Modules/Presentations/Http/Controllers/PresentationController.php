@@ -48,7 +48,7 @@ class PresentationController
             ? (int) $event['pres_rev']
             : (int) ($this->eventCache->versions($eventId)['pres_rev'] ?? 0);
 
-        $etag = "W/\"wp19-{$eventId}-{$presRev}\"";
+        $etag = "W/\"wp192-{$eventId}-{$presRev}\"";
         if ($request->headers->get('If-None-Match') === $etag) {
             return response('', 304, [
                 'ETag' => $etag,
@@ -56,21 +56,29 @@ class PresentationController
             ]);
         }
 
-        $cacheKey = "wall_pres19_json:{$eventId}:{$presRev}";
+        $cacheKey = "wall_pres192_json:{$eventId}:{$presRev}";
         $slug = (string) ($event['slug'] ?? config('aniver.event_slug', 'aniver-2026'));
 
         $jsonBody = $this->eventCache->getRaw($cacheKey);
         if ($jsonBody === null) {
             $epochBefore = $this->eventCache->epochForSlug($slug);
             $actualRev = (int) (DB::table('event_counters')->where('event_id', $eventId)->value('last_presentation_rev') ?? 0);
+            $eventModel = Event::query()->find($eventId);
+            $presSettings = $eventModel?->presentationSettings();
             $items = $this->presentations->buildPublicActiveQueue($eventId);
+            $displaying = $this->presentations->buildPublicDisplayingList($eventId);
             $payload = [
                 'presentation_rev' => $actualRev,
                 'server_time' => now()->toIso8601String(),
                 'items' => $items,
+                'displaying' => $displaying,
+                'display_options' => [
+                    'show_timer' => (bool) ($presSettings['show_timer_on_wall'] ?? false),
+                    'show_progress' => (bool) ($presSettings['show_progress_on_wall'] ?? false),
+                ],
             ];
             $jsonBody = (string) json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-            $etag = "W/\"wp19-{$eventId}-{$actualRev}\"";
+            $etag = "W/\"wp192-{$eventId}-{$actualRev}\"";
             if ($actualRev === $presRev) {
                 $this->eventCache->putRawIfFresh($cacheKey, $slug, $epochBefore, $jsonBody, 60);
             }
@@ -96,6 +104,9 @@ class PresentationController
 
         $data = $request->validate([
             'playback_id' => ['required', 'string', 'min:8', 'max:80'],
+            'metrics' => ['nullable', 'array'],
+            'metrics.arrival_to_visible_ms' => ['nullable', 'integer', 'min:0', 'max:600000'],
+            'metrics.cache_hit' => ['nullable', 'boolean'],
         ]);
 
         try {
@@ -105,6 +116,9 @@ class PresentationController
                 $publicId,
                 $data['playback_id'],
                 'started',
+                null,
+                null,
+                is_array($data['metrics'] ?? null) ? $data['metrics'] : [],
             );
 
             return response()->json(['ok' => true] + $res);
@@ -114,7 +128,7 @@ class PresentationController
     }
 
     /**
-     * Paired official TV confirms completion/skip/failure of presentation playback (idempotent by playback_id).
+     * Paired official TV confirms completion/skip/interruption/failure of presentation playback (idempotent by playback_id).
      * Strictly rejects unpaired browsers and anonymous callers with 401.
      */
     public function pairedCompleted(Request $request, string $publicId): JsonResponse
@@ -127,7 +141,14 @@ class PresentationController
         $data = $request->validate([
             'playback_id' => ['required', 'string', 'min:8', 'max:80'],
             'visible_ms' => ['nullable', 'integer', 'min:0', 'max:600000'],
-            'exit_reason' => ['nullable', 'in:completed,skipped,failed'],
+            'exit_reason' => ['nullable', 'in:completed,skipped,interrupted,failed'],
+            'reason' => ['nullable', 'string', 'max:64'],
+            'metrics' => ['nullable', 'array'],
+            'metrics.arrival_to_visible_ms' => ['nullable', 'integer', 'min:0', 'max:600000'],
+            'metrics.overhold_ms' => ['nullable', 'integer', 'min:0', 'max:600000'],
+            'metrics.transition_ms' => ['nullable', 'integer', 'min:0', 'max:600000'],
+            'metrics.fallback_used' => ['nullable', 'boolean'],
+            'metrics.cache_hit' => ['nullable', 'boolean'],
         ]);
 
         $eventType = (string) ($data['exit_reason'] ?? 'completed');
@@ -140,6 +161,8 @@ class PresentationController
                 $data['playback_id'],
                 $eventType,
                 isset($data['visible_ms']) ? (int) $data['visible_ms'] : null,
+                isset($data['reason']) ? (string) $data['reason'] : null,
+                is_array($data['metrics'] ?? null) ? $data['metrics'] : [],
             );
 
             return response()->json(['ok' => true] + $res);
@@ -162,11 +185,34 @@ class PresentationController
         $list = $this->presentations->listForAdmin((int) $event->id, $state, $kind, $limit);
         $presRev = (int) (DB::table('event_counters')->where('event_id', $event->id)->value('last_presentation_rev') ?? 0);
 
+        $latestSession = DB::table('wall_player_sessions')
+            ->where('event_id', $event->id)
+            ->where('status', '!=', 'replaced')
+            ->orderByDesc('last_seen_at')
+            ->first(['id', 'player_id', 'heartbeat_seq', 'last_seen_at']);
+
+        $officialTv = null;
+        if ($latestSession !== null) {
+            $ageSec = max(0, (int) now()->diffInSeconds($latestSession->last_seen_at, true));
+            $health = $ageSec > (int) config('aniver.wall.heartbeat_offline_seconds', 90)
+                ? 'offline'
+                : ($ageSec > (int) config('aniver.wall.heartbeat_degraded_seconds', 45) ? 'degraded' : 'online');
+            $officialTv = [
+                'session_id' => (int) $latestSession->id,
+                'player_id' => (string) $latestSession->player_id,
+                'heartbeat_seq' => (int) $latestSession->heartbeat_seq,
+                'age_seconds' => $ageSec,
+                'health' => $health,
+                'online' => $health === 'online',
+            ];
+        }
+
         return response()->json([
             'presentation_rev' => $presRev,
             'items' => $list['items'],
             'counts' => $list['counts'],
             'settings' => $event->adminPresentationSettings(),
+            'official_tv' => $officialTv,
         ]);
     }
 
@@ -280,6 +326,8 @@ class PresentationController
             'authorized_lids.*' => ['string', 'regex:/^[0-9]+@lid$/'],
             'default_ttl_minutes' => ['nullable', 'integer', 'min:5', 'max:1440'],
             'default_duration_seconds' => ['nullable', 'integer', 'min:1', 'max:120'],
+            'show_timer_on_wall' => ['nullable', 'boolean'],
+            'show_progress_on_wall' => ['nullable', 'boolean'],
         ]);
 
         $cfg = is_array($event->theme_json) ? $event->theme_json : [];
@@ -310,10 +358,49 @@ class PresentationController
         if (array_key_exists('default_duration_seconds', $data) && $data['default_duration_seconds'] !== null) {
             $wp['default_duration_seconds'] = (int) $data['default_duration_seconds'];
         }
+        $displayOptsChanged = false;
+        if (array_key_exists('show_timer_on_wall', $data) && $data['show_timer_on_wall'] !== null) {
+            $wp['show_timer_on_wall'] = (bool) $data['show_timer_on_wall'];
+            $displayOptsChanged = true;
+        }
+        if (array_key_exists('show_progress_on_wall', $data) && $data['show_progress_on_wall'] !== null) {
+            $wp['show_progress_on_wall'] = (bool) $data['show_progress_on_wall'];
+            $displayOptsChanged = true;
+        }
 
         $cfg['wall_presentations'] = $wp;
         $event->theme_json = $cfg;
         $event->save();
+
+        if ($displayOptsChanged) {
+            $outboxId = DB::transaction(function () use ($event): ?int {
+                $counter = DB::table('event_counters')->where('event_id', $event->id)->lockForUpdate()->first();
+                if ($counter === null) {
+                    return null;
+                }
+                $nextRev = (int) ($counter->last_presentation_rev ?? 0) + 1;
+                DB::table('event_counters')->where('event_id', $event->id)->update([
+                    'last_presentation_rev' => $nextRev,
+                    'updated_at' => now(),
+                ]);
+
+                return (int) DB::table('outbox')->insertGetId([
+                    'event_id' => $event->id,
+                    'kind' => 'wall.presentations',
+                    'dedupe_key' => "wall.presentations:{$event->id}:{$nextRev}",
+                    'payload' => json_encode([
+                        'presentation_rev' => $nextRev,
+                        'action' => 'settings_updated',
+                        'presentation_id' => 'settings',
+                        'immediate' => false,
+                    ], JSON_UNESCAPED_UNICODE),
+                    'state' => 'pending',
+                    'available_at' => now(),
+                    'created_at' => now(),
+                ]);
+            }, 5);
+            $this->presentations->afterPresentationCommit((int) $event->id, (string) $event->slug, $outboxId);
+        }
 
         if ($oldPhone !== '') {
             $this->eventCache->clearCachedAuthorizedLids((int) $event->id, $oldPhone);
