@@ -186,7 +186,8 @@ export class Slideshow {
 
   /**
    * Operator remote override: immediately display a specific eligible visible media item on the wall.
-   * Respects hidden-media guards and leaves scheduler state & checkpoints intact.
+   * Clears any in-progress fade-out, respects hidden-media guards, works even when paused,
+   * and leaves scheduler credits & checkpoints intact.
    */
   showNow(mediaId) {
     if (this.mode !== 'live' || typeof mediaId !== 'string' || !mediaId) return false;
@@ -195,6 +196,10 @@ export class Slideshow {
     if (this.active?.item.id === mediaId && !this.due) return true;
     this.forcedMediaId = mediaId;
     this.failures.delete(mediaId);
+    if (this.retiring) {
+      this.dispose(this.retiring);
+      this.retiring = null;
+    }
     if (this.pending && this.pending.item.id !== mediaId) {
       this.dispose(this.pending);
       this.pending = null;
@@ -294,19 +299,25 @@ export class Slideshow {
       node.addEventListener('loadeddata', () => {
         this.applyFit(s);
         s.ready = true;
+        if (!s.disposed && (this.due || s.selection?.forced)) this.tick();
       });
       node.addEventListener('canplay', () => {
         s.ready = true;
+        if (!s.disposed && (this.due || s.selection?.forced)) this.tick();
       });
       node.addEventListener('playing', () => {
         if (s.disposed) return;
         s.lastProgress = clock();
         if (typeof node.requestVideoFrameCallback === 'function') {
           node.requestVideoFrameCallback(() => {
-            if (!s.disposed) s.firstFrame = true;
+            if (!s.disposed) {
+              s.firstFrame = true;
+              if (this.due || s.selection?.forced) this.tick();
+            }
           });
         } else if (node.readyState >= 2) {
           s.firstFrame = true;
+          if (this.due || s.selection?.forced) this.tick();
         }
       });
       node.addEventListener('ended', () => {
@@ -321,6 +332,7 @@ export class Slideshow {
           if (!s.disposed) {
             this.applyFit(s);
             s.ready = true;
+            if (this.due || s.selection?.forced) this.tick();
           }
         } catch {
           if (!s.disposed) s.error = true;
@@ -405,7 +417,9 @@ export class Slideshow {
       this.report(now);
       return;
     }
-    const running = !this.paused && document.visibilityState !== 'hidden';
+    const tabVisible = typeof document === 'undefined' || document.visibilityState !== 'hidden';
+    const running = !this.paused && tabVisible;
+    const forcedActive = Boolean(this.forcedMediaId && tabVisible);
     if (running && !this.wasRunning) {
       if (this.active) this.active.lastProgress = now;
       if (this.pending) {
@@ -414,13 +428,13 @@ export class Slideshow {
       }
     }
     this.wasRunning = running;
-    if (!running) {
+    if (!running && !forcedActive) {
       if (this.active?.node.tagName === 'VIDEO') this.active.node.pause();
       if (this.pending?.starting) this.pending.node.pause?.();
       this.report(now);
       return;
     }
-    if (this.active && !this.due) {
+    if (running && this.active && !this.due) {
       const s = this.active;
       if (s.error) this.fail(s);
       else if (s.item.type === 'image') {

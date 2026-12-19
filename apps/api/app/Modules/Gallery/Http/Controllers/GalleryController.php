@@ -179,7 +179,9 @@ class GalleryController
         $limit = max(1, min(200, (int) $request->query('limit', 100)));
         $eventId = $event['id'];
         $wm = (int) ($event['wm'] ?? $this->eventCache->versions($eventId)['wm']);
-        $etag = "W/\"gc18-{$audience}-{$eventId}-{$wm}-{$after}-{$limit}\"";
+        $activeWallCmd = $wall ? $this->eventCache->getActiveWallCommand($eventId) : null;
+        $cmdTag = is_array($activeWallCmd) ? '-'.substr((string) $activeWallCmd['command_id'], 0, 12) : '';
+        $etag = "W/\"gc18-{$audience}-{$eventId}-{$wm}-{$after}-{$limit}{$cmdTag}\"";
 
         if ($request->headers->get('If-None-Match') === $etag) {
             return response('', 304, [
@@ -201,14 +203,19 @@ class GalleryController
                 $counts = json_decode($countsJson, true) ?: MediaVisibilityScope::publicCounts($eventId, $wall);
             }
 
-            return response()->json([
+            $emptyBody = [
                 'resync_required' => false,
                 'watermark' => $wm,
                 'latest_watermark' => $wm,
                 'counts' => $counts,
                 'has_more' => false,
                 'changes' => [],
-            ])->withHeaders([
+            ];
+            if ($wall) {
+                $emptyBody['active_command'] = $activeWallCmd;
+            }
+
+            return response()->json($emptyBody)->withHeaders([
                 'ETag' => $etag,
                 'Cache-Control' => 'private, no-cache',
             ]);
@@ -281,9 +288,17 @@ class GalleryController
 
             $jsonBody = (string) json_encode($result, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
             $actualWm = (int) ($result['latest_watermark'] ?? $result['watermark']);
-            $etag = "W/\"gc18-{$audience}-{$eventId}-{$actualWm}-{$after}-{$limit}\"";
+            $etag = "W/\"gc18-{$audience}-{$eventId}-{$actualWm}-{$after}-{$limit}{$cmdTag}\"";
             if ($actualWm === $wm) {
                 $this->eventCache->putRawIfFresh($cacheKey, $slug, $epochBefore, $jsonBody, 60);
+            }
+        }
+
+        if ($wall && $activeWallCmd !== null) {
+            $decoded = json_decode($jsonBody, true);
+            if (is_array($decoded)) {
+                $decoded['active_command'] = $activeWallCmd;
+                $jsonBody = (string) json_encode($decoded, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
             }
         }
 

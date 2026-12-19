@@ -6,6 +6,7 @@ import {
   createCommandLedger,
   createHeartbeatTracker,
   createStoreState,
+  shouldAcceptWallCommand,
   toVisibleList,
 } from '../src/app/store/media-store.js';
 
@@ -133,4 +134,30 @@ test('Phase 1.7: wall command ledger executes each command_id at most once acros
   // Reloading tab preserves executed command_id from sessionStorage
   const ledger2 = createCommandLedger(fakeSession);
   assert.equal(ledger2.begin('cmd-skip-1'), 'skip');
+});
+
+test('shouldAcceptWallCommand allows global playback commands on unpaired /tela while keeping targeted & clear_cache scoped', () => {
+  const globalShow = {command_id: 'c1', player_id: 'tv-main', expected_session_id: null, action: 'show_now', payload: {media_id: 'm1'}};
+  const globalSkip = {command_id: 'c2', player_id: 'tv-main', expected_session_id: null, action: 'skip'};
+  const clearCache = {command_id: 'c3', player_id: 'tv-main', expected_session_id: null, action: 'clear_cache'};
+  const targeted7 = {command_id: 'c4', player_id: 'tv-main', expected_session_id: 7, action: 'show_now', payload: {media_id: 'm1'}};
+  const otherPlayer = {command_id: 'c5', player_id: 'tv-side', expected_session_id: null, action: 'show_now', payload: {media_id: 'm1'}};
+
+  // Unpaired /tela screen: accepts global playback commands, rejects clear_cache and targeted session commands
+  assert.equal(shouldAcceptWallCommand(globalShow, null), true);
+  assert.equal(shouldAcceptWallCommand(globalSkip, null), true);
+  assert.equal(shouldAcceptWallCommand({command_id: 'c6', action: 'pause'}, null), true);
+  assert.equal(shouldAcceptWallCommand({command_id: 'c7', action: 'resume'}, null), true);
+  assert.equal(shouldAcceptWallCommand({command_id: 'c8', action: 'mode', payload: {mode: 'live'}}, null), true);
+  assert.equal(shouldAcceptWallCommand(clearCache, null), false);
+  assert.equal(shouldAcceptWallCommand(targeted7, null), false);
+  assert.equal(shouldAcceptWallCommand(null, null), false);
+
+  // Paired tv-main session 7: accepts global tv-main, clear_cache, and matching expected_session_id=7; rejects other sessions/players
+  const paired7 = {player_id: 'tv-main', session_id: 7, session_token: 'tok'};
+  assert.equal(shouldAcceptWallCommand(globalShow, paired7), true);
+  assert.equal(shouldAcceptWallCommand(clearCache, paired7), true);
+  assert.equal(shouldAcceptWallCommand(targeted7, paired7), true);
+  assert.equal(shouldAcceptWallCommand({...targeted7, expected_session_id: 8}, paired7), false);
+  assert.equal(shouldAcceptWallCommand(otherPlayer, paired7), false);
 });

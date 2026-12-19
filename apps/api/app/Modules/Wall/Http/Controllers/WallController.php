@@ -6,6 +6,7 @@ namespace App\Modules\Wall\Http\Controllers;
 use App\Modules\Media\Services\ProjectionBuilder;
 use App\Modules\Media\Support\MediaVisibilityScope;
 use App\Modules\Operations\Models\Event;
+use App\Modules\Operations\Services\AuditLogService;
 use App\Modules\Operations\Services\EventCacheService;
 use App\Modules\Operations\Services\SafeQueueDispatcher;
 use App\Modules\Operations\Support\TimestampFormatter;
@@ -24,6 +25,7 @@ class WallController
         private readonly ProjectionBuilder $projections,
         private readonly EventCacheService $eventCache,
         private readonly SafeQueueDispatcher $dispatcher,
+        private readonly AuditLogService $audit,
     ) {}
 
     public function publicState(Request $request): Response
@@ -409,12 +411,7 @@ class WallController
         }
 
         if (!empty($res['outbox_id'])) {
-            $this->dispatcher->dispatch(
-                new DispatchOutboxJob((int) $res['outbox_id']),
-                'realtime',
-                'realtime',
-                (int) $event->id,
-            );
+            $this->deliverOutboxImmediately((int) $res['outbox_id'], (int) $event->id);
         }
 
         return response()->json(['settings' => $res['settings']]);
@@ -496,16 +493,40 @@ class WallController
             return ['command' => $cmd, 'outbox_id' => $outboxId];
         });
 
+        if (
+            ($data['expected_session_id'] ?? null) === null
+            && in_array($data['action'], ['show_now', 'skip'], true)
+        ) {
+            $this->eventCache->setActiveWallCommand((int) $event->id, [
+                'command_id' => $commandId,
+                'player_id' => $data['player_id'],
+                'expected_session_id' => null,
+                'action' => $data['action'],
+                'payload' => $data['payload'] ?? null,
+                'expires_ts' => time() + 60,
+            ], 60);
+        }
+
         if ($out['outbox_id'] !== null) {
-            $this->dispatcher->dispatch(
-                new DispatchOutboxJob((int) $out['outbox_id']),
-                'realtime',
-                'realtime',
-                (int) $event->id,
-            );
+            $this->deliverOutboxImmediately((int) $out['outbox_id'], (int) $event->id);
         }
 
         return response()->json(['command' => $out['command']], 202);
+    }
+
+    private function deliverOutboxImmediately(int $outboxId, int $eventId): void
+    {
+        try {
+            (new DispatchOutboxJob($outboxId))->handle($this->audit);
+        } catch (Throwable) {
+            // Preserve fail-safe decoupling: fallback asynchronously to worker-realtime / reconciler
+            $this->dispatcher->dispatch(
+                new DispatchOutboxJob($outboxId),
+                'realtime',
+                'realtime',
+                $eventId,
+            );
+        }
     }
 
     private function authenticateWallSession(Request $request): ?object

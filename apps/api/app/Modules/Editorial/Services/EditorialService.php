@@ -162,6 +162,12 @@ class EditorialService
                         $nextHidden = true;
                         $changedEditorial = true;
                     }
+                    DB::table('wall_commands')
+                        ->where('event_id', $eventId)
+                        ->where('action', 'show_now')
+                        ->where('status', 'accepted')
+                        ->whereRaw("payload_json->>'media_id' = ?", [$mediaPublicId])
+                        ->update(['status' => 'expired', 'updated_at' => now()]);
                     break;
 
                 case 'restore':
@@ -399,6 +405,9 @@ class EditorialService
         if (!$result['replayed']) {
             try {
                 $this->eventCache->invalidate($eventId);
+                if (in_array($action, ['hide', 'delete'], true)) {
+                    $this->eventCache->clearActiveWallCommandForMedia($eventId, $mediaPublicId);
+                }
             } catch (Throwable) {
                 // Cache invalidation error must not fail an already-committed moderation action
             }
