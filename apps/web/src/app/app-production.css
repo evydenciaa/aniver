@@ -1620,7 +1620,7 @@
   font-family: Georgia, "Palatino Linotype", "Book Antiqua", Palatino, serif;
   font-style: italic;
   font-weight: 500;
-  font-size: clamp(16px, 1.75vw, 44px);
+  font-size: clamp(16px, 1.75vw, 68px);
   color: #fff6e4;
   letter-spacing: 0.015em;
   line-height: 1.1;
@@ -1629,10 +1629,10 @@
 .wall-pres-honoree-age {
   display: inline-flex;
   align-items: center;
-  padding: clamp(2px, 0.22vw, 6px) clamp(8px, 0.72vw, 18px);
+  padding: clamp(2px, 0.22vw, 8px) clamp(8px, 0.72vw, 24px);
   border-radius: 999px;
   font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, system-ui, sans-serif;
-  font-size: clamp(11px, 0.92vw, 22px);
+  font-size: clamp(11px, 0.92vw, 34px);
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -1647,7 +1647,7 @@
 .wall-pres-brand-amp {
   font-family: Georgia, "Palatino Linotype", serif;
   font-style: italic;
-  font-size: clamp(16px, 1.55vw, 38px);
+  font-size: clamp(16px, 1.55vw, 58px);
   color: #e7c68b;
   line-height: 1;
 }

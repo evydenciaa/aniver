@@ -66,31 +66,29 @@ test('V19: admin text_notice (XSS-safe), paired TV confirmation, unpaired isolat
     await expect(a.getByTestId('pres-live-preview')).toContainText(xssPayload);
     await a.getByTestId('pres-submit-now').click();
 
-    // Both paired and unpaired /tela render literal text with ZERO XSS execution
+    // ONLY paired official TV displays one-shot notices (unpaired /tela stays on public media rotation with ZERO XSS or phantom repeats!)
     const pairedPres = wPaired.getByTestId('wall-current-presentation');
-    const unpairedPres = wUnpaired.getByTestId('wall-current-presentation');
-    await Promise.all([
-      expect(pairedPres).toBeVisible({timeout: 10000}),
-      expect(unpairedPres).toBeVisible({timeout: 10000}),
-    ]);
+    await expect(pairedPres).toBeVisible({timeout: 10000});
     await expect(pairedPres.getByTestId('wall-presentation-text')).toHaveText(xssPayload);
-    await expect(unpairedPres.getByTestId('wall-presentation-text')).toHaveText(xssPayload);
-    await expect(pairedPres.getByTestId('wall-presentation-timer')).toBeVisible();
+    await expect(pairedPres.getByTestId('wall-presentation-timer')).toBeHidden();
+    await expect(pairedPres.getByTestId('wall-presentation-progress')).toBeHidden();
+    await expect(wUnpaired.getByTestId('wall-current-presentation')).toHaveCount(0);
     expect(await wPaired.evaluate(() => window.__v19xss)).toBeUndefined();
     expect(await wUnpaired.evaluate(() => window.__v19xss)).toBeUndefined();
 
-    // V19.1: Verify geometric Full HD centering (zero bottom-right offset!), bold headline typography, and zero text overflow
+    // V19.2: Verify geometric Full HD centering (5% safe area), readable sans-serif typography, and zero overflow
     const presGeom = await pairedPres.evaluate((el) => {
       const r = el.getBoundingClientRect();
       const box = el.querySelector('.wall-pres-body-stage');
       const txt = el.querySelector('[data-testid="wall-presentation-text"]');
-      const fontSize = txt ? parseFloat(getComputedStyle(txt).fontSize) : 0;
+      const cs = txt ? getComputedStyle(txt) : null;
       return {
         cx: r.left + r.width / 2,
         cy: r.top + r.height / 2,
         width: r.width,
         height: r.height,
-        fontSize,
+        fontSize: cs ? parseFloat(cs.fontSize) : 0,
+        fontFamily: cs ? cs.fontFamily : '',
         overflowY: box && txt ? txt.scrollHeight - box.clientHeight : 0,
         overflowX: box && txt ? txt.scrollWidth - box.clientWidth : 0,
       };
@@ -98,8 +96,9 @@ test('V19: admin text_notice (XSS-safe), paired TV confirmation, unpaired isolat
     expect(Math.abs(presGeom.cx - 960)).toBeLessThan(24);
     expect(Math.abs(presGeom.cy - 540)).toBeLessThan(24);
     expect(presGeom.width).toBeGreaterThan(1600);
-    expect(presGeom.height).toBeGreaterThan(880);
+    expect(presGeom.height).toBeGreaterThan(860);
     expect(presGeom.fontSize).toBeGreaterThanOrEqual(48);
+    expect(presGeom.fontFamily.toLowerCase()).toContain('sans-serif');
     expect(presGeom.overflowY).toBeLessThanOrEqual(4);
     expect(presGeom.overflowX).toBeLessThanOrEqual(4);
 
@@ -107,7 +106,12 @@ test('V19: admin text_notice (XSS-safe), paired TV confirmation, unpaired isolat
     await a.getByTestId('pres-filter-completed').click();
     await expect(a.getByTestId('pres-row').filter({hasText: 'Parabéns V19'}).first()).toHaveAttribute('data-state', 'completed', {timeout: 12000});
 
-    // 1b. Long multiline text (360+ chars) auto-fits cleanly inside margins with ZERO clipping/overflow
+    // Reloading the official TV AFTER completion MUST NOT replay the completed notice!
+    await wPaired.reload();
+    await wPaired.waitForTimeout(1500);
+    await expect(wPaired.locator('[data-testid="wall-presentation-text"]', {hasText: 'Parabéns V19'})).toHaveCount(0);
+
+    // 1b. Long multiline text (360+ chars) auto-fits cleanly inside 5% safe margins with ZERO clipping/overflow
     const longNotice = [
       'Atenção queridos convidados! 🥂✨',
       'Em instantes vamos cantar o Parabéns no salão principal com toda a família reunida.',
@@ -147,28 +151,81 @@ test('V19: admin text_notice (XSS-safe), paired TV confirmation, unpaired isolat
     await activeRow.getByTestId('pres-cancel-btn').click();
 
     await expect(wPaired.locator('[data-testid="wall-presentation-text"]', {hasText: 'Aviso para cancelar ao vivo'})).toHaveCount(0, {timeout: 10000});
-    await expect(wUnpaired.locator('[data-testid="wall-presentation-text"]', {hasText: 'Aviso para cancelar ao vivo'})).toHaveCount(0, {timeout: 10000});
 
-    // 3. Requeue from history & reload recovery on /tela
+    // 3. V19.2 ONE-SHOT: Requeue creates new ID; reloading official TV mid-presentation MUST NOT replay it and marks `interrupted`!
     await a.getByTestId('pres-filter-history').click();
     const cancelledRow = a.getByTestId('pres-row').filter({hasText: 'Aviso para cancelar ao vivo'}).first();
     await expect(cancelledRow).toBeVisible({timeout: 10000});
     await cancelledRow.getByTestId('pres-requeue-now-btn').click();
 
     await expect(pairedPres.getByTestId('wall-presentation-text')).toHaveText('Aviso para cancelar ao vivo', {timeout: 10000});
-    // Reload paired TV mid-presentation -> recovers active presentation cleanly with bounded DOM nodes (<= 2)
     await wPaired.reload();
-    await expect(wPaired.getByTestId('wall-current-presentation').getByTestId('wall-presentation-text')).toHaveText('Aviso para cancelar ao vivo', {timeout: 15000});
+    await wPaired.waitForTimeout(2000);
+    await expect(wPaired.locator('[data-testid="wall-presentation-text"]', {hasText: 'Aviso para cancelar ao vivo'})).toHaveCount(0);
     const domLayerCount = await wPaired.locator('.wall-buffer > *').count();
     expect(domLayerCount).toBeLessThanOrEqual(2);
+    await a.getByTestId('pres-filter-interrupted').click();
+    await expect(a.getByTestId('pres-row').filter({hasText: 'Aviso para cancelar ao vivo'}).first()).toHaveAttribute('data-state', 'interrupted', {timeout: 12000});
 
-    // Clean up by cancelling the requeued notice and confirming it clears from /tela before next test
+    // 4. V19.2: Temporary network failure on `/completed` still exits visually on time & retries durably without replaying!
+    let failedOnce = false;
+    await wPaired.route('**/api/wall/presentations/*/completed', async (route) => {
+      if (!failedOnce) {
+        failedOnce = true;
+        await route.fulfill({status: 503, contentType: 'application/json', body: '{"error":"transient_503"}'});
+        return;
+      }
+      await route.continue();
+    });
     await a.getByTestId('pres-filter-active').click();
-    const reqRow = a.getByTestId('pres-row').filter({hasText: 'Aviso para cancelar ao vivo'}).first();
-    if (await reqRow.count() > 0) {
-      await reqRow.getByTestId('pres-cancel-btn').click();
-      await expect(wPaired.locator('[data-testid="wall-presentation-text"]', {hasText: 'Aviso para cancelar ao vivo'})).toHaveCount(0, {timeout: 10000});
+    await a.getByTestId('pres-text-input').fill('Aviso retry confirmacao');
+    await a.getByTestId('pres-dur-input').fill('2');
+    await a.getByTestId('pres-submit-now').click();
+    await expect(pairedPres.getByTestId('wall-presentation-text')).toHaveText('Aviso retry confirmacao', {timeout: 10000});
+    // Exits visually right after 2s even though first /completed got 503!
+    await expect(wPaired.locator('[data-testid="wall-presentation-text"]', {hasText: 'Aviso retry confirmacao'})).toHaveCount(0, {timeout: 6000});
+    expect(failedOnce).toBe(true);
+    await wPaired.unroute('**/api/wall/presentations/*/completed');
+    // Trigger online event -> flushes persisted localStorage confirmation -> server marks completed!
+    await wPaired.evaluate(() => window.dispatchEvent(new Event('online')));
+    await a.getByTestId('pres-filter-completed').click();
+    await expect(a.getByTestId('pres-row').filter({hasText: 'Aviso retry confirmacao'}).first()).toHaveAttribute('data-state', 'completed', {timeout: 12000});
+
+    // 5. V19.2: Two simultaneous tabs in the same paired TV browser -> at most ONE tab displays the notice!
+    const wPairedTab2 = await pairedCtx.newPage();
+    try {
+      await wPairedTab2.goto(baseURL + '/tela');
+      await wPairedTab2.waitForTimeout(800);
+      await a.getByTestId('pres-filter-active').click();
+      await a.getByTestId('pres-text-input').fill('Aviso duas abas exclusivas');
+      await a.getByTestId('pres-dur-input').fill('3');
+      await a.getByTestId('pres-submit-now').click();
+
+      await expect.poll(async () => {
+        const c1 = await wPaired.locator('[data-testid="wall-presentation-text"]', {hasText: 'Aviso duas abas exclusivas'}).count();
+        const c2 = await wPairedTab2.locator('[data-testid="wall-presentation-text"]', {hasText: 'Aviso duas abas exclusivas'}).count();
+        return c1 + c2;
+      }, {timeout: 10000}).toBe(1);
+
+      await a.getByTestId('pres-filter-completed').click();
+      await expect(a.getByTestId('pres-row').filter({hasText: 'Aviso duas abas exclusivas'}).first()).toHaveAttribute('data-state', 'completed', {timeout: 12000});
+    } finally {
+      await wPairedTab2.close();
     }
+
+    // 6. V19.2: show_now during PAUSED slideshow finishes cleanly in finite time and preserves paused state!
+    await a.getByTestId('admin-wall-panel').getByRole('button', {name: 'Pausar'}).click();
+    await wPaired.waitForTimeout(500);
+    await a.getByTestId('pres-filter-active').click();
+    await a.getByTestId('pres-text-input').fill('Aviso urgente com telao pausado');
+    await a.getByTestId('pres-dur-input').fill('2');
+    await a.getByTestId('pres-submit-now').click();
+    await expect(pairedPres.getByTestId('wall-presentation-text')).toHaveText('Aviso urgente com telao pausado', {timeout: 10000});
+    await expect(wPaired.locator('[data-testid="wall-presentation-text"]', {hasText: 'Aviso urgente com telao pausado'})).toHaveCount(0, {timeout: 6000});
+    await a.getByTestId('pres-filter-completed').click();
+    await expect(a.getByTestId('pres-row').filter({hasText: 'Aviso urgente com telao pausado'}).first()).toHaveAttribute('data-state', 'completed', {timeout: 12000});
+    // Resume wall cleanly
+    await a.getByTestId('admin-wall-panel').getByRole('button', {name: 'Continuar'}).click();
   } finally {
     await Promise.all([adminCtx.close(), pairedCtx.close(), unpairedCtx.close()]);
   }

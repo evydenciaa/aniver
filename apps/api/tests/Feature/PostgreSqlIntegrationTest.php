@@ -2451,6 +2451,176 @@ final class PostgreSqlIntegrationTest extends TestCase
         ])->assertOk()->assertJsonPath('presentation.state', 'cancelled');
     }
 
+    public function testV192OneShotOwnershipInterruptedNeverRequeuesOutOfOrderAndAuditTelemetry(): void
+    {
+        $this->event->update(['access_mode' => 'public_link']);
+
+        // Pair two distinct official TV sessions (tv-main and tv-backup)
+        $pair1 = $this->actingAs($this->admin)->postJson('/api/wall/pair', [
+            'wall_id' => 'main',
+            'player_id' => 'tv-main',
+        ])->assertStatus(201)->json();
+        $pair2 = $this->actingAs($this->admin)->postJson('/api/wall/pair', [
+            'wall_id' => 'backup',
+            'player_id' => 'tv-backup',
+        ])->assertStatus(201)->json();
+        $hdr1 = ['Authorization' => 'Bearer '.$pair1['session_token']];
+        $hdr2 = ['Authorization' => 'Bearer '.$pair2['session_token']];
+
+        // Admin index reports official_tv online + display_options hidden by default
+        $adminList = $this->actingAs($this->admin)->getJson('/api/admin/wall/presentations')->assertOk()->json();
+        self::assertTrue((bool) ($adminList['official_tv']['online'] ?? false));
+        self::assertFalse((bool) ($adminList['settings']['show_timer_on_wall'] ?? true));
+        self::assertFalse((bool) ($adminList['settings']['show_progress_on_wall'] ?? true));
+
+        // 1. Exclusive ownership & duplicate started/completed + 2nd TV / 2nd tab 409 rejections
+        $secretNotice = 'Aviso secreto para auditar zero vazamento em logs';
+        $p1 = $this->actingAs($this->operator)->postJson('/api/admin/wall/presentations', [
+            'kind' => 'text_notice',
+            'text' => $secretNotice,
+            'duration_seconds' => 5,
+            'display_mode' => 'show_now',
+        ], ['Idempotency-Key' => 'v192-p1'])->assertStatus(201)->json('presentation');
+
+        // TV-1 starts playback -> moves to displaying; public `items` no longer includes it (lives only in `displaying`)
+        $this->postJson('/api/wall/presentations/'.$p1['id'].'/started', [
+            'playback_id' => 'pb-v192-tv1-a',
+            'metrics' => ['arrival_to_visible_ms' => 42, 'cache_hit' => true],
+        ], $hdr1)->assertOk()->assertJsonPath('state', 'displaying')->assertJsonPath('accepted', true);
+
+        $pubWhileDisplaying = $this->getJson('/api/public/wall/presentations')->assertOk()->json();
+        self::assertSame([], $pubWhileDisplaying['items'], 'Displaying presentation MUST NOT stay in queued items');
+        self::assertCount(1, $pubWhileDisplaying['displaying']);
+        self::assertSame($p1['id'], $pubWhileDisplaying['displaying'][0]['id']);
+        self::assertSame('pb-v192-tv1-a', $pubWhileDisplaying['displaying'][0]['activePlaybackId']);
+
+        // 2nd TV trying to start the same displaying presentation -> 409 already_displaying!
+        $this->postJson('/api/wall/presentations/'.$p1['id'].'/started', ['playback_id' => 'pb-v192-tv2-b'], $hdr2)
+            ->assertStatus(409)->assertJsonPath('error', 'already_displaying');
+
+        // 2nd tab on TV-1 (different playback_id) trying to start -> 409 already_displaying!
+        $this->postJson('/api/wall/presentations/'.$p1['id'].'/started', ['playback_id' => 'pb-v192-tv1-tab2'], $hdr1)
+            ->assertStatus(409)->assertJsonPath('error', 'already_displaying');
+
+        // Duplicate started from owning TV-1 + same playback_id -> idempotent 200 replayed=true
+        $this->postJson('/api/wall/presentations/'.$p1['id'].'/started', ['playback_id' => 'pb-v192-tv1-a'], $hdr1)
+            ->assertOk()->assertJsonPath('replayed', true)->assertJsonPath('state', 'displaying');
+
+        // 2nd TV or wrong playback_id trying to complete -> 409 playback_ownership_mismatch!
+        $this->postJson('/api/wall/presentations/'.$p1['id'].'/completed', ['playback_id' => 'pb-v192-tv2-b', 'visible_ms' => 5000], $hdr2)
+            ->assertStatus(409)->assertJsonPath('error', 'playback_ownership_mismatch');
+        $this->postJson('/api/wall/presentations/'.$p1['id'].'/completed', ['playback_id' => 'pb-v192-tv1-wrong', 'visible_ms' => 5000], $hdr1)
+            ->assertStatus(409)->assertJsonPath('error', 'playback_ownership_mismatch');
+
+        // Owning TV-1 completes with structured metrics
+        $this->postJson('/api/wall/presentations/'.$p1['id'].'/completed', [
+            'playback_id' => 'pb-v192-tv1-a',
+            'visible_ms' => 5040,
+            'exit_reason' => 'completed',
+            'metrics' => [
+                'arrival_to_visible_ms' => 42,
+                'overhold_ms' => 18,
+                'transition_ms' => 18,
+                'fallback_used' => false,
+                'cache_hit' => true,
+            ],
+        ], $hdr1)->assertOk()->assertJsonPath('state', 'completed')->assertJsonPath('replayed', false);
+
+        // Duplicate completed (same playback_id) -> idempotent 200 replayed=true
+        $this->postJson('/api/wall/presentations/'.$p1['id'].'/completed', [
+            'playback_id' => 'pb-v192-tv1-a',
+            'visible_ms' => 5040,
+        ], $hdr1)->assertOk()->assertJsonPath('replayed', true)->assertJsonPath('state', 'completed');
+
+        // Late/foreign event on already-terminal notice -> ignored safely without altering state or recording duplicate row
+        $pbCountBefore = DB::table('wall_presentation_playbacks')->count();
+        $this->postJson('/api/wall/presentations/'.$p1['id'].'/started', ['playback_id' => 'pb-v192-late-01'], $hdr1)
+            ->assertOk()->assertJsonPath('accepted', false)->assertJsonPath('ignored', true)->assertJsonPath('reason', 'already_terminal');
+        self::assertSame($pbCountBefore, DB::table('wall_presentation_playbacks')->count());
+
+        // 2. Out-of-order: completed arrives BEFORE started on official TV -> atomically completed, late started ignored!
+        $p2 = $this->actingAs($this->operator)->postJson('/api/admin/wall/presentations', [
+            'kind' => 'text_notice',
+            'text' => 'Teste fora de ordem',
+            'duration_seconds' => 10,
+        ], ['Idempotency-Key' => 'v192-p2'])->assertStatus(201)->json('presentation');
+
+        $this->postJson('/api/wall/presentations/'.$p2['id'].'/completed', [
+            'playback_id' => 'pb-v192-ooo-1',
+            'visible_ms' => 9990,
+            'exit_reason' => 'completed',
+        ], $hdr1)->assertOk()->assertJsonPath('state', 'completed')->assertJsonPath('accepted', true);
+
+        $this->postJson('/api/wall/presentations/'.$p2['id'].'/started', [
+            'playback_id' => 'pb-v192-ooo-1',
+        ], $hdr1)->assertOk()->assertJsonPath('accepted', false)->assertJsonPath('state', 'completed');
+
+        // 3. Reconciler NEVER returns stuck displaying presentation back to queued -> terminal `interrupted`!
+        $p3 = $this->actingAs($this->operator)->postJson('/api/admin/wall/presentations', [
+            'kind' => 'text_notice',
+            'text' => 'Aviso queda de energia',
+            'duration_seconds' => 5,
+        ], ['Idempotency-Key' => 'v192-p3'])->assertStatus(201)->json('presentation');
+
+        $this->postJson('/api/wall/presentations/'.$p3['id'].'/started', ['playback_id' => 'pb-v192-stuck'], $hdr1)->assertOk();
+        DB::table('wall_presentations')->where('public_id', $p3['id'])->update([
+            'started_at' => now()->subSeconds(120),
+        ]);
+        $changed = app(\App\Modules\Presentations\Services\PresentationService::class)->expireStalePresentations();
+        self::assertGreaterThanOrEqual(1, $changed);
+        $p3Row = DB::table('wall_presentations')->where('public_id', $p3['id'])->first();
+        self::assertSame('interrupted', $p3Row->state, 'Interrupted presentation MUST NEVER return to queued');
+        self::assertSame('playback_interrupted_timeout', $p3Row->cancelled_reason);
+        self::assertSame([], $this->getJson('/api/public/wall/presentations')->assertOk()->json('items'));
+
+        // Explicit Reexibir creates brand-new ID with idempotency on double-click
+        $re1 = $this->actingAs($this->operator)->postJson('/api/admin/wall/presentations/'.$p3['id'].'/requeue', [
+            'display_mode' => 'next_transition',
+        ], ['Idempotency-Key' => 'v192-requeue-dup'])->assertStatus(201)->json('presentation');
+        $re2 = $this->actingAs($this->operator)->postJson('/api/admin/wall/presentations/'.$p3['id'].'/requeue', [
+            'display_mode' => 'next_transition',
+        ], ['Idempotency-Key' => 'v192-requeue-dup'])->assertOk()->json('presentation');
+        self::assertNotSame($p3['id'], $re1['id']);
+        self::assertSame($re1['id'], $re2['id']);
+
+        // 4. Expired presentation cannot be started or displayed later
+        $p4 = $this->actingAs($this->operator)->postJson('/api/admin/wall/presentations', [
+            'kind' => 'text_notice',
+            'text' => 'Aviso expirado',
+            'duration_seconds' => 5,
+        ], ['Idempotency-Key' => 'v192-p4'])->assertStatus(201)->json('presentation');
+        DB::table('wall_presentations')->where('public_id', $p4['id'])->update([
+            'expires_at' => now()->subMinutes(5),
+        ]);
+        app(\App\Modules\Operations\Services\EventCacheService::class)->invalidate((int) $this->event->id, $this->event->slug);
+        self::assertNotContains($p4['id'], array_column($this->getJson('/api/public/wall/presentations')->assertOk()->json('items'), 'id'));
+        $this->postJson('/api/wall/presentations/'.$p4['id'].'/started', ['playback_id' => 'pb-v192-exp'], $hdr1)
+            ->assertOk()->assertJsonPath('accepted', false)->assertJsonPath('state', 'expired')->assertJsonPath('reason', 'expired');
+
+        // 5. TV-reported interruption (reload/preempt) marks terminal `interrupted` with exact reason
+        $this->postJson('/api/wall/presentations/'.$re1['id'].'/started', ['playback_id' => 'pb-v192-int'], $hdr1)->assertOk();
+        $this->postJson('/api/wall/presentations/'.$re1['id'].'/completed', [
+            'playback_id' => 'pb-v192-int',
+            'visible_ms' => 1400,
+            'exit_reason' => 'interrupted',
+            'reason' => 'tv_reloaded_mid_playback',
+        ], $hdr1)->assertOk()->assertJsonPath('state', 'interrupted')->assertJsonPath('reason', 'tv_reloaded_mid_playback');
+
+        // 6. Audit logs capture correlated telemetry with ZERO private presentation text leaked!
+        $auditRows = DB::table('system_audit_logs')->where('category', 'presentation')->get();
+        self::assertGreaterThanOrEqual(4, $auditRows->count());
+        $completedAudit = $auditRows->firstWhere('action', 'tv_completed');
+        self::assertNotNull($completedAudit);
+        $ctx = json_decode((string) $completedAudit->context_json, true);
+        self::assertSame($p1['id'], $ctx['presentation_id']);
+        self::assertSame('pb-v192-tv1-a', $ctx['playback_id']);
+        self::assertSame(18, $ctx['overhold_ms']);
+        self::assertSame(true, $ctx['cache_hit']);
+        foreach ($auditRows as $ar) {
+            self::assertStringNotContainsString($secretNotice, (string) $ar->context_json);
+        }
+    }
+
     private function createSyntheticJpegBytes(int $w, int $h): string
     {
         $im = imagecreatetruecolor($w, $h);

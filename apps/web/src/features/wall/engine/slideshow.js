@@ -542,11 +542,13 @@ export class Slideshow {
 
     // Immediate show_now presentation interrupts current slide (even video, another notice, or paused!)
     const seen = this.effectiveSeenPresentations();
+    const activePresId = this.active?.isPresentation ? this.active.presentation?.id : null;
     const immediate = this.presentations.find(
       (p) =>
         p &&
         p.state === 'queued' &&
         (p.displayMode === 'show_now' || Number(p.priority || 0) >= 10) &&
+        p.id !== activePresId &&
         !seen.has(p.id) &&
         (p.kind !== 'image_caption' || (p.media && !p.media.hidden)),
     );
@@ -1574,7 +1576,7 @@ export class Slideshow {
     const next = this.pending ? (this.pending.isPresentation ? this.pending.presentation.id : this.pending.item.id) : null;
     const ready = !!this.pending?.ready;
     // Prevent redundant React state updates in WallPage during steady playback when UI-visible fields haven't changed
-    const sig = `${current || ''}|${activePres?.id || ''}|${featured ? 1 : 0}|${this.due ? 1 : 0}|${this.skips}|${next || ''}|${ready ? 1 : 0}`;
+    const sig = `${current || ''}|${activePres?.id || ''}|${featured ? 1 : 0}|${this.due ? 1 : 0}`;
     if (!force && sig === this.lastStatusSig) return;
     this.lastStatusSig = sig;
     this.lastReport = now;
