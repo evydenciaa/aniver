@@ -54,3 +54,46 @@ check($r['path']==='/send/media'&&$r['body']['quoted']['participant']==='1000000
 $seen=[];$duplicates=0;
 for($i=0;$i<120;$i++){foreach([0,1] as $delivery){$m=Contract::normalize(fixture('burst-'.$i,$i<100?'image':'video'),$instance,$group);$k=json_encode([$m['key']['instanceId'],$m['key']['groupJid'],$m['key']['messageId']]);if(isset($seen[$k]))$duplicates++;else $seen[$k]=true;}}
 check(count($seen)===120&&$duplicates===120,'synthetic burst identity only; not database test');
+
+// V19 interactive presentations contract tests (pure, synthetic identifiers only)
+$sendMsgEvt = fixture('SM-1', 'text');
+$sendMsgEvt['event'] = 'SendMessage';
+$sendMsgEvt['data']['Info']['IsFromMe'] = true;
+check((Contract::normalize($sendMsgEvt, $instance, $group, true, true, ['5548999990001'], ['100000000000001@lid'])['reason'] ?? '') === 'api_send_message_event', 'V19 SendMessage event explicitly distinguished and ignored');
+
+$ownTxtUnauth = fixture('T-SELF-UNAUTH', 'text');
+$ownTxtUnauth['data']['Info']['IsFromMe'] = true;
+$ownTxtUnauth['data']['Info']['Sender'] = '999999999999999@lid';
+$ownTxtUnauth['data']['Info']['SenderAlt'] = '';
+check((Contract::normalize($ownTxtUnauth, $instance, $group, true, true, ['5548999990001'], ['100000000000001@lid'])['reason'] ?? '') === 'own_text_unauthorized_sender', 'V19 unauthorized own sender rejected even when flag enabled');
+
+$ownTxtLid = fixture('T-SELF-LID', 'text');
+$ownTxtLid['data']['Info']['IsFromMe'] = true;
+$ownTxtLid['data']['Info']['Sender'] = '100000000000001@lid';
+$ownTxtLid['data']['Info']['SenderAlt'] = '';
+$ownTxtLid['data']['Message']['extendedTextMessage']['text'] = '10-Aviso teste 🎉';
+$resLid = Contract::normalize($ownTxtLid, $instance, $group, true, true, ['5548999990001'], ['100000000000001@lid']);
+check($resLid['decision'] === 'text' && ($resLid['authorizedForPresentation'] ?? false) === true, 'V19 authorized own LID with empty SenderAlt accepted when flag enabled');
+
+$ownTxtPn = fixture('T-SELF-PN', 'text');
+$ownTxtPn['data']['Info']['IsFromMe'] = true;
+$ownTxtPn['data']['Info']['Sender'] = '554899990001:1@s.whatsapp.net';
+$ownTxtPn['data']['Info']['SenderAlt'] = '';
+$resPn = Contract::normalize($ownTxtPn, $instance, $group, true, true, ['5548999990001'], []);
+check($resPn['decision'] === 'text' && ($resPn['authorizedForPresentation'] ?? false) === true, 'V19 authorized own PN with :device and BR 12/13-digit match accepted');
+
+$guestCap = fixture('P-GUEST-CAP', 'image');
+$guestCap['data']['Info']['IsFromMe'] = false;
+$resGuestCap = Contract::normalize($guestCap, $instance, $group, true, true, ['5548999990001'], ['100000000000001@lid']);
+check($resGuestCap['decision'] === 'media' && ($resGuestCap['authorizedForPresentation'] ?? true) === false, 'V19 guest image caption stays private (never auto presentation)');
+
+$ownCap = fixture('P-OWN-CAP', 'image');
+$ownCap['data']['Info']['IsFromMe'] = true;
+$ownCap['data']['Info']['Sender'] = '100000000000001@lid';
+$ownCap['data']['Info']['SenderAlt'] = '';
+$resOwnCap = Contract::normalize($ownCap, $instance, $group, true, true, ['5548999990001'], ['100000000000001@lid']);
+check($resOwnCap['decision'] === 'media' && ($resOwnCap['authorizedForPresentation'] ?? false) === true, 'V19 authorized own image caption marked eligible for presentation');
+
+$reservedId = Contract::generateOutboundMessageId();
+$replyWithId = Contract::replyText($a['key'], $instance, $group, 'Resposta teste', false, $reservedId);
+check(($replyWithId['body']['id'] ?? '') === $reservedId && str_starts_with($reservedId, 'ANV'), 'V19 replyText supports pre-reserved outbound message ID');
