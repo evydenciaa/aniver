@@ -1375,20 +1375,21 @@ final class PostgreSqlIntegrationTest extends TestCase
                 'theme_json' => [],
                 'wm' => 2,
                 'wall_rev' => 1,
+                'pres_rev' => 0,
             ];
 
             // Concurrent Writer B commits wm=3 + invalidates BEFORE Reader A writes back
             $cacheSvc->invalidate((int) $this->event->id, $slug);
 
             // Reader A's delayed write MUST be rejected!
-            $wroteStale = $cacheSvc->writeMetaIfFresh("ev_meta_v2:{$slug}", "ev_epoch:{$slug}", $epochBefore, $staleMeta, 60);
+            $wroteStale = $cacheSvc->writeMetaIfFresh("ev_meta_v3:{$slug}", "ev_epoch:{$slug}", $epochBefore, $staleMeta, 60);
             self::assertFalse($wroteStale, "Stale cache repopulation must be rejected on driver={$driver}");
 
             // Even on same epoch, older wm MUST NOT overwrite newer cached wm
             $freshEpoch = $cacheSvc->epochForSlug($slug);
             $freshMeta = array_merge($staleMeta, ['wm' => 5]);
-            self::assertTrue($cacheSvc->writeMetaIfFresh("ev_meta_v2:{$slug}", "ev_epoch:{$slug}", $freshEpoch, $freshMeta, 60));
-            self::assertFalse($cacheSvc->writeMetaIfFresh("ev_meta_v2:{$slug}", "ev_epoch:{$slug}", $freshEpoch, $staleMeta, 60));
+            self::assertTrue($cacheSvc->writeMetaIfFresh("ev_meta_v3:{$slug}", "ev_epoch:{$slug}", $freshEpoch, $freshMeta, 60));
+            self::assertFalse($cacheSvc->writeMetaIfFresh("ev_meta_v3:{$slug}", "ev_epoch:{$slug}", $freshEpoch, $staleMeta, 60));
             $readBack = $cacheSvc->currentMeta();
             self::assertSame(5, (int) ($readBack['wm'] ?? 0));
 
@@ -2307,30 +2308,53 @@ final class PostgreSqlIntegrationTest extends TestCase
         // 4. >500 media projection safety: photo #3 (seq=3) sits behind 505 newer photos (outside wall/state LIMIT 500)
         $mediaOld = $mediaRows[2];
         $baseSeq = 10;
-        $srcId = (int) $mediaOld->source_id;
-        for ($i = 0; $i < 505; $i++) {
-            $seq = $baseSeq + $i;
-            $mid = DB::table('media')->insertGetId([
-                'public_id' => sprintf('01over500media%012d', $i),
-                'event_id' => $this->event->id,
-                'source_id' => $srcId,
-                'media_type' => 'image',
-                'mime' => 'image/jpeg',
-                'width' => 1600,
-                'height' => 1067,
-                'bytes' => 1024,
-                'storage_key' => 'originals/1/bulk_'.$i.'.jpg',
-                'processing_status' => 'ready',
-                'safety_status' => 'approved',
-                'active_generation' => 1,
-                'first_published_at' => now(),
-                'published_sequence' => $seq,
-                'public_version' => 1,
-                'created_at' => now(),
-                'updated_at' => now(),
-            ]);
-            DB::table('media_editorial')->insert(['media_id' => $mid, 'hidden' => false, 'featured' => false, 'revision' => 0, 'updated_at' => now()]);
-        }
+        $now = now();
+        DB::transaction(function () use ($baseSeq, $now): void {
+            for ($i = 0; $i < 505; $i++) {
+                $seq = $baseSeq + $i;
+                $bulkInboxId = DB::table('inbox_messages')->insertGetId([
+                    'event_id' => $this->event->id,
+                    'provider' => 'evolution_go',
+                    'instance_id' => 'inst-test',
+                    'group_id' => '120363000000000001@g.us',
+                    'message_id' => 'MSG_BULK_OVER500_'.$i,
+                    'participant' => '5548999990001@s.whatsapp.net',
+                    'kind' => 'image',
+                    'status' => 'processed',
+                    'received_at' => $now,
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ]);
+                $bulkSrcId = DB::table('media_sources')->insertGetId([
+                    'event_id' => $this->event->id,
+                    'kind' => 'whatsapp',
+                    'whatsapp_inbox_id' => $bulkInboxId,
+                    'created_at' => $now,
+                ]);
+                $mid = DB::table('media')->insertGetId([
+                    'public_id' => sprintf('01over500media%012d', $i),
+                    'event_id' => $this->event->id,
+                    'source_id' => $bulkSrcId,
+                    'media_type' => 'image',
+                    'mime' => 'image/jpeg',
+                    'width' => 1600,
+                    'height' => 1067,
+                    'bytes' => 1024,
+                    'storage_key' => 'originals/1/bulk_'.$i.'.jpg',
+                    'processing_status' => 'ready',
+                    'safety_status' => 'approved',
+                    'active_generation' => 1,
+                    'first_published_at' => $now,
+                    'published_sequence' => $seq,
+                    'public_version' => 1,
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ]);
+                DB::table('media_editorial')->insert(['media_id' => $mid, 'hidden' => false, 'featured' => false, 'revision' => 0, 'updated_at' => $now]);
+            }
+            DB::table('event_counters')->where('event_id', $this->event->id)->increment('last_change_seq');
+        });
+        app(\App\Modules\Operations\Services\EventCacheService::class)->invalidate((int) $this->event->id, $this->event->slug);
         $wallItems = $this->getJson('/api/public/wall/state')->assertOk()->json('items');
         self::assertCount(500, $wallItems);
         self::assertNotContains($mediaOld->public_id, array_column($wallItems, 'id'));
@@ -2396,7 +2420,7 @@ final class PostgreSqlIntegrationTest extends TestCase
         $pair = $this->actingAs($this->admin)->postJson('/api/wall/pair', [
             'wall_id' => 'main',
             'player_id' => 'tv-main',
-        ])->assertOk()->json();
+        ])->assertStatus(201)->json();
         $authHdr = ['Authorization' => 'Bearer '.$pair['session_token']];
 
         $this->postJson('/api/wall/presentations/'.$res1['id'].'/started', ['playback_id' => 'pb-tv-00001'], $authHdr)
