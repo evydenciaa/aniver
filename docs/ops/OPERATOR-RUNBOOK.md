@@ -35,16 +35,32 @@ Na grade de miniaturas em **Moderação e Envio**:
   - Exibir/ocultar o **QR Code SVG offline** na tela de boas-vindas/encerramento do telão.
 - O endereço físico nunca é exposto nas APIs públicas.
 
-## 5. Operação do Telão Full HD (`/tela`)
+## 5. Apresentações Interativas no Telão (Texto e Foto com Legenda)
+Permite exibir avisos de texto e fotos com legenda no padrão Royal Duo Gala diretamente no telão Full HD (`/tela`), sem expor avisos ou legendas privadas na galeria mobile (`/`).
+
+- **Pelo Painel Administrativo (`/admin` → `Telão e Festa` → `Apresentações`)** — funciona mesmo sem Evolution Go:
+  1. Escolha **Aviso de texto** ou **Foto publicada + legenda** (selecione uma foto já publicada no acervo).
+  2. Digite a mensagem (suporta acentuação, emojis e quebras de linha; o telão ajusta automaticamente o maior tamanho de fonte que caiba nas margens sem cortar).
+  3. Defina a duração (`1` a `120` segundos, padrão `30 s`), o visual Royal Duo (`Ouro Real`, `Azul Veludo` ou `Vinho Gala`) e confira a prévia 16:9 ao vivo.
+  4. Clique em **Próxima transição** (aguarda o slide/vídeo atual terminar) ou **Exibir agora** (entra imediatamente no telão).
+  5. Use a lista de fila/histórico abaixo para **Cancelar** ou **Reexibir** qualquer aviso.
+- **Pelo WhatsApp (somente conta própria autorizada no grupo da festa)**:
+  - Prefixo numérico define o tempo: `5-Atenção convidados!` (`5 s`), `10-Hora do parabéns!` (`10 s`); sem prefixo exibe por **`30 s`**.
+  - Foto enviada com legenda pela conta própria autorizada aparece no telão com legenda assim que termina o processamento automático e entra depois no rodízio normal sem repetir imediatamente.
+  - Mensagens de convidados no grupo continuam estritamente privadas ao operador.
+- **Dica essencial**: mantenha a TV oficial pareada no `/admin` para que cada apresentação seja marcada oficialmente como `Em exibição` e `Concluída` no histórico.
+
+## 6. Operação do Telão Full HD (`/tela`)
 1. Abra `/tela` no navegador da TV/notebook conectado ao telão e ative tela cheia (`F11` ou clique no botão discreto no canto inferior direito).
-2. Para controle remoto completo, pareie a TV oficial pela aba **Telão e Festa** no `/admin` (acompanhe o heartbeat de saúde da TV ao vivo).
+2. Para controle remoto completo e confirmação oficial das apresentações, pareie a TV oficial pela aba **Telão e Festa** → **Parear este dispositivo como TV oficial** no `/admin` (acompanhe o heartbeat de saúde da TV ao vivo).
 3. Na aba **Telão e Festa** do `/admin`, alterne entre **Boas-vindas** (nomes + QR Code), **Reproduzir** (ao vivo) e **Encerramento**, ajuste o tempo por foto, ative/pause as **Mídias exclusivas do telão** e defina o intervalo `N` (padrão **10** mídias normais entre cada inserção exclusiva em tela cheia).
 4. Se a rede cair temporariamente, o telão continua exibindo itens autorizados em cache e reconecta automaticamente ao voltar.
 
-## 6. Contingência, Backup e Rollback na VPS
+## 7. Contingência, Backup e Rollback na VPS
 - **Diagnóstico rápido**: aba **WhatsApp e Filas** mostra o status da Evolution Go (`Conectado`), o tamanho das **8 filas** (normalmente `0`), jobs com falha (`0`), limpeza física pendente (`Exclusão em andamento`, se houver) e logs de auditoria com latências. Na arquitetura (`12` containers), `worker-realtime` (`realtime,publish,reconcile`, sem acesso externo) fica isolado de `worker-whatsapp` (`reaction,inbound`, com egress Evolution Go).
 - **Backup pré-evento**: antes de abrir a festa, garanta um backup datado em `/srv/backups/aniver-prod/` com `pg_dump -Fc` e `SHA256SUMS`.
 - **Rollback / Forward-Fix de release (somente ANIVER)**:
-  - **Antes de ocorrer qualquer exclusão permanente em V18**: rollback direto para os digests V17 em `/srv/backups/aniver-prod/pre-v18-*` é seguro (as migrations V18 são aditivas).
-  - **Após ocorrer qualquer exclusão permanente em V18**: prefira sempre **forward-fix** sobre a V18 (os tombstones marcam `deleted_at`, `purged_at`, `safety_status='rejected'`, `hidden=true` e removem os arquivos físicos do disco). Caso um retorno emergencial a binários V17 seja inevitável, os tombstones já impedem exibição pública por `safety_status='rejected'` e `hidden=true` — **não** execute `Aprovar`/`Restaurar` sobre itens excluídos até aplicar a correção forward.
+  - **Ajustes exclusivos de frontend/gateway (como `V19.1`)**: rollback instantâneo (`< 30 s`, zero migration) restaurando apenas `ANIVER_GATEWAY_IMAGE` e `cpus` de `/srv/backups/aniver-prod/pre-v19.1-*` e executando `docker compose up -d --no-build --no-deps gateway`.
+  - **Antes de ocorrer qualquer exclusão permanente em V18+**: rollback direto para digests anteriores compatíveis é seguro (migrations `000009`–`000011` são aditivas).
+  - **Após ocorrer qualquer exclusão permanente em V18+**: prefira sempre **forward-fix** sobre o backend atual (os tombstones marcam `deleted_at`, `purged_at`, `safety_status='rejected'`, `hidden=true` e removem os arquivos físicos do disco). Caso um retorno emergencial a binários V17 seja inevitável, os tombstones já impedem exibição pública — **não** execute `Aprovar`/`Restaurar` sobre itens excluídos até aplicar a correção forward.
   - Nunca executar `docker compose down -v`, `docker system prune`, `scripts/e2e-backup-restore.sh` ou reiniciar serviços vizinhos da VPS.
