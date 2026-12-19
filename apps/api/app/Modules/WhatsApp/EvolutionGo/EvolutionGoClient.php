@@ -114,6 +114,71 @@ class EvolutionGoClient
     }
 
     /**
+     * Read-only lookup on Evolution Go POST /group/info for the allowlisted group to resolve
+     * verified @lid JIDs paired with the configured authorized phone number.
+     * Never sends WhatsApp messages, never mutates instance state, never logs tokens or JIDs.
+     *
+     * @return array{ok:bool,lids:array<int,string>,error:?string}
+     */
+    public function resolveAuthorizedLidsForPhone(string $authorizedPhoneDigits): array
+    {
+        $cleanDigits = Contract::normalizePhoneDigits($authorizedPhoneDigits);
+        $baseUrl = rtrim((string) config('aniver.evogo.base_url', ''), '/');
+        $apiKey = (string) config('aniver.evogo.instance_token', '');
+        $groupJid = trim((string) config('aniver.evogo.allowed_group_jid', ''));
+
+        if ($cleanDigits === '' || $baseUrl === '' || $apiKey === '' || $groupJid === '') {
+            return ['ok' => false, 'lids' => [], 'error' => 'not_configured'];
+        }
+
+        try {
+            $resp = Http::timeout(5)
+                ->withoutRedirecting()
+                ->acceptJson()
+                ->withHeaders(['apikey' => $apiKey])
+                ->post($baseUrl.'/group/info', ['groupJid' => $groupJid]);
+
+            if (!$resp->successful()) {
+                return ['ok' => false, 'lids' => [], 'error' => 'http_'.$resp->status()];
+            }
+
+            $json = $resp->json();
+            $participants = data_get($json, 'data.Participants')
+                ?? data_get($json, 'data.participants')
+                ?? data_get($json, 'Participants')
+                ?? [];
+
+            if (!is_array($participants)) {
+                return ['ok' => true, 'lids' => [], 'error' => null];
+            }
+
+            $lids = [];
+            foreach ($participants as $pt) {
+                if (!is_array($pt)) {
+                    continue;
+                }
+                $pn = (string) ($pt['PhoneNumber'] ?? $pt['phoneNumber'] ?? '');
+                $jid = (string) ($pt['JID'] ?? $pt['jid'] ?? '');
+                $lid = (string) ($pt['LID'] ?? $pt['lid'] ?? '');
+
+                $pnCandidate = str_contains($pn, '@s.whatsapp.net') ? $pn : (str_contains($jid, '@s.whatsapp.net') ? $jid : '');
+                $lidCandidate = str_contains($lid, '@lid') ? $lid : (str_contains($jid, '@lid') ? $jid : '');
+
+                if ($pnCandidate !== '' && $lidCandidate !== '' && Contract::matchesAuthorizedSender($pnCandidate, '', [$cleanDigits], [])) {
+                    $cleanLid = explode(':', explode('@', trim($lidCandidate), 2)[0], 2)[0].'@lid';
+                    if (preg_match('/^[0-9]+@lid$/D', $cleanLid)) {
+                        $lids[$cleanLid] = true;
+                    }
+                }
+            }
+
+            return ['ok' => true, 'lids' => array_keys($lids), 'error' => null];
+        } catch (Throwable) {
+            return ['ok' => false, 'lids' => [], 'error' => 'transport_error'];
+        }
+    }
+
+    /**
      * Dispatch a Contract.php-validated outbound envelope to Evolution Go 0.7.3.
      *
      * @return array{outcome:string,http_status:int,provider_message_id:?string,retry_after:?int,error:?string}

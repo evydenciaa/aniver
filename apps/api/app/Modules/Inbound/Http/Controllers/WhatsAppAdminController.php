@@ -339,8 +339,9 @@ class WhatsAppAdminController
             'fromMe' => (bool) ($inbox->from_me ?? false),
         ];
 
+        $reservedOutboundId = Contract::generateOutboundMessageId();
         try {
-            $envelope = Contract::replyText($key, $instance, $group, $data['text'], $allowFromMe);
+            $envelope = Contract::replyText($key, $instance, $group, $data['text'], $allowFromMe, $reservedOutboundId);
         } catch (InvalidArgumentException $e) {
             return response()->json(['error' => $e->getMessage()], 422);
         }
@@ -350,7 +351,7 @@ class WhatsAppAdminController
         $live = $this->evogo->isLiveOutboundAllowed();
         $state = $live ? 'pending' : 'dry_run';
 
-        $intent = DB::transaction(function () use ($event, $inbox, $actorId, $opId, $data, $envelope, $state): object {
+        $intent = DB::transaction(function () use ($event, $inbox, $actorId, $opId, $data, $envelope, $state, $reservedOutboundId): object {
             $existing = DB::table('reaction_intents')
                 ->where('actor_id', $actorId)
                 ->where('operation_id', $opId)
@@ -359,6 +360,7 @@ class WhatsAppAdminController
                 return $existing;
             }
 
+            // Persist pre-reserved provider_message_id BEFORE any Evolution Go HTTP call to prevent webhook echo race
             $id = DB::table('reaction_intents')->insertGetId([
                 'event_id' => $event->id,
                 'inbox_id' => (int) $inbox->id,
@@ -369,6 +371,7 @@ class WhatsAppAdminController
                 'emoji' => null,
                 'preview_text' => mb_substr(trim($data['text']), 0, 300),
                 'payload_json' => json_encode($envelope, JSON_UNESCAPED_UNICODE),
+                'provider_message_id' => $reservedOutboundId,
                 'state' => $state,
                 'attempts' => 0,
                 'created_at' => now(),

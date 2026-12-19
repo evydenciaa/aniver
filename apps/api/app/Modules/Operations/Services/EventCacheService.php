@@ -30,12 +30,13 @@ if existing then
     local oldWm = tonumber(parsed.wm or 0)
     local oldWall = tonumber(parsed.wall_rev or 0)
     local oldBrand = tonumber(parsed.branding_revision or 0)
-    if oldWm > tonumber(ARGV[3]) or oldWall > tonumber(ARGV[4]) or oldBrand > tonumber(ARGV[5]) then
+    local oldPres = tonumber(parsed.pres_rev or 0)
+    if oldWm > tonumber(ARGV[3]) or oldWall > tonumber(ARGV[4]) or oldBrand > tonumber(ARGV[5]) or oldPres > tonumber(ARGV[6]) then
       return 0
     end
   end
 end
-redis.call('SET', KEYS[2], ARGV[2], 'EX', tonumber(ARGV[6]))
+redis.call('SET', KEYS[2], ARGV[2], 'EX', tonumber(ARGV[7]))
 return 1
 LUA;
 
@@ -55,16 +56,16 @@ return 1
 LUA;
 
     /**
-     * @return array{id:int,slug:string,name:string,state:string,access_mode:string,branding_revision:int,theme_json:array,wm:int,wall_rev:int}|null
+     * @return array{id:int,slug:string,name:string,state:string,access_mode:string,branding_revision:int,theme_json:array,wm:int,wall_rev:int,pres_rev:int}|null
      */
     public function currentMeta(): ?array
     {
         $slug = (string) config('aniver.event_slug', 'aniver-2026');
-        $metaKey = "ev_meta_v2:{$slug}";
+        $metaKey = "ev_meta_v3:{$slug}";
         $epochKey = "ev_epoch:{$slug}";
 
         $cached = $this->readJson($metaKey);
-        if (is_array($cached) && isset($cached['id'], $cached['access_mode'], $cached['wm'], $cached['wall_rev'])) {
+        if (is_array($cached) && isset($cached['id'], $cached['access_mode'], $cached['wm'], $cached['wall_rev'], $cached['pres_rev'])) {
             return $cached;
         }
 
@@ -83,6 +84,7 @@ LUA;
                 'events.branding_revision',
                 'events.theme_json',
                 'event_counters.last_change_seq as wm',
+                'event_counters.last_presentation_rev as pres_rev',
                 'wall_settings.revision as wall_rev',
             ])
             ->first()
@@ -99,6 +101,7 @@ LUA;
                     'events.branding_revision',
                     'events.theme_json',
                     'event_counters.last_change_seq as wm',
+                    'event_counters.last_presentation_rev as pres_rev',
                     'wall_settings.revision as wall_rev',
                 ])
                 ->first();
@@ -125,6 +128,7 @@ LUA;
             'theme_json' => $theme,
             'wm' => (int) ($row->wm ?? 0),
             'wall_rev' => (int) ($row->wall_rev ?? 1),
+            'pres_rev' => (int) ($row->pres_rev ?? 0),
         ];
 
         $this->writeMetaIfFresh($metaKey, $epochKey, $epochBefore, $meta, self::META_TTL);
@@ -133,29 +137,34 @@ LUA;
     }
 
     /**
-     * @return array{wm:int,wall_rev:int}
+     * @return array{wm:int,wall_rev:int,pres_rev:int}
      */
     public function versions(int $eventId): array
     {
-        $verKey = "ev_ver_v2:{$eventId}";
+        $verKey = "ev_ver_v3:{$eventId}";
         $epochKey = "ev_ver_epoch:{$eventId}";
         $cached = $this->readJson($verKey);
-        if (is_array($cached) && isset($cached['wm'], $cached['wall_rev'])) {
+        if (is_array($cached) && isset($cached['wm'], $cached['wall_rev'], $cached['pres_rev'])) {
             return [
                 'wm' => (int) $cached['wm'],
                 'wall_rev' => (int) $cached['wall_rev'],
+                'pres_rev' => (int) $cached['pres_rev'],
             ];
         }
 
         $epochBefore = $this->readEpoch($epochKey);
 
-        $wm = (int) (DB::table('event_counters')->where('event_id', $eventId)->value('last_change_seq') ?? 0);
+        $counters = DB::table('event_counters')
+            ->where('event_id', $eventId)
+            ->first(['last_change_seq', 'last_presentation_rev']);
+        $wm = (int) ($counters->last_change_seq ?? 0);
+        $presRev = (int) ($counters->last_presentation_rev ?? 0);
         $wallRev = (int) (DB::table('wall_settings')->where('event_id', $eventId)->value('revision') ?? 1);
 
-        $versions = ['wm' => $wm, 'wall_rev' => $wallRev, 'branding_revision' => 0];
+        $versions = ['wm' => $wm, 'wall_rev' => $wallRev, 'branding_revision' => 0, 'pres_rev' => $presRev];
         $this->writeMetaIfFresh($verKey, $epochKey, $epochBefore, $versions, self::VER_TTL);
 
-        return ['wm' => $wm, 'wall_rev' => $wallRev];
+        return ['wm' => $wm, 'wall_rev' => $wallRev, 'pres_rev' => $presRev];
     }
 
     public function epochForSlug(?string $slug = null): int
@@ -233,6 +242,7 @@ LUA;
                     (int) ($meta['wm'] ?? 0),
                     (int) ($meta['wall_rev'] ?? 0),
                     (int) ($meta['branding_revision'] ?? 0),
+                    (int) ($meta['pres_rev'] ?? 0),
                     $ttl
                 );
 
@@ -251,6 +261,7 @@ LUA;
                 (int) ($existing['wm'] ?? 0) > (int) ($meta['wm'] ?? 0)
                 || (int) ($existing['wall_rev'] ?? 0) > (int) ($meta['wall_rev'] ?? 0)
                 || (int) ($existing['branding_revision'] ?? 0) > (int) ($meta['branding_revision'] ?? 0)
+                || (int) ($existing['pres_rev'] ?? 0) > (int) ($meta['pres_rev'] ?? 0)
             ) {
                 return false;
             }
@@ -263,13 +274,59 @@ LUA;
     public function invalidate(?int $eventId = null, ?string $slug = null): void
     {
         $configuredSlug = (string) config('aniver.event_slug', 'aniver-2026');
-        $this->bumpAndForget("ev_epoch:{$configuredSlug}", "ev_meta_v2:{$configuredSlug}");
+        $this->bumpAndForget("ev_epoch:{$configuredSlug}", "ev_meta_v3:{$configuredSlug}");
 
         if ($slug !== null && $slug !== '' && $slug !== $configuredSlug) {
-            $this->bumpAndForget("ev_epoch:{$slug}", "ev_meta_v2:{$slug}");
+            $this->bumpAndForget("ev_epoch:{$slug}", "ev_meta_v3:{$slug}");
         }
         if ($eventId !== null && $eventId > 0) {
-            $this->bumpAndForget("ev_ver_epoch:{$eventId}", "ev_ver_v2:{$eventId}");
+            $this->bumpAndForget("ev_ver_epoch:{$eventId}", "ev_ver_v3:{$eventId}");
+        }
+    }
+
+    /**
+     * @return array<int, string>|null
+     */
+    public function getCachedAuthorizedLids(int $eventId, string $phoneDigits): ?array
+    {
+        $key = 'evogo_auth_lids:'.$eventId.':'.substr(hash('sha256', $phoneDigits), 0, 12);
+        $data = $this->readJson($key);
+        if (!is_array($data) || !isset($data['lids']) || !is_array($data['lids'])) {
+            return null;
+        }
+
+        return array_values(array_filter($data['lids'], static fn ($v) => is_string($v) && $v !== ''));
+    }
+
+    /**
+     * @param array<int, string> $lids
+     */
+    public function setCachedAuthorizedLids(int $eventId, string $phoneDigits, array $lids, int $ttlSeconds = 900): void
+    {
+        $key = 'evogo_auth_lids:'.$eventId.':'.substr(hash('sha256', $phoneDigits), 0, 12);
+        $payload = ['lids' => array_values($lids), 'ts' => time()];
+        try {
+            if ($this->useRedisLua()) {
+                $this->redisConn()->setex($key, max(30, $ttlSeconds), (string) json_encode($payload));
+            } else {
+                Cache::put($key, $payload, max(30, $ttlSeconds));
+            }
+        } catch (Throwable) {
+            // Non-fatal
+        }
+    }
+
+    public function clearCachedAuthorizedLids(int $eventId, string $phoneDigits): void
+    {
+        $key = 'evogo_auth_lids:'.$eventId.':'.substr(hash('sha256', $phoneDigits), 0, 12);
+        try {
+            if ($this->useRedisLua()) {
+                $this->redisConn()->del($key);
+            } else {
+                Cache::forget($key);
+            }
+        } catch (Throwable) {
+            // Non-fatal
         }
     }
 

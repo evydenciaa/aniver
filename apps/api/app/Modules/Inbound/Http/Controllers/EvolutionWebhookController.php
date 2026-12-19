@@ -8,7 +8,9 @@ use App\Modules\Inbound\Jobs\SendWhatsAppOutboundJob;
 use App\Modules\Media\Services\StorageService;
 use App\Modules\Operations\Models\Event;
 use App\Modules\Operations\Services\AuditLogService;
+use App\Modules\Operations\Services\EventCacheService;
 use App\Modules\Operations\Services\SafeQueueDispatcher;
+use App\Modules\Presentations\Services\PresentationService;
 use App\Modules\Processing\Jobs\ProcessMediaJob;
 use App\Modules\WhatsApp\EvolutionGo\Contract;
 use App\Modules\WhatsApp\EvolutionGo\EvolutionGoClient;
@@ -34,6 +36,8 @@ class EvolutionWebhookController
         private readonly EvolutionGoClient $evogo,
         private readonly AuditLogService $audit,
         private readonly SafeQueueDispatcher $dispatcher,
+        private readonly PresentationService $presentations,
+        private readonly EventCacheService $eventCache,
     ) {}
 
     public function handle(Request $request): JsonResponse
@@ -93,8 +97,35 @@ class EvolutionWebhookController
         $allowedGroup = (string) config('aniver.evogo.allowed_group_jid', '');
         $allowFromMe = (bool) config('aniver.evogo.allow_from_me', false);
 
+        $presSettings = $event->presentationSettings();
+        $presWaEnabled = (bool) $presSettings['whatsapp_enabled'];
+        $authorizedPhones = $presSettings['authorized_phone'] !== '' ? [$presSettings['authorized_phone']] : [];
+        $authorizedLids = $presSettings['authorized_lids'];
+
+        // Lazy cached LID resolution on cache miss ONLY when V19 WhatsApp presentations are enabled and live
+        if ($presWaEnabled && $authorizedPhones !== []) {
+            $cachedLids = $this->eventCache->getCachedAuthorizedLids((int) $event->id, $presSettings['authorized_phone']);
+            if ($cachedLids !== null) {
+                $authorizedLids = array_values(array_unique(array_merge($authorizedLids, $cachedLids)));
+            } elseif ($this->evogo->isLiveOutboundAllowed()) {
+                $resolved = $this->evogo->resolveAuthorizedLidsForPhone($presSettings['authorized_phone']);
+                if ($resolved['ok']) {
+                    $authorizedLids = array_values(array_unique(array_merge($authorizedLids, $resolved['lids'])));
+                    $this->eventCache->setCachedAuthorizedLids((int) $event->id, $presSettings['authorized_phone'], $authorizedLids, 900);
+                }
+            }
+        }
+
         try {
-            $normalized = Contract::normalize($payload, $allowedInstance, $allowedGroup, $allowFromMe);
+            $normalized = Contract::normalize(
+                $payload,
+                $allowedInstance,
+                $allowedGroup,
+                $allowFromMe,
+                $presWaEnabled,
+                $authorizedPhones,
+                $authorizedLids,
+            );
         } catch (InvalidArgumentException $e) {
             $this->audit->record('webhook', 'misconfigured_allowlist', 'error', [
                 'error' => $e->getMessage(),
@@ -117,10 +148,13 @@ class EvolutionWebhookController
 
         $key = $normalized['key'];
 
-        // Layer 2 anti-loop: if IsFromMe=true, reject any echo matching an ANIVER outbound provider_message_id
+        // Layer 2 anti-loop: if IsFromMe=true, reject any echo matching a pre-reserved or provider outbound message ID
         if (($key['fromMe'] ?? false) === true) {
             $isOutboundEcho = DB::table('reaction_intents')
-                ->where('provider_message_id', $key['messageId'])
+                ->where(function ($q) use ($key): void {
+                    $q->where('provider_message_id', $key['messageId'])
+                        ->orWhereRaw("payload_json->'body'->>'id' = ?", [$key['messageId']]);
+                })
                 ->exists();
             if ($isOutboundEcho) {
                 $this->audit->record('webhook', 'ignored', 'info', array_merge($shapeSummary, [
@@ -133,7 +167,7 @@ class EvolutionWebhookController
             }
         }
 
-        // Text messages remain strictly private for admin/operator (never create media)
+        // Guest text messages remain strictly private for admin/operator; ONLY authorized own-account text (when flag ON) creates a wall presentation.
         if ($normalized['decision'] === 'text') {
             $inserted = DB::table('inbox_messages')->insertOrIgnore([
                 'event_id' => $event->id,
@@ -155,13 +189,36 @@ class EvolutionWebhookController
                 'updated_at' => now(),
             ]);
 
+            $inboxId = (int) (DB::table('inbox_messages')
+                ->where('provider', 'evolution_go')
+                ->where('instance_id', $key['instanceId'])
+                ->where('group_id', $key['groupJid'])
+                ->where('message_id', $key['messageId'])
+                ->value('id') ?? 0);
+
+            $presCreated = false;
+            $presError = null;
+            if (!empty($normalized['authorizedForPresentation']) && $inboxId > 0) {
+                $presRes = $this->presentations->createFromWhatsAppText(
+                    $event,
+                    $inboxId,
+                    (string) $key['messageId'],
+                    (string) ($normalized['text'] ?? ''),
+                );
+                $presCreated = (bool) ($presRes['created'] ?? false);
+                $presError = $presRes['error'] ?? null;
+            }
+
             $this->audit->record('webhook', $inserted > 0 ? 'text_received' : 'deduplicated', 'info', [
                 'auth_via' => $authVia,
                 'from_me' => (bool) ($key['fromMe'] ?? false),
                 'has_quoted' => $normalized['quotedId'] !== null,
                 'text_len' => strlen((string) ($normalized['text'] ?? '')),
+                'presentation_authorized' => !empty($normalized['authorizedForPresentation']),
+                'presentation_created' => $presCreated,
+                'presentation_error' => $presError,
                 'payload_bytes' => $payloadBytes,
-            ], $event->id, durationMs: (int) round((microtime(true) - $startedAt) * 1000));
+            ], $event->id, inboxId: $inboxId > 0 ? $inboxId : null, durationMs: (int) round((microtime(true) - $startedAt) * 1000));
 
             return response()->json(['ok' => true], 200);
         }
@@ -222,7 +279,7 @@ class EvolutionWebhookController
         $waSettings = $event->whatsappSettings();
 
         try {
-            $dispatched = DB::transaction(function () use ($event, $key, $normalized, $spoolKey, $encryptedRef, $mediaRefExpires, $allowedInstance, $allowedGroup, $allowFromMe, $waSettings): ?array {
+            $dispatched = DB::transaction(function () use ($event, $key, $normalized, $spoolKey, $encryptedRef, $mediaRefExpires, $allowedInstance, $allowedGroup, $allowFromMe, $waSettings, $presSettings): ?array {
                 $existing = DB::table('inbox_messages')
                     ->where('provider', 'evolution_go')
                     ->where('instance_id', $key['instanceId'])
@@ -378,6 +435,26 @@ class EvolutionWebhookController
                     }
                 }
 
+                // If authorized own-account image arrived with caption while V19 flag ON, stage waiting_media presentation atomically
+                $captionPresentation = null;
+                if (
+                    $mediaType === 'image'
+                    && !empty($normalized['authorizedForPresentation'])
+                    && is_string($normalized['caption'] ?? null)
+                    && trim((string) $normalized['caption']) !== ''
+                ) {
+                    $captionPresentation = $this->presentations->createWaitingFromWhatsAppImageCaptionInTx(
+                        (int) $event->id,
+                        (int) $inboxId,
+                        (int) $mediaId,
+                        $mediaPublicId,
+                        (string) $key['messageId'],
+                        (string) $normalized['caption'],
+                        (int) $presSettings['default_duration_seconds'],
+                        (int) $presSettings['default_ttl_minutes'],
+                    );
+                }
+
                 return [
                     'inbox_id' => $inboxId,
                     'media_id' => $mediaId,
@@ -387,6 +464,7 @@ class EvolutionWebhookController
                     'mime' => $mime,
                     'needs_download' => $needsDownload,
                     'processing_intent_id' => $processingIntentId,
+                    'caption_presentation' => $captionPresentation,
                 ];
             });
         } catch (QueryException $e) {
@@ -436,6 +514,15 @@ class EvolutionWebhookController
             return response()->json(['ok' => true, 'decision' => 'quota_exceeded'], 200);
         }
 
+        $capPres = $dispatched['caption_presentation'] ?? null;
+        if (is_array($capPres) && empty($capPres['created']) && !empty($capPres['error']) && $capPres['error'] !== 'duplicate') {
+            $this->audit->record('presentation', 'caption_parse_rejected', 'warning', [
+                'source' => 'whatsapp',
+                'kind' => 'image_caption',
+                'error' => $capPres['error'],
+            ], $event->id, $dispatched['media_public_id'], $dispatched['inbox_id']);
+        }
+
         $this->audit->record('webhook', 'accepted', 'info', [
             'auth_via' => $authVia,
             'media_type' => $dispatched['type'],
@@ -446,6 +533,7 @@ class EvolutionWebhookController
             'participant' => $key['participant'],
             'payload_bytes' => $payloadBytes,
             'processing_reaction_queued' => !empty($dispatched['processing_intent_id']),
+            'caption_presentation_staged' => !empty($capPres['created']),
         ], $event->id, $dispatched['media_public_id'], $dispatched['inbox_id'], durationMs: (int) round((microtime(true) - $startedAt) * 1000));
 
         // React immediately with reception clock (🕒) before/alongside media processing

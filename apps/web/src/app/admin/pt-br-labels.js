@@ -72,6 +72,35 @@ export const WALL_COMMAND_STATUS_LABELS = {
   expired: 'Expirado',
 };
 
+export const PRESENTATION_STATE_LABELS = {
+  waiting_media: 'Aguardando foto',
+  queued: 'Na fila',
+  displaying: 'Em exibição',
+  completed: 'Concluída',
+  expired: 'Expirada',
+  cancelled: 'Cancelada',
+};
+
+export const PRESENTATION_KIND_LABELS = {
+  text_notice: 'Aviso de texto',
+  image_caption: 'Foto + legenda',
+};
+
+export const PRESENTATION_SOURCE_LABELS = {
+  whatsapp: 'WhatsApp',
+  admin: 'Painel',
+};
+
+export const PRESENTATION_ERROR_LABELS = {
+  empty_text: 'Digite uma mensagem antes de enviar.',
+  invalid_duration: 'A duração deve estar entre 1 e 120 segundos.',
+  text_too_long: 'A mensagem ultrapassou o limite de caracteres permitido.',
+  too_many_lines: 'A mensagem excedeu o limite máximo de 12 linhas.',
+  invalid_utf8: 'Texto contém caracteres inválidos.',
+  media_not_eligible: 'Selecione uma foto publicada e visível.',
+  missing_media_id: 'Selecione uma foto publicada antes de enviar.',
+};
+
 export const QUEUE_LABELS = {
   inbound: 'Entrada WhatsApp',
   'manual-photo': 'Fotos da câmera',
@@ -117,6 +146,7 @@ export const AUDIT_CATEGORY_LABELS = {
   auth: 'Acesso',
   reconciler: 'Verificação',
   branding: 'Identidade',
+  presentation: 'Apresentações',
 };
 
 export const AUDIT_ACTION_LABELS = {
@@ -150,6 +180,16 @@ export const AUDIT_ACTION_LABELS = {
   'whatsapp_outbound.dry_run': 'Envio WhatsApp simulado',
   'download.succeeded': 'Download de mídia concluído',
   'download.failed': 'Falha no download de mídia',
+  'presentation.created': 'Apresentação criada para o telão',
+  'presentation.cancelled': 'Apresentação cancelada',
+  'presentation.parse_rejected': 'Apresentação rejeitada na validação',
+  'presentation.caption_parse_rejected': 'Legenda rejeitada na validação',
+  'presentation.tv_started': 'Apresentação iniciada na TV oficial',
+  'presentation.tv_completed': 'Apresentação concluída na TV oficial',
+  'presentation.tv_skipped': 'Apresentação pulada na TV oficial',
+  'presentation.tv_failed': 'Falha ao exibir apresentação na TV',
+  'presentation.settings_updated': 'Configuração de apresentações atualizada',
+  'presentation.whatsapp_identity_synced': 'Identidade WhatsApp sincronizada',
 };
 
 export const IGNORED_REASON_LABELS = {
@@ -159,6 +199,8 @@ export const IGNORED_REASON_LABELS = {
   shape: 'Formato incompatível',
   own_or_unknown: 'Mensagem própria bloqueada',
   own_text: 'Texto do próprio celular',
+  own_text_unauthorized_sender: 'Texto próprio de conta não autorizada',
+  api_send_message_event: 'Evento de envio via API (SendMessage)',
   self_outbound_echo: 'Eco de resposta própria',
   restricted: 'Visualização única ou efêmera',
   restricted_or_control: 'Mensagem de controle ou reação',

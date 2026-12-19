@@ -1375,20 +1375,21 @@ final class PostgreSqlIntegrationTest extends TestCase
                 'theme_json' => [],
                 'wm' => 2,
                 'wall_rev' => 1,
+                'pres_rev' => 0,
             ];
 
             // Concurrent Writer B commits wm=3 + invalidates BEFORE Reader A writes back
             $cacheSvc->invalidate((int) $this->event->id, $slug);
 
             // Reader A's delayed write MUST be rejected!
-            $wroteStale = $cacheSvc->writeMetaIfFresh("ev_meta_v2:{$slug}", "ev_epoch:{$slug}", $epochBefore, $staleMeta, 60);
+            $wroteStale = $cacheSvc->writeMetaIfFresh("ev_meta_v3:{$slug}", "ev_epoch:{$slug}", $epochBefore, $staleMeta, 60);
             self::assertFalse($wroteStale, "Stale cache repopulation must be rejected on driver={$driver}");
 
             // Even on same epoch, older wm MUST NOT overwrite newer cached wm
             $freshEpoch = $cacheSvc->epochForSlug($slug);
             $freshMeta = array_merge($staleMeta, ['wm' => 5]);
-            self::assertTrue($cacheSvc->writeMetaIfFresh("ev_meta_v2:{$slug}", "ev_epoch:{$slug}", $freshEpoch, $freshMeta, 60));
-            self::assertFalse($cacheSvc->writeMetaIfFresh("ev_meta_v2:{$slug}", "ev_epoch:{$slug}", $freshEpoch, $staleMeta, 60));
+            self::assertTrue($cacheSvc->writeMetaIfFresh("ev_meta_v3:{$slug}", "ev_epoch:{$slug}", $freshEpoch, $freshMeta, 60));
+            self::assertFalse($cacheSvc->writeMetaIfFresh("ev_meta_v3:{$slug}", "ev_epoch:{$slug}", $freshEpoch, $staleMeta, 60));
             $readBack = $cacheSvc->currentMeta();
             self::assertSame(5, (int) ($readBack['wm'] ?? 0));
 
@@ -2080,6 +2081,374 @@ final class PostgreSqlIntegrationTest extends TestCase
             ]);
             app(\Illuminate\Broadcasting\BroadcastManager::class)->forgetDrivers();
         }
+    }
+
+    public function testV19WhatsAppPresentationsSecurityPnLidOutboundAntiRaceAndDedupe(): void
+    {
+        $this->event->update(['access_mode' => 'public_link']);
+        config([
+            'aniver.evogo.base_url' => 'https://evogo.test',
+            'aniver.evogo.instance_token' => 'tok-e2e',
+            'aniver.evogo.allow_from_me' => true,
+        ]);
+
+        // 1. Feature flag OFF by default: authorized own text MUST remain blocked by own_text!
+        $this->postJson('/api/webhooks/evolution-go', [
+            'event' => 'Message',
+            'instanceId' => 'inst-e2e',
+            'instanceToken' => 'tok-e2e',
+            'data' => [
+                'Info' => [
+                    'ID' => 'WAMID-V19-OFF-1',
+                    'Chat' => '120363000000000001@g.us',
+                    'Sender' => '5548999990042@s.whatsapp.net',
+                    'IsGroup' => true,
+                    'IsFromMe' => true,
+                ],
+                'Message' => ['conversation' => '10-Flag desligada'],
+            ],
+        ], ['X-Webhook-Secret' => 'wh-secret-e2e'])->assertOk()->assertJsonPath('decision', 'ignored');
+        self::assertSame(0, DB::table('wall_presentations')->count());
+
+        // 2. RBAC on presentation WhatsApp settings: operator gets 403, admin gets 200 (masked phone)
+        $this->actingAs($this->operator)
+            ->patchJson('/api/admin/wall/presentations/settings', ['whatsapp_enabled' => true])
+            ->assertStatus(403);
+
+        $settingsRes = $this->actingAs($this->admin)
+            ->patchJson('/api/admin/wall/presentations/settings', [
+                'whatsapp_enabled' => true,
+                'authorized_phone' => '(48) 99999-0042',
+            ])
+            ->assertOk()
+            ->json('settings');
+        self::assertTrue($settingsRes['whatsapp_enabled']);
+        self::assertTrue($settingsRes['authorized_phone_configured']);
+        self::assertSame('••••0042', $settingsRes['authorized_phone_masked']);
+        self::assertStringNotContainsString('5548999990042', json_encode($settingsRes));
+
+        // 3. Admin read-only identity sync maps authorized phone -> verified @lid via POST /group/info
+        Http::fake([
+            'https://evogo.test/group/info' => Http::response([
+                'data' => [
+                    'Participants' => [
+                        ['JID' => '777888999001@lid', 'PhoneNumber' => '554899990042@s.whatsapp.net', 'LID' => '777888999001@lid'],
+                        ['JID' => '111222333444@lid', 'PhoneNumber' => '5548988887777@s.whatsapp.net', 'LID' => '111222333444@lid'],
+                    ],
+                ],
+            ], 200),
+        ]);
+        $this->actingAs($this->operator)->postJson('/api/admin/wall/presentations/sync-whatsapp-identity')->assertStatus(403);
+        $syncRes = $this->actingAs($this->admin)->postJson('/api/admin/wall/presentations/sync-whatsapp-identity')->assertOk()->json();
+        self::assertSame(1, $syncRes['resolved_count']);
+        self::assertSame(1, $syncRes['settings']['authorized_lids_count']);
+
+        // 4. Unauthorized own account (different LID) & SendMessage event & Guest text NEVER create presentations
+        $this->postJson('/api/webhooks/evolution-go', [
+            'event' => 'Message', 'instanceId' => 'inst-e2e', 'instanceToken' => 'tok-e2e',
+            'data' => [
+                'Info' => ['ID' => 'WAMID-V19-WRONG-OWN', 'Chat' => '120363000000000001@g.us', 'Sender' => '111222333444@lid', 'IsGroup' => true, 'IsFromMe' => true],
+                'Message' => ['conversation' => '10-Outro celular'],
+            ],
+        ], ['X-Webhook-Secret' => 'wh-secret-e2e'])->assertOk()->assertJsonPath('decision', 'ignored');
+
+        $this->postJson('/api/webhooks/evolution-go', [
+            'event' => 'SendMessage', 'instanceId' => 'inst-e2e', 'instanceToken' => 'tok-e2e',
+            'data' => [
+                'Info' => ['ID' => 'WAMID-V19-SENDMSG', 'Chat' => '120363000000000001@g.us', 'Sender' => '777888999001@lid', 'IsGroup' => true, 'IsFromMe' => true],
+                'Message' => ['conversation' => '10-Evento SendMessage'],
+            ],
+        ], ['X-Webhook-Secret' => 'wh-secret-e2e'])->assertOk()->assertJsonPath('decision', 'ignored');
+
+        $this->postJson('/api/webhooks/evolution-go', [
+            'event' => 'Message', 'instanceId' => 'inst-e2e', 'instanceToken' => 'tok-e2e',
+            'data' => [
+                'Info' => ['ID' => 'WAMID-V19-GUEST-TXT', 'Chat' => '120363000000000001@g.us', 'Sender' => '111222333444@lid', 'IsGroup' => true, 'IsFromMe' => false],
+                'Message' => ['conversation' => '10-Texto de convidado fica privado'],
+            ],
+        ], ['X-Webhook-Secret' => 'wh-secret-e2e'])->assertOk();
+        self::assertSame(0, DB::table('wall_presentations')->count());
+
+        // 5. Outbound pre-reserved ID anti-race: reply intent reserves provider_message_id BEFORE HTTP call -> echo rejected!
+        $guestInboxId = (int) DB::table('inbox_messages')->where('message_id', 'WAMID-V19-GUEST-TXT')->value('id');
+        $this->actingAs($this->operator)->postJson('/api/admin/whatsapp/reply', [
+            'inbox_id' => $guestInboxId,
+            'text' => 'Obrigado pelo carinho!',
+        ])->assertOk();
+        $reservedOutboundId = (string) DB::table('reaction_intents')->where('inbox_id', $guestInboxId)->value('provider_message_id');
+        self::assertStringStartsWith('ANV', $reservedOutboundId);
+
+        $this->postJson('/api/webhooks/evolution-go', [
+            'event' => 'Message', 'instanceId' => 'inst-e2e', 'instanceToken' => 'tok-e2e',
+            'data' => [
+                'Info' => ['ID' => $reservedOutboundId, 'Chat' => '120363000000000001@g.us', 'Sender' => '777888999001@lid', 'IsGroup' => true, 'IsFromMe' => true],
+                'Message' => ['conversation' => 'Obrigado pelo carinho!'],
+            ],
+        ], ['X-Webhook-Secret' => 'wh-secret-e2e'])->assertOk()->assertJsonPath('decision', 'ignored');
+        self::assertSame(0, DB::table('wall_presentations')->count());
+
+        // 6. Authorized own @lid (with empty SenderAlt, matching real production!) + 10 duplicate deliveries -> strictly 1 presentation
+        for ($d = 0; $d < 10; $d++) {
+            $this->postJson('/api/webhooks/evolution-go', [
+                'event' => 'Message', 'instanceId' => 'inst-e2e', 'instanceToken' => 'tok-e2e',
+                'data' => [
+                    'Info' => ['ID' => 'WAMID-V19-DEDUPE-1', 'Chat' => '120363000000000001@g.us', 'Sender' => '777888999001@lid', 'IsGroup' => true, 'IsFromMe' => true],
+                    'Message' => ['conversation' => "10-Parabéns à família! 🎉\nLinha 2"],
+                ],
+            ], ['X-Webhook-Secret' => 'wh-secret-e2e'])->assertOk();
+        }
+        self::assertSame(1, DB::table('wall_presentations')->count());
+        $p1 = DB::table('wall_presentations')->first();
+        self::assertSame('text_notice', $p1->kind);
+        self::assertSame(10, (int) $p1->duration_seconds);
+        self::assertSame("Parabéns à família! 🎉\nLinha 2", $p1->normalized_text);
+        self::assertSame(0, DB::table('media')->count(), 'text_notice MUST NEVER create rows in media table');
+
+        // Outbox signal on shared channel carries ONLY revision metadata (ZERO presentation text!)
+        $presOutbox = DB::table('outbox')->where('kind', 'wall.presentations')->orderByDesc('id')->first();
+        self::assertNotNull($presOutbox);
+        self::assertStringNotContainsString('Parabéns', (string) $presOutbox->payload);
+
+        // 7. 9 more distinct messages => 10 consecutive queued presentations in FIFO order
+        for ($i = 2; $i <= 10; $i++) {
+            $this->postJson('/api/webhooks/evolution-go', [
+                'event' => 'Message', 'instanceId' => 'inst-e2e', 'instanceToken' => 'tok-e2e',
+                'data' => [
+                    'Info' => ['ID' => 'WAMID-V19-SEQ-'.$i, 'Chat' => '120363000000000001@g.us', 'Sender' => '777888999001@lid', 'IsGroup' => true, 'IsFromMe' => true],
+                    'Message' => ['conversation' => ($i * 5).'-Aviso sequencial #'.$i],
+                ],
+            ], ['X-Webhook-Secret' => 'wh-secret-e2e'])->assertOk();
+        }
+        $pubQueue = $this->getJson('/api/public/wall/presentations')->assertOk()->json('items');
+        self::assertCount(10, $pubQueue);
+        self::assertSame(10, $pubQueue[0]['durationSeconds']);
+        self::assertSame('Aviso sequencial #10', $pubQueue[9]['text']);
+        self::assertSame(50, $pubQueue[9]['durationSeconds']);
+    }
+
+    public function testV19ImageCaptionLifecycleApprovalHideDeleteAndOver500Media(): void
+    {
+        $this->event->update(['access_mode' => 'public_link', 'whatsapp_auto_publish' => false]);
+        config(['aniver.evogo.allow_from_me' => true]);
+        $this->actingAs($this->admin)->patchJson('/api/admin/wall/presentations/settings', [
+            'whatsapp_enabled' => true,
+            'authorized_phone' => '5548999990042',
+            'authorized_lids' => ['777888999001@lid'],
+        ])->assertOk();
+
+        $b64 = base64_encode($this->createSyntheticJpegBytes(240, 180));
+
+        // 1. Authorized own photo WITH caption while whatsapp_auto_publish=false -> waiting_media (NOT public yet!)
+        $this->postJson('/api/webhooks/evolution-go', [
+            'event' => 'Message', 'instanceId' => 'inst-e2e', 'instanceToken' => 'tok-e2e',
+            'data' => [
+                'Info' => ['ID' => 'WAMID-V19-CAP-WAIT', 'Chat' => '120363000000000001@g.us', 'Sender' => '777888999001@lid', 'IsGroup' => true, 'IsFromMe' => true],
+                'Message' => ['imageMessage' => ['mimetype' => 'image/jpeg', 'caption' => '8-Foto aguardando aprovação 🎉'], 'base64' => $b64],
+            ],
+        ], ['X-Webhook-Secret' => 'wh-secret-e2e'])->assertOk();
+
+        $media1 = DB::table('media')->orderBy('id')->first();
+        $pres1 = DB::table('wall_presentations')->where('media_id', $media1->id)->first();
+        self::assertNotNull($pres1);
+        self::assertSame('waiting_media', $pres1->state);
+        self::assertSame(8, (int) $pres1->duration_seconds);
+        self::assertSame([], $this->getJson('/api/public/wall/presentations')->assertOk()->json('items'));
+
+        // Manual approve via EditorialService promotes waiting_media -> queued!
+        $this->actingAs($this->admin)->postJson('/api/admin/media/'.$media1->public_id.'/approve', ['expected_revision' => 0])->assertOk();
+        self::assertSame('queued', DB::table('wall_presentations')->where('id', $pres1->id)->value('state'));
+
+        $queueAfterApprove = $this->getJson('/api/public/wall/presentations')->assertOk()->json('items');
+        self::assertCount(1, $queueAfterApprove);
+        self::assertSame('image_caption', $queueAfterApprove[0]['kind']);
+        self::assertSame($media1->public_id, $queueAfterApprove[0]['media']['id']);
+        self::assertSame('Foto aguardando aprovação 🎉', $queueAfterApprove[0]['text']);
+
+        // Public gallery feed NEVER exposes caption or presentation text!
+        $galBody = (string) $this->getJson('/api/public/gallery/media?limit=24')->assertOk()->getContent();
+        self::assertStringNotContainsString('Foto aguardando aprovação', $galBody);
+        $galChg = $this->getJson('/api/public/changes?after=0&limit=50')->assertOk();
+        self::assertArrayNotHasKey('presentation_rev', $galChg->json());
+        self::assertStringNotContainsString('Foto aguardando aprovação', (string) $galChg->getContent());
+
+        // 2. Auto-publish path via PublisherService + guest photo caption stays strictly private
+        $this->event->update(['whatsapp_auto_publish' => true]);
+        $this->postJson('/api/webhooks/evolution-go', [
+            'event' => 'Message', 'instanceId' => 'inst-e2e', 'instanceToken' => 'tok-e2e',
+            'data' => [
+                'Info' => ['ID' => 'WAMID-V19-CAP-AUTO', 'Chat' => '120363000000000001@g.us', 'Sender' => '777888999001@lid', 'IsGroup' => true, 'IsFromMe' => true],
+                'Message' => ['imageMessage' => ['mimetype' => 'image/jpeg', 'caption' => 'Legenda automática 30s'], 'base64' => $b64],
+            ],
+        ], ['X-Webhook-Secret' => 'wh-secret-e2e'])->assertOk();
+        $this->postJson('/api/webhooks/evolution-go', [
+            'event' => 'Message', 'instanceId' => 'inst-e2e', 'instanceToken' => 'tok-e2e',
+            'data' => [
+                'Info' => ['ID' => 'WAMID-V19-GUEST-CAP', 'Chat' => '120363000000000001@g.us', 'Sender' => '111222333444@lid', 'IsGroup' => true, 'IsFromMe' => false],
+                'Message' => ['imageMessage' => ['mimetype' => 'image/jpeg', 'caption' => 'Legenda privada de convidado'], 'base64' => $b64],
+            ],
+        ], ['X-Webhook-Secret' => 'wh-secret-e2e'])->assertOk();
+
+        $mediaRows = DB::table('media')->orderBy('id')->get();
+        $media2 = $mediaRows[1];
+        $pres2 = DB::table('wall_presentations')->where('media_id', $media2->id)->first();
+        self::assertSame('queued', $pres2->state);
+        self::assertSame(30, (int) $pres2->duration_seconds);
+        self::assertSame(0, DB::table('wall_presentations')->where('media_id', $mediaRows[2]->id)->count());
+
+        // 3. Hide photo #1 and permanently delete photo #2 -> both active presentations cancelled immediately!
+        $this->actingAs($this->admin)->postJson('/api/admin/media/'.$media1->public_id.'/hide', ['expected_revision' => 1])->assertOk();
+        self::assertSame('cancelled', DB::table('wall_presentations')->where('id', $pres1->id)->value('state'));
+        self::assertSame('media_hidden', DB::table('wall_presentations')->where('id', $pres1->id)->value('cancelled_reason'));
+
+        $this->actingAs($this->admin)->deleteJson('/api/admin/media/'.$media2->public_id, ['confirm' => true, 'expected_revision' => 0])->assertOk();
+        self::assertSame('cancelled', DB::table('wall_presentations')->where('id', $pres2->id)->value('state'));
+        self::assertSame('media_deleted', DB::table('wall_presentations')->where('id', $pres2->id)->value('cancelled_reason'));
+        self::assertSame([], $this->getJson('/api/public/wall/presentations')->assertOk()->json('items'));
+
+        // 4. >500 media projection safety: photo #3 (seq=3) sits behind 505 newer photos (outside wall/state LIMIT 500)
+        $mediaOld = $mediaRows[2];
+        $baseSeq = 10;
+        $now = now();
+        DB::transaction(function () use ($baseSeq, $now): void {
+            for ($i = 0; $i < 505; $i++) {
+                $seq = $baseSeq + $i;
+                $bulkInboxId = DB::table('inbox_messages')->insertGetId([
+                    'event_id' => $this->event->id,
+                    'provider' => 'evolution_go',
+                    'instance_id' => 'inst-test',
+                    'group_id' => '120363000000000001@g.us',
+                    'message_id' => 'MSG_BULK_OVER500_'.$i,
+                    'participant' => '5548999990001@s.whatsapp.net',
+                    'kind' => 'image',
+                    'status' => 'processed',
+                    'received_at' => $now,
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ]);
+                $bulkSrcId = DB::table('media_sources')->insertGetId([
+                    'event_id' => $this->event->id,
+                    'kind' => 'whatsapp',
+                    'whatsapp_inbox_id' => $bulkInboxId,
+                    'created_at' => $now,
+                ]);
+                $mid = DB::table('media')->insertGetId([
+                    'public_id' => sprintf('01over500media%012d', $i),
+                    'event_id' => $this->event->id,
+                    'source_id' => $bulkSrcId,
+                    'media_type' => 'image',
+                    'mime' => 'image/jpeg',
+                    'width' => 1600,
+                    'height' => 1067,
+                    'bytes' => 1024,
+                    'storage_key' => 'originals/1/bulk_'.$i.'.jpg',
+                    'processing_status' => 'ready',
+                    'safety_status' => 'approved',
+                    'active_generation' => 1,
+                    'first_published_at' => $now,
+                    'published_sequence' => $seq,
+                    'public_version' => 1,
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ]);
+                DB::table('media_editorial')->insert(['media_id' => $mid, 'hidden' => false, 'featured' => false, 'revision' => 0, 'updated_at' => $now]);
+            }
+            DB::table('event_counters')->where('event_id', $this->event->id)->increment('last_change_seq');
+        });
+        app(\App\Modules\Operations\Services\EventCacheService::class)->invalidate((int) $this->event->id, $this->event->slug);
+        $wallItems = $this->getJson('/api/public/wall/state')->assertOk()->json('items');
+        self::assertCount(500, $wallItems);
+        self::assertNotContains($mediaOld->public_id, array_column($wallItems, 'id'));
+
+        $this->actingAs($this->operator)->postJson('/api/admin/wall/presentations', [
+            'kind' => 'image_caption',
+            'media_id' => $mediaOld->public_id,
+            'text' => 'Foto antiga além das 500 mais recentes!',
+            'duration_seconds' => 12,
+            'visual_style' => 'navy_velvet',
+            'display_mode' => 'show_now',
+        ], ['Idempotency-Key' => 'v19-over-500-op'])->assertStatus(201);
+
+        $over500Queue = $this->getJson('/api/public/wall/presentations')->assertOk()->json('items');
+        self::assertCount(1, $over500Queue);
+        self::assertSame($mediaOld->public_id, $over500Queue[0]['media']['id']);
+        self::assertNotEmpty($over500Queue[0]['media']['wallSrc']);
+        self::assertTrue($over500Queue[0]['media']['cacheAuthorized']);
+    }
+
+    public function testV19AdminDirectWithoutEvoGoPairedTvConfirmationsEtagAndXss(): void
+    {
+        $this->event->update(['access_mode' => 'public_link']);
+        // Force Evolution Go completely disabled & unreachable -> admin panel presentations MUST still succeed 100%!
+        config([
+            'aniver.evogo.enabled' => false,
+            'aniver.evogo.base_url' => 'http://127.0.0.1:19998',
+        ]);
+
+        $xssText = '<script>window.__xss=1</script><img src=x onerror=alert(1)> 🎉';
+        $res1 = $this->actingAs($this->operator)->postJson('/api/admin/wall/presentations', [
+            'kind' => 'text_notice',
+            'text' => $xssText,
+            'duration_seconds' => 15,
+            'visual_style' => 'wine_gala',
+            'display_mode' => 'next_transition',
+        ], ['Idempotency-Key' => 'v19-admin-direct-1'])->assertStatus(201)->json('presentation');
+
+        // Idempotent replay returns 200 with exact same ID
+        $res1Dup = $this->actingAs($this->operator)->postJson('/api/admin/wall/presentations', [
+            'kind' => 'text_notice',
+            'text' => $xssText,
+            'duration_seconds' => 15,
+            'visual_style' => 'wine_gala',
+            'display_mode' => 'next_transition',
+        ], ['Idempotency-Key' => 'v19-admin-direct-1'])->assertOk()->json('presentation');
+        self::assertSame($res1['id'], $res1Dup['id']);
+        self::assertSame($xssText, $res1['text']);
+
+        // ETag / 304 on /api/public/wall/presentations + wall changes includes presentation_rev
+        $pubResp = $this->getJson('/api/public/wall/presentations')->assertOk();
+        $etag = (string) $pubResp->headers->get('ETag');
+        self::assertNotSame('', $etag);
+        $this->get('/api/public/wall/presentations', ['If-None-Match' => $etag])->assertStatus(304);
+        self::assertGreaterThan(0, (int) $this->getJson('/api/public/changes?audience=wall&after=999')->assertOk()->json('presentation_rev'));
+
+        // Unpaired / anonymous browsers MUST get 401 on started/completed (cannot consume globally!)
+        $this->postJson('/api/wall/presentations/'.$res1['id'].'/started', ['playback_id' => 'pb-anon-12345'])->assertStatus(401);
+        $this->postJson('/api/wall/presentations/'.$res1['id'].'/completed', ['playback_id' => 'pb-anon-12345', 'visible_ms' => 15000])->assertStatus(401);
+        self::assertSame('queued', DB::table('wall_presentations')->where('public_id', $res1['id'])->value('state'));
+
+        // Pair official TV -> confirm started + idempotent replay + completed
+        $pair = $this->actingAs($this->admin)->postJson('/api/wall/pair', [
+            'wall_id' => 'main',
+            'player_id' => 'tv-main',
+        ])->assertStatus(201)->json();
+        $authHdr = ['Authorization' => 'Bearer '.$pair['session_token']];
+
+        $this->postJson('/api/wall/presentations/'.$res1['id'].'/started', ['playback_id' => 'pb-tv-00001'], $authHdr)
+            ->assertOk()->assertJsonPath('state', 'displaying')->assertJsonPath('replayed', false);
+        $this->postJson('/api/wall/presentations/'.$res1['id'].'/started', ['playback_id' => 'pb-tv-00001'], $authHdr)
+            ->assertOk()->assertJsonPath('replayed', true);
+        $this->postJson('/api/wall/presentations/'.$res1['id'].'/completed', ['playback_id' => 'pb-tv-00001', 'visible_ms' => 14950], $authHdr)
+            ->assertOk()->assertJsonPath('state', 'completed')->assertJsonPath('replayed', false);
+
+        self::assertSame([], $this->getJson('/api/public/wall/presentations')->assertOk()->json('items'));
+        self::assertSame(14950, (int) DB::table('wall_presentations')->where('public_id', $res1['id'])->value('actual_visible_ms'));
+
+        // Requeue completed presentation -> TV starts displaying it -> operator holding initial revision=1 MUST still cancel without spurious 409!
+        $requeued = $this->actingAs($this->operator)->postJson('/api/admin/wall/presentations/'.$res1['id'].'/requeue', [
+            'display_mode' => 'show_now',
+        ], ['Idempotency-Key' => 'v19-requeue-1'])->assertStatus(201)->json('presentation');
+        self::assertNotSame($res1['id'], $requeued['id']);
+        self::assertSame('show_now', $requeued['display_mode']);
+
+        $this->postJson('/api/wall/presentations/'.$requeued['id'].'/started', ['playback_id' => 'pb-tv-requeued-01'], $authHdr)
+            ->assertOk()->assertJsonPath('state', 'displaying');
+
+        $this->actingAs($this->operator)->postJson('/api/admin/wall/presentations/'.$requeued['id'].'/cancel', [
+            'expected_revision' => 99,
+        ])->assertStatus(409);
+        $this->actingAs($this->operator)->postJson('/api/admin/wall/presentations/'.$requeued['id'].'/cancel', [
+            'expected_revision' => 1,
+        ])->assertOk()->assertJsonPath('presentation.state', 'cancelled');
     }
 
     private function createSyntheticJpegBytes(int $w, int $h): string

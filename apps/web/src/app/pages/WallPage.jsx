@@ -10,6 +10,7 @@ import {
   connectRealtime,
   createCommandLedger,
   createHeartbeatTracker,
+  createSeenPresentationsLedger,
   createStoreState,
   shouldAcceptWallCommand,
   toVisibleList,
@@ -34,13 +35,17 @@ export default function WallPage() {
     feature_interval: 10,
     photo_seconds: 6,
   });
-  const [status, setStatus] = useState({cache: {}, current: null, featured: false});
+  const [status, setStatus] = useState({cache: {}, current: null, presentation: null, featured: false});
   const [live, setLive] = useState(false);
+  const [presentations, setPresentations] = useState([]);
 
   const stageRef = useRef(null);
   const hostRef = useRef(null);
   const playerRef = useRef(null);
   const watermarkRef = useRef(0);
+  const presentationRevRef = useRef(0);
+  const presSyncInFlightRef = useRef(false);
+  const presSyncRerunRef = useRef(false);
   const hbTrackerRef = useRef(null);
   if (!hbTrackerRef.current) {
     hbTrackerRef.current = createHeartbeatTracker(typeof localStorage !== 'undefined' ? localStorage : null);
@@ -49,11 +54,17 @@ export default function WallPage() {
   if (!cmdLedgerRef.current) {
     cmdLedgerRef.current = createCommandLedger(typeof sessionStorage !== 'undefined' ? sessionStorage : null);
   }
+  const seenPresRef = useRef(null);
+  if (!seenPresRef.current) {
+    seenPresRef.current = createSeenPresentationsLedger(typeof sessionStorage !== 'undefined' ? sessionStorage : null);
+  }
   const syncInFlightRef = useRef(false);
   const syncRerunRef = useRef(false);
   const statusRef = useRef(status);
   const syncChangesRef = useRef(null);
+  const syncPresentationsRef = useRef(null);
   const executeRemoteCommandRef = useRef(null);
+  const handlePresentationEventRef = useRef(null);
   const pendingShowNowRef = useRef(null); // { mediaId, expiresAt }
   watermarkRef.current = store.watermark;
   statusRef.current = status;
@@ -66,6 +77,70 @@ export default function WallPage() {
     }));
   }, [store]);
 
+  const syncPresentations = useCallback(async () => {
+    if (presSyncInFlightRef.current) {
+      presSyncRerunRef.current = true;
+      return;
+    }
+    presSyncInFlightRef.current = true;
+    try {
+      do {
+        presSyncRerunRef.current = false;
+        const res = await apiFetch('/api/public/wall/presentations');
+        const nextRev = Number(res.presentation_rev) || 0;
+        if (nextRev >= presentationRevRef.current) {
+          presentationRevRef.current = nextRev;
+          setPresentations(Array.isArray(res.items) ? res.items : []);
+        }
+      } while (presSyncRerunRef.current);
+    } catch {} finally {
+      presSyncInFlightRef.current = false;
+    }
+  }, []);
+
+  syncPresentationsRef.current = syncPresentations;
+
+  const handlePresentationEvent = useCallback(async ({type, presentation, playbackId, visibleMs}) => {
+    if (!presentation?.id || !playbackId) return;
+    const paired = readPairedSession();
+    // Unpaired browsers NEVER globally consume or confirm presentations; record locally only on finish
+    if (!paired?.session_token) {
+      if (type !== 'started') {
+        seenPresRef.current.mark(presentation.id);
+      }
+      return;
+    }
+    const endpoint = type === 'started'
+      ? `/api/wall/presentations/${encodeURIComponent(presentation.id)}/started`
+      : `/api/wall/presentations/${encodeURIComponent(presentation.id)}/completed`;
+    const body = type === 'started'
+      ? {playback_id: playbackId}
+      : {playback_id: playbackId, visible_ms: Math.max(0, Math.round(Number(visibleMs) || 0)), exit_reason: type};
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const resp = await fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${paired.session_token}`,
+          },
+          body: JSON.stringify(body),
+        });
+        if (resp.ok) {
+          if (type !== 'started') {
+            void syncPresentationsRef.current?.();
+          }
+          return;
+        }
+        if (resp.status >= 400 && resp.status < 500) return;
+      } catch {}
+      await new Promise((r) => setTimeout(r, 400));
+    }
+  }, []);
+
+  handlePresentationEventRef.current = handlePresentationEvent;
+
   const loadState = useCallback(async () => {
     try {
       const [m, st] = await Promise.all([
@@ -76,8 +151,14 @@ export default function WallPage() {
       if (st.settings) setSettings(st.settings);
       playerRef.current?.seedExisting(st.items ?? []);
       setStore((prev) => applySnapshot(prev, st.items ?? [], st.watermark, {replace: true}));
+      if (Array.isArray(st.presentations)) {
+        presentationRevRef.current = Math.max(presentationRevRef.current, Number(st.presentation_rev) || 0);
+        setPresentations(st.presentations);
+      } else {
+        void syncPresentations();
+      }
     } catch {}
-  }, []);
+  }, [syncPresentations]);
 
   const syncChanges = useCallback(async () => {
     if (syncInFlightRef.current) {
@@ -107,6 +188,9 @@ export default function WallPage() {
           }
           if (res.active_command) {
             void executeRemoteCommandRef.current?.(res.active_command);
+          }
+          if (Number(res.presentation_rev) > presentationRevRef.current) {
+            void syncPresentationsRef.current?.();
           }
           after = Number(res.watermark) || after;
           watermarkRef.current = Math.max(watermarkRef.current, after);
@@ -194,6 +278,7 @@ export default function WallPage() {
       cacheScope: 'aniver-live-v1',
       allowAnyId: true,
       photoSeconds: settings.photo_seconds,
+      onPresentationEvent: (ev) => void handlePresentationEventRef.current?.(ev),
     });
     playerRef.current = p;
     p.setMode(settings.mode || 'live');
@@ -220,13 +305,23 @@ export default function WallPage() {
   }, [wallItems, settings]);
 
   useEffect(() => {
+    const paired = readPairedSession();
+    playerRef.current?.updatePresentations(presentations, {
+      seenIds: paired ? new Set() : seenPresRef.current.values(),
+    });
+  }, [presentations]);
+
+  useEffect(() => {
     if (!manifest?.realtime?.key || !manifest?.realtime?.channel) return;
     return connectRealtime({
       key: manifest.realtime.key,
       channel: manifest.realtime.channel,
       onStateChange: (connected) => {
         setLive(connected);
-        if (connected) void syncChanges();
+        if (connected) {
+          void syncChanges();
+          void syncPresentations();
+        }
       },
       onMediaChange: (delta) => {
         setStore((prev) => {
@@ -241,8 +336,11 @@ export default function WallPage() {
       onWallCommand: (cmd) => {
         void executeRemoteCommand(cmd);
       },
+      onWallPresentations: () => {
+        void syncPresentations();
+      },
     });
-  }, [manifest?.realtime?.key, manifest?.realtime?.channel, syncChanges, executeRemoteCommand]);
+  }, [manifest?.realtime?.key, manifest?.realtime?.channel, syncChanges, syncPresentations, executeRemoteCommand]);
 
   // Delta fallback polling + online/visibility resync
   useEffect(() => {
@@ -328,9 +426,11 @@ export default function WallPage() {
   };
 
   const mode = settings.mode || 'live';
-  const currentItem = wallItems.find((x) => x.id === status.current && !x.hidden) || null;
-  const showMedia = mode === 'live' && Boolean(currentItem);
-  const isExclusive = Boolean(showMedia && currentItem?.wallOnly);
+  const activePresentation = mode === 'live' ? (status.presentation || null) : null;
+  const currentItem = !activePresentation ? (wallItems.find((x) => x.id === status.current && !x.hidden) || null) : null;
+  const showMedia = mode === 'live' && Boolean(currentItem || activePresentation);
+  const isPresentation = Boolean(activePresentation);
+  const isExclusive = Boolean(showMedia && !isPresentation && currentItem?.wallOnly);
   const eventInfo = manifest?.event ?? {title: 'Nossa celebração', honorees: []};
   const wallShowDate = eventInfo?.presentation?.wallShowDate !== false;
   const wallShowVenue = Boolean(eventInfo?.presentation?.wallShowVenue);
@@ -348,9 +448,9 @@ export default function WallPage() {
   return (
     <main className="wall-live-page" data-theme="royal-duo">
       <div className="wall-stage wall-live-stage" ref={stageRef}>
-        <div className={'wall-canvas' + (showMedia ? ' is-playing' : '') + (isExclusive ? ' is-exclusive-slide' : '')}>
+        <div className={'wall-canvas' + (showMedia ? ' is-playing' : '') + (isExclusive ? ' is-exclusive-slide' : '') + (isPresentation ? ' is-presentation-slide' : '')}>
           {!isExclusive && <Ornaments />}
-          {showMedia && !isExclusive && (
+          {showMedia && !isExclusive && !isPresentation && (
             <>
               <div className="wall-side-accent left" aria-hidden="true" />
               <div className="wall-side-accent right" aria-hidden="true" />
@@ -382,7 +482,7 @@ export default function WallPage() {
               )}
             </div>
           )}
-          {showMedia && !isExclusive && (
+          {showMedia && !isExclusive && !isPresentation && (
             <div className="wall-live-ribbon-wrap" aria-hidden="true">
               <span className="wall-ribbon-wing" />
               <div className="wall-live-ribbon" data-testid="wall-live-ribbon">

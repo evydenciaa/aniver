@@ -32,6 +32,7 @@ return Application::configure(basePath: dirname(__DIR__))
             'api/wall/heartbeat',
             'api/wall/playback',
             'api/wall/commands/*',
+            'api/wall/presentations/*',
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {

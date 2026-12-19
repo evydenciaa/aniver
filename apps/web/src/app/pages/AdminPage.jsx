@@ -7,6 +7,7 @@ import {AdminMediaGrid} from '../admin/AdminMediaGrid.jsx';
 import {DeleteMediaDialog} from '../admin/DeleteMediaDialog.jsx';
 import {AdminMediaModal} from '../admin/AdminMediaModal.jsx';
 import {AdminOpsPanel} from '../admin/AdminOpsPanel.jsx';
+import {AdminPresentationsPanel} from '../admin/AdminPresentationsPanel.jsx';
 import {AdminStatusStrip} from '../admin/AdminStatusStrip.jsx';
 import {AdminWallPanel} from '../admin/AdminWallPanel.jsx';
 import {applyEditorialReceipt, mergeAdminItems, replaceAdminItem} from '../admin/admin-media-store.js';
@@ -103,6 +104,8 @@ export default function AdminPage() {
   // Operational & section-specific states
   const [diag, setDiag] = useState(null);
   const [wallSnap, setWallSnap] = useState(null);
+  const [presentationsData, setPresentationsData] = useState(null);
+  const [presStateFilter, setPresStateFilter] = useState('active');
   const [branding, setBranding] = useState(null);
   const [waMessages, setWaMessages] = useState([]);
   const [waIntents, setWaIntents] = useState([]);
@@ -130,6 +133,7 @@ export default function AdminPage() {
   const sectionRef = useRef(section);
   const syncMediaIncrementalRef = useRef(null);
   const loadDiagnosticsRef = useRef(null);
+  const loadPresentationsRef = useRef(null);
   const toastTimerRef = useRef(null);
 
   itemsRef.current = items;
@@ -290,6 +294,16 @@ export default function AdminPage() {
     }
   }, [user]);
 
+  const loadPresentations = useCallback(async (signal) => {
+    if (!user) return;
+    try {
+      const res = await apiFetch(`/api/admin/wall/presentations?state=${encodeURIComponent(presStateFilter)}&limit=60`, {signal});
+      setPresentationsData(res);
+    } catch (e) {
+      if (e?.status === 401) setUser(null);
+    }
+  }, [user, presStateFilter]);
+
   const loadBranding = useCallback(async (signal) => {
     if (!user) return;
     try {
@@ -332,6 +346,7 @@ export default function AdminPage() {
   // Keep latest callbacks in refs so the persistent realtime socket does not reconnect on filter changes
   syncMediaIncrementalRef.current = syncMediaIncremental;
   loadDiagnosticsRef.current = loadDiagnostics;
+  loadPresentationsRef.current = loadPresentations;
 
   // Realtime multi-panel synchronization (immediate removal on permanent deletion + live editorial refresh)
   useEffect(() => {
@@ -382,6 +397,11 @@ export default function AdminPage() {
               }, 250);
             }
           },
+          onWallPresentations() {
+            if (sectionRef.current === 'wall') {
+              void loadPresentationsRef.current?.();
+            }
+          },
         });
       })
       .catch(() => {});
@@ -419,20 +439,24 @@ export default function AdminPage() {
     };
   }, [user, section, loadMediaInitial, syncMediaIncremental]);
 
-  // Section-scoped: Wall remote & Event branding
+  // Section-scoped: Wall remote, Interactive Presentations & Event branding
   useEffect(() => {
     if (!user || section !== 'wall') return;
     const ac = new AbortController();
     void loadWallSnapshot(ac.signal);
+    void loadPresentations(ac.signal);
     void loadBranding(ac.signal);
     const id = setInterval(() => {
-      if (document.visibilityState === 'visible') void loadWallSnapshot();
+      if (document.visibilityState === 'visible') {
+        void loadWallSnapshot();
+        void loadPresentations();
+      }
     }, 5000);
     return () => {
       ac.abort();
       clearInterval(id);
     };
-  }, [user, section, loadWallSnapshot, loadBranding]);
+  }, [user, section, loadWallSnapshot, loadPresentations, loadBranding]);
 
   // Section-scoped: WhatsApp & Audit Ops
   useEffect(() => {
@@ -787,6 +811,90 @@ export default function AdminPage() {
     }
   };
 
+  const createPresentation = async (payload) => {
+    try {
+      await apiFetch('/api/admin/wall/presentations', {
+        method: 'POST',
+        headers: {'Idempotency-Key': crypto.randomUUID()},
+        body: payload,
+      });
+      const wallMode = diag?.wall?.mode;
+      showToast(
+        wallMode && wallMode !== 'live'
+          ? 'Apresentação salva, mas o telão está fora do modo "Reproduzir".'
+          : payload.display_mode === 'show_now'
+            ? 'Exibindo apresentação agora no telão.'
+            : 'Apresentação colocada na fila para a próxima transição.'
+      );
+      void loadPresentations();
+      return true;
+    } catch (e) {
+      showToast(e?.status === 422 ? 'Verifique o texto, a duração (1–120 s) ou a foto selecionada.' : (e?.message || 'Erro ao criar apresentação.'));
+      return false;
+    }
+  };
+
+  const cancelPresentation = async (item) => {
+    try {
+      await apiFetch(`/api/admin/wall/presentations/${encodeURIComponent(item.id)}/cancel`, {
+        method: 'POST',
+        body: {expected_revision: item.revision},
+      });
+      showToast('Apresentação cancelada.');
+      void loadPresentations();
+    } catch (e) {
+      showToast(e?.status === 409 ? 'Apresentação atualizada por outro operador; recarregando.' : (e?.message || 'Erro ao cancelar apresentação.'));
+      void loadPresentations();
+    }
+  };
+
+  const requeuePresentation = async (item, displayMode = 'next_transition') => {
+    try {
+      await apiFetch(`/api/admin/wall/presentations/${encodeURIComponent(item.id)}/requeue`, {
+        method: 'POST',
+        headers: {'Idempotency-Key': crypto.randomUUID()},
+        body: {display_mode: displayMode},
+      });
+      showToast(displayMode === 'show_now' ? 'Reexibindo apresentação agora no telão.' : 'Apresentação reenviada para a próxima transição.');
+      void loadPresentations();
+    } catch (e) {
+      showToast(e?.status === 422 ? 'A foto desta apresentação não está mais visível/elegível.' : (e?.message || 'Erro ao reexibir apresentação.'));
+    }
+  };
+
+  const savePresentationSettings = async (patch) => {
+    try {
+      const res = await apiFetch('/api/admin/wall/presentations/settings', {
+        method: 'PATCH',
+        body: patch,
+      });
+      if (res?.settings) {
+        setPresentationsData((prev) => prev ? {...prev, settings: res.settings} : prev);
+      }
+      showToast('Configuração de apresentações WhatsApp salva.');
+      return true;
+    } catch (e) {
+      showToast(e?.status === 403 ? 'Somente administradores podem alterar essa configuração.' : (e?.message || 'Erro ao salvar configuração.'));
+      return false;
+    }
+  };
+
+  const syncPresentationIdentity = async () => {
+    try {
+      const res = await apiFetch('/api/admin/wall/presentations/sync-whatsapp-identity', {method: 'POST'});
+      if (res?.settings) {
+        setPresentationsData((prev) => prev ? {...prev, settings: res.settings} : prev);
+      }
+      showToast(
+        (res?.resolved_count ?? 0) > 0
+          ? `Identidade sincronizada (${res.resolved_count} LID verificado).`
+          : 'Sincronização concluída, mas o telefone autorizado não foi encontrado nos participantes do grupo.'
+      );
+    } catch (e) {
+      showToast(e?.status === 403 ? 'Somente administradores podem sincronizar.' : 'Não foi possível consultar a Evolution Go agora.');
+    }
+  };
+
   const logout = async () => {
     try { await apiFetch('/api/auth/logout', {method: 'POST'}); } catch {}
     setUser(null);
@@ -957,6 +1065,18 @@ export default function AdminPage() {
               onPatchWall={patchWall}
               onSendCommand={sendWallCmd}
               onPairWall={pairThisDeviceAsWall}
+            />
+            <AdminPresentationsPanel
+              isAdmin={user?.role === 'admin'}
+              data={presentationsData}
+              stateFilter={presStateFilter}
+              onStateFilterChange={setPresStateFilter}
+              onRefresh={loadPresentations}
+              onCreate={createPresentation}
+              onCancel={cancelPresentation}
+              onRequeue={requeuePresentation}
+              onSaveSettings={savePresentationSettings}
+              onSyncIdentity={syncPresentationIdentity}
             />
             <AdminBrandingPanel
               branding={branding}

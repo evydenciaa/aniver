@@ -68,7 +68,7 @@ class DispatchOutboxJob implements ShouldQueue
             $event = Event::query()->find((int) $row->event_id);
             $payload = json_decode((string) $row->payload, true) ?: [];
 
-            if ($event !== null && in_array($row->kind, ['media.changed', 'wall.settings', 'wall.command'], true)) {
+            if ($event !== null && in_array($row->kind, ['media.changed', 'wall.settings', 'wall.command', 'wall.presentations'], true)) {
                 event(new EventChangedBroadcast($event->slug, (string) $row->kind, $payload));
             }
 

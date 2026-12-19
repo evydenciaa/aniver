@@ -1,0 +1,62 @@
+# Central de Apresentações Interativas — ANIVER V19
+
+Módulo unificado para exibir avisos de texto (`text_notice`) e fotografias com legenda (`image_caption`) no telão Full HD (`1920×1080`), criados diretamente pelo `/admin` (sem dependência da Evolution Go) ou recebidos da conta WhatsApp própria explicitamente autorizada.
+
+## 1. Arquitetura e Fonte de Verdade
+- **PostgreSQL como fonte de verdade** (`migrations/2026_12_19_000011_create_wall_presentations_table.php`):
+  - `wall_presentations`: `id`, `public_id` (ULID), `event_id`, `kind` (`text_notice` | `image_caption`), `source` (`whatsapp` | `admin`), `visual_style` (`royal_gold` | `navy_velvet` | `wine_gala`), `display_mode` (`next_transition` | `show_now`), `priority`, `inbox_message_id`, `source_message_id`, `media_id` (`FK media`), `media_public_id`, `normalized_text`, `duration_seconds` (`1..120`, default `30`), `state` (`waiting_media` | `queued` | `displaying` | `completed` | `expired` | `cancelled`), `revision`, `actor_id`, `operation_id`, `expires_at`, `started_at`, `completed_at`, `cancelled_at`, `cancelled_reason`, `active_playback_id`, `displayed_by_session_id`, `actual_visible_ms`.
+  - Restrições únicas e integridade: `UNIQUE(event_id, source, source_message_id)` (parcial para WhatsApp), `UNIQUE(actor_id, operation_id)` (parcial para idempotência admin), `CHECK` em `kind`, `source`, `state`, `display_mode`, `visual_style`, `duration_seconds BETWEEN 1 AND 120` e `(kind = 'text_notice' AND media_id IS NULL) OR (kind = 'image_caption')`.
+  - `wall_presentation_playbacks`: confirmações idempotentes da TV pareada (`UNIQUE(playback_id, event_type)`), gravando `presentation_id`, `session_id`, `playback_id`, `event_type` (`started` | `completed` | `skipped` | `failed`) e `visible_ms`.
+  - `event_counters.last_presentation_rev`: revisão monotônica independente de `last_change_seq` / `public_version` da galeria.
+- **Zero conversão em mídia / zero FFmpeg ou libvips**: avisos de texto nunca entram em `media`, `media_variants`, `events.used_bytes` ou `/api/public/gallery/*`.
+- **Realtime sem vazamento de texto no canal compartilhado**: `DispatchOutboxJob` emite `wall.presentations` com payload estritamente de sinalização (`{presentation_rev, action, presentation_id, immediate}`), sem texto, legenda, remetente ou URL. O telão rebusca `GET /api/public/wall/presentations` com `ETag`/`If-None-Match` (`304 Not Modified`), mantendo `/api/public/gallery/*` e o cache da galeria mobile 100% isolados.
+
+## 2. Segurança WhatsApp (Fail-Closed, PN/LID e Anti-Race Outbound)
+- **Feature flag desligada por padrão**: `ANIVER_WALL_PRESENTATIONS_WHATSAPP_ENABLED=false` (e `events.theme_json.wall_presentations_whatsapp_enabled = false`). A regra global `own_text` permanece bloqueada quando a flag está inativa ou quando o remetente não casa com a conta autorizada.
+- **Validação estrita de remetente (`Contract::matchesAuthorizedSender`)**:
+  - Exige `IsFromMe=true` + instância e grupo allowlisted + evento `Message` (evento `SendMessage` é rejeitado explicitamente como `api_send_message_event`).
+  - Valida telefone configurado em `wall_presentations_whatsapp_phone` (comparando dígitos normalizados sem sufixo `:device`, com equivalência BR 12↔13 dígitos para o 9º dígito) OU `@lid` previamente resolvido via consulta somente leitura `POST /group/info` (`EvolutionGoClient::resolveAuthorizedLidsForPhone()`), armazenado em `events.theme_json.wall_presentations_authorized_lids` e cache Redis. Nunca confia apenas em `IsFromMe=true`.
+  - Conserva integralmente rejeições de outros grupos, `history`, edições, `view-once`, mensagens efêmeras, reações e controles.
+- **Anti-race de respostas automáticas outbound**:
+  - Confirmado no upstream `evolution-foundation/evolution-go` (`api-messages.md`, `send_service.go`, OpenAPI runtime `0.7.2` e binário `0.7.3`) que `/send/text` e `/send/media` aceitam campo customizado `"id"` (`whatsmeow.SendRequestExtra{ID}`).
+  - Antes da chamada HTTP ao provedor, `WhatsAppAdminController::reply()` e `PublisherService` geram e persistem um ID único (`ANV...`) em `reaction_intents.provider_message_id` e no body outbound. Se o webhook devolver eco próprio com esse ID, `PresentationService::isKnownOutboundMessageId()` bloqueia imediatamente, impedindo que respostas automáticas virem apresentações.
+
+## 3. Parser Único (`PresentationTextParser` / `presentation-parser.js`)
+- `5-Texto` → `5 s`; `10-Texto` → `10 s`; sem prefixo `<digitos>-` → `30 s`.
+- Faixa aceita: `1..120` segundos (`0-Texto` e `121-Texto` são rejeitados com `invalid_duration`).
+- Remove apenas o prefixo inicial de duração; preserva UTF-8, acentuação, emojis, espaços internos e quebras de linha.
+- Rejeita strings vazias, prefixos sem texto, UTF-8 inválido e textos acima de `360` caracteres (`mb_strlen`).
+
+## 4. Ciclo de Vida de `image_caption` e Moderação
+- Reaproveita `inbox_messages.caption` (já persistido pelo webhook) sem alterar o fluxo público da galeria — legendas de convidados continuam privadas ao `/admin`, e a legenda da conta autorizada só aparece no telão via `wall_presentations`, nunca em `/api/public/gallery/*`.
+- Ao receber foto da conta autorizada com legenda válida: cria `wall_presentations(kind='image_caption', state='waiting_media')` vinculada a `media_id`.
+- A promoção `waiting_media → queued` ocorre transacionalmente somente após a mídia ficar elegível e publicada (`PublisherService::publishIfEligible`, `EditorialService` em restauração/aprovação manual).
+- Quando a mídia vinculada é ocultada, rejeitada, falha no processamento (`ProcessMediaJob`) ou excluída permanentemente (`EditorialService`), todas as apresentações pendentes/ativas vinculadas são canceladas transacionalmente no mesmo commit e sinalizadas ao telão via outbox.
+- O endpoint `/api/public/wall/presentations` embute a projeção sanitizada `media` (`wall_1920`, `gallery_1600`, dimensões e tipo) para `image_caption`, garantindo exibição correta mesmo quando o acervo ultrapassa `500` itens no snapshot principal do telão.
+
+## 5. Slideshow, Prioridades, Anti-Starvation e TV Pareada
+- **Ordem de prioridade (`scheduler.js` / `slideshow.js`)**:
+  1. Comando manual `show_now` (mídia ou apresentação `display_mode='show_now'`).
+  2. Apresentações pendentes (`display_mode='next_transition'`) na próxima transição segura.
+  3. Mídias exclusivas do telão (`Só telão`) conforme `feature_interval`.
+  4. Rotação normal (`fresh` FIFO 3:1 `replay`).
+- **Não interrupção de vídeo**: apresentações `next_transition` aguardam o término natural do vídeo em reprodução; apenas `show_now` explícito preempta.
+- **Anti-starvation**: `MAX_CONSECUTIVE_PRESENTATIONS = 3` garante alternância com o acervo fotográfico quando há longas filas de avisos.
+- **Contabilização justa**: `text_notice` não incrementa `normalSince` (contador para `Só telão`); `image_caption` conta como `1` exibição normal e marca `media.id` em `played` para evitar repetição imediata como foto inédita.
+- **Renderização segura Full HD**: HTML/CSS nativo no tema Royal Duo (`royal_gold`, `navy_velvet`, `wine_gala`), tipografia adaptativa em 4 faixas, barra de progresso pelo tempo efetivamente visível (pausa congela o relógio), inserção estritamente via `textContent` (imune a XSS, sem interpretação de HTML e sem fontes externas).
+- **Confirmação da TV oficial pareada**:
+  - `POST /api/wall/presentations/{publicId}/started` e `POST /api/wall/presentations/{publicId}/completed` exigem Bearer token de sessão de TV pareada (`wall_player_sessions` ativa). Navegadores anônimos/não pareados recebem `401` e utilizam apenas ledger local em memória (`createSeenPresentationsLedger`) sem consumir a fila global no servidor.
+  - `ReconcilerService::runOnce()` expira apresentações vencidas (`expires_at`) e recupera apresentações presas em `displaying` sem progresso (`display_timeout`).
+
+## 6. Contratos HTTP
+- **Público (telão)**: `GET /api/public/wall/presentations` (`ETag/304`, inclui `presentation_rev`, `pending`, `active`, projeção sanitizada de imagem para `image_caption`).
+- **TV pareada (Bearer token)**:
+  - `POST /api/wall/presentations/{publicId}/started` (`playback_id`, `session_id`)
+  - `POST /api/wall/presentations/{publicId}/completed` (`playback_id`, `session_id`, `visible_ms`, `exit_reason`)
+- **Painel `/admin` (sessão + CSRF + RBAC)**:
+  - `GET /api/admin/wall/presentations` (`admin,operator`) — lista fila, histórico, contadores e configurações sanitizadas.
+  - `POST /api/admin/wall/presentations` (`admin,operator`, `Idempotency-Key`) — cria `text_notice` ou `image_caption` direto no ANIVER (independente da Evolution Go).
+  - `POST /api/admin/wall/presentations/{publicId}/cancel` (`admin,operator`)
+  - `POST /api/admin/wall/presentations/{publicId}/requeue` (`admin,operator`)
+  - `PATCH /api/admin/wall/presentations/settings` (`admin` apenas) — configura flag WhatsApp, telefone autorizado e padrão visual/expiração.
+  - `POST /api/admin/wall/presentations/sync-identity` (`admin` apenas) — sincroniza `@lid` via consulta somente leitura `POST /group/info`.
