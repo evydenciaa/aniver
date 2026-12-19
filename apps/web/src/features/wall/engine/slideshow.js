@@ -1,7 +1,8 @@
-import {choose, complete, initialState, skip} from './scheduler.js';
+import {choose, chooseNextPresentation, complete, completePresentation, initialState, skip} from './scheduler.js';
 import {assetKey} from './cache-policy.js';
 import {WallAssetCache} from './asset-cache.js';
 import {TIMING, computeSlideFit, eligibleItems, tickPhoto, videoStalled} from './playback-policy.js';
+import {computePresentationTypography} from '../presentation-parser.js';
 
 const DEFAULT_KEY = 'aniver-wall-preview-checkpoint-v7';
 const clock = () => performance.now();
@@ -25,6 +26,7 @@ function readCheckpoint(key, allowAnyId) {
         specialSeen: Array.isArray(s.specialSeen) && s.specialSeen.every((x) => typeof x === 'string') ? s.specialSeen.slice(-500) : init.specialSeen,
         specialRound: Number.isInteger(s.specialRound) && s.specialRound >= 0 ? s.specialRound : init.specialRound,
         specialSeed: Number.isInteger(s.specialSeed) && s.specialSeed >= 0 ? s.specialSeed : init.specialSeed,
+        presentationsSinceMedia: Number.isInteger(s.presentationsSinceMedia) && s.presentationsSinceMedia >= 0 ? s.presentationsSinceMedia : 0,
       };
     }
   } catch {}
@@ -37,10 +39,14 @@ export class Slideshow {
     this.onStatus = onStatus;
     this.checkpointKey = options.checkpointKey || DEFAULT_KEY;
     this.allowAnyId = Boolean(options.allowAnyId);
+    this.onPresentationEvent = typeof options.onPresentationEvent === 'function' ? options.onPresentationEvent : null;
     this.photoMs = Math.max(3000, Math.min(30000, (Number(options.photoSeconds) || 6) * 1000));
     this.cache = new WallAssetCache({scope: options.cacheScope || 'demo-v7'});
     this.state = readCheckpoint(this.checkpointKey, this.allowAnyId);
     this.items = [];
+    this.presentations = [];
+    this.seenPresentationIds = new Set();
+    this.completedLocalPresentationIds = new Set();
     this.interval = 10;
     this.slotOptions = {enabled:true,unit:"media"};
     this.failures = new Map();
@@ -50,6 +56,7 @@ export class Slideshow {
     this.pending = null;
     this.retiring = null;
     this.forcedMediaId = null;
+    this.forcedPresentationId = null;
     this.last = clock();
     this.due = true;
     this.dead = false;
@@ -65,7 +72,7 @@ export class Slideshow {
   }
 
   applyFit(s) {
-    if (!s || s.disposed || !this.host) return;
+    if (!s || s.disposed || !this.host || s.isPresentation) return;
     const node = s.node;
     if (s.item.wallOnly) {
       node.style.removeProperty('aspect-ratio');
@@ -106,18 +113,108 @@ export class Slideshow {
     this.save();
   }
 
-  update(items, interval, slotOptions = {enabled:true,unit:"media"}) {
-    this.slotOptions = slotOptions;
-    this.items = items;
-    this.interval = interval;
-    void this.cache.reconcile(items);
-    const valid = (s) => s && items.some((m) => !m.hidden && assetKey(m) === assetKey(s.item));
-    if (this.active && (!valid(this.active) || (slotOptions.enabled === false && this.active.item.wallOnly && !this.active.selection.forced))) {
+  allCacheableAssets() {
+    const presMedia = this.presentations
+      .filter((p) => p?.kind === 'image_caption' && p.media && !p.media.hidden)
+      .map((p) => ({...p.media, src: p.media.wallSrc || p.media.src}));
+    return [...this.items, ...presMedia];
+  }
+
+  isPresentationStillValid(s) {
+    if (!s?.isPresentation || !s.presentation?.id) return false;
+    const latest = this.presentations.find((p) => p.id === s.presentation.id && (p.state === 'queued' || p.state === 'displaying'));
+    if (!latest) return false;
+    if (latest.kind === 'image_caption') {
+      if (!latest.media || latest.media.hidden) return false;
+      const inItems = this.items.find((m) => m.id === latest.media.id);
+      if (inItems && inItems.hidden) return false;
+    }
+    return true;
+  }
+
+  effectiveSeenPresentations() {
+    const merged = new Set(this.seenPresentationIds);
+    for (const id of this.completedLocalPresentationIds) merged.add(id);
+    return merged;
+  }
+
+  updatePresentations(list, {seenIds} = {}) {
+    this.presentations = Array.isArray(list) ? list : [];
+    if (seenIds instanceof Set) {
+      this.seenPresentationIds = new Set(seenIds);
+    }
+    // Prune local completion cache for IDs no longer in server queue
+    const liveIds = new Set(this.presentations.map((p) => p?.id).filter(Boolean));
+    for (const id of [...this.completedLocalPresentationIds]) {
+      if (!liveIds.has(id)) this.completedLocalPresentationIds.delete(id);
+    }
+
+    void this.cache.reconcile(this.allCacheableAssets());
+
+    if (this.active?.isPresentation && !this.isPresentationStillValid(this.active)) {
       this.dispose(this.active);
       this.active = null;
       this.due = true;
     }
-    if (this.pending && (!valid(this.pending) || (slotOptions.enabled === false && this.pending.item.wallOnly && !this.pending.selection.forced))) {
+    if (this.pending?.isPresentation && !this.isPresentationStillValid(this.pending)) {
+      this.dispose(this.pending);
+      this.pending = null;
+    }
+    if (this.retiring?.isPresentation && !this.isPresentationStillValid(this.retiring)) {
+      this.dispose(this.retiring);
+      this.retiring = null;
+    }
+    if (this.forcedPresentationId && !this.presentations.some((p) => p.id === this.forcedPresentationId && (p.state === 'queued' || p.state === 'displaying'))) {
+      this.forcedPresentationId = null;
+    }
+
+    // Immediate show_now presentation interrupts current slide (even video or paused!)
+    const seen = this.effectiveSeenPresentations();
+    const immediate = this.presentations.find(
+      (p) =>
+        p &&
+        (p.state === 'queued' || p.state === 'displaying') &&
+        (p.displayMode === 'show_now' || Number(p.priority || 0) >= 10) &&
+        !seen.has(p.id) &&
+        (p.kind !== 'image_caption' || (p.media && !p.media.hidden))
+    );
+    if (this.mode === 'live' && immediate && this.active?.presentation?.id !== immediate.id) {
+      this.forcedPresentationId = immediate.id;
+      this.forcedMediaId = null;
+      if (this.retiring) {
+        this.dispose(this.retiring);
+        this.retiring = null;
+      }
+      if (this.pending && (!this.pending.isPresentation || this.pending.presentation.id !== immediate.id)) {
+        this.dispose(this.pending);
+        this.pending = null;
+      }
+      if (this.active && !this.due) {
+        this.active.node.pause?.();
+        this.due = true;
+      }
+    }
+
+    this.tick();
+    this.report(clock(), true);
+  }
+
+  update(items, interval, slotOptions = {enabled:true,unit:"media"}) {
+    this.slotOptions = slotOptions;
+    this.items = items;
+    this.interval = interval;
+    void this.cache.reconcile(this.allCacheableAssets());
+    const valid = (s) => {
+      if (!s) return false;
+      if (s.isPresentation) return this.isPresentationStillValid(s);
+      return items.some((m) => !m.hidden && assetKey(m) === assetKey(s.item));
+    };
+    if (this.active && (!valid(this.active) || (!this.active.isPresentation && slotOptions.enabled === false && this.active.item.wallOnly && !this.active.selection.forced))) {
+      this.dispose(this.active);
+      this.active = null;
+      this.due = true;
+    }
+    if (this.pending && (!valid(this.pending) || (!this.pending.isPresentation && slotOptions.enabled === false && this.pending.item.wallOnly && !this.pending.selection.forced))) {
       this.dispose(this.pending);
       this.pending = null;
     }
@@ -125,7 +222,7 @@ export class Slideshow {
       this.dispose(this.retiring);
       this.retiring = null;
     }
-    if (this.active) {
+    if (this.active && !this.active.isPresentation) {
       const latest = items.find((m) => m.id === this.active.item.id && !m.hidden);
       if (latest) {
         this.active.item = latest;
@@ -176,10 +273,25 @@ export class Slideshow {
   skipNow() {
     if (this.mode !== 'live') return;
     if (this.active && !this.due) {
-      this.state = skip(this.state, this.active.selection);
-      this.active.node.pause?.();
-      this.due = true;
-      this.save();
+      if (this.active.isPresentation) {
+        const s = this.active;
+        this.completedLocalPresentationIds.add(s.presentation.id);
+        if (!s.endedEmitted) {
+          s.endedEmitted = true;
+          this.onPresentationEvent?.({
+            type: 'skipped',
+            presentation: s.presentation,
+            playbackId: s.playbackId,
+            visibleMs: Math.round(s.visibleMs || 0),
+          });
+        }
+        this.due = true;
+      } else {
+        this.state = skip(this.state, this.active.selection);
+        this.active.node.pause?.();
+        this.due = true;
+        this.save();
+      }
     }
     this.tick();
   }
@@ -193,14 +305,15 @@ export class Slideshow {
     if (this.mode !== 'live' || typeof mediaId !== 'string' || !mediaId) return false;
     const item = this.items.find((m) => m.id === mediaId && !m.hidden);
     if (!item) return false;
-    if (this.active?.item.id === mediaId && !this.due) return true;
+    if (this.active && !this.active.isPresentation && this.active.item.id === mediaId && !this.due) return true;
+    this.forcedPresentationId = null;
     this.forcedMediaId = mediaId;
     this.failures.delete(mediaId);
     if (this.retiring) {
       this.dispose(this.retiring);
       this.retiring = null;
     }
-    if (this.pending && this.pending.item.id !== mediaId) {
+    if (this.pending && (this.pending.isPresentation || this.pending.item.id !== mediaId)) {
       this.dispose(this.pending);
       this.pending = null;
     }
@@ -241,6 +354,10 @@ export class Slideshow {
     s.disposed = true;
     s.node.removeAttribute('data-testid');
     s.node.removeAttribute('data-media-id');
+    s.node.removeAttribute('data-presentation-id');
+    if (s.imgNode) {
+      s.imgNode.removeAttribute('src');
+    }
     s.node.pause?.();
     s.node.removeAttribute('src');
     if (s.node.tagName === 'VIDEO') s.node.load();
@@ -250,6 +367,31 @@ export class Slideshow {
 
   fail(s) {
     if (!s || s.disposed) return;
+    if (s.isPresentation) {
+      this.completedLocalPresentationIds.add(s.presentation.id);
+      if (this.forcedPresentationId === s.presentation.id) {
+        this.forcedPresentationId = null;
+      }
+      if (!s.endedEmitted) {
+        s.endedEmitted = true;
+        this.onPresentationEvent?.({
+          type: 'failed',
+          presentation: s.presentation,
+          playbackId: s.playbackId || this.makePlaybackId(),
+          visibleMs: Math.round(s.visibleMs || 0),
+        });
+      }
+      this.skips++;
+      if (s === this.active) {
+        this.active = null;
+        this.due = true;
+      }
+      if (s === this.pending) {
+        this.pending = null;
+      }
+      this.dispose(s);
+      return;
+    }
     this.failures.set(s.item.id, clock() + TIMING.cooldownMs);
     this.skips++;
     if (s === this.active) {
@@ -268,7 +410,146 @@ export class Slideshow {
     this.dispose(s);
   }
 
+  makePlaybackId() {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return 'pb-' + crypto.randomUUID();
+    }
+    return 'pb-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+  }
+
+  preparePresentation(selection) {
+    const p = selection.presentation;
+    if (!p) return;
+    const style = ['royal_gold', 'navy_velvet', 'wine_gala'].includes(p.visualStyle) ? p.visualStyle : 'royal_gold';
+    const {sizeTier} = computePresentationTypography(p.text, p.kind);
+    const totalMs = Math.max(1000, Math.min(120000, (Number(p.durationSeconds) || 30) * 1000));
+
+    const section = document.createElement('section');
+    section.className = `wall-buffer-layer wall-pres-layer ${p.kind === 'image_caption' ? 'wall-pres-image-caption' : 'wall-pres-text'} is-style-${style}`;
+    section.dataset.size = sizeTier;
+    section.dataset.presentationKind = p.kind;
+    section.dataset.presentationStyle = style;
+    section.setAttribute('aria-live', 'polite');
+
+    const progressTrack = document.createElement('div');
+    progressTrack.className = 'wall-pres-progress';
+    progressTrack.setAttribute('aria-hidden', 'true');
+    const progressFill = document.createElement('div');
+    progressFill.className = 'wall-pres-progress-fill';
+    progressFill.style.transform = 'scaleX(0)';
+    progressTrack.appendChild(progressFill);
+
+    let imgNode = null;
+    if (p.kind === 'image_caption') {
+      const photoStage = document.createElement('div');
+      photoStage.className = 'wall-pres-photo-stage';
+      imgNode = document.createElement('img');
+      imgNode.className = 'wall-pres-photo';
+      imgNode.alt = '';
+      imgNode.decoding = 'async';
+      photoStage.appendChild(imgNode);
+
+      const captionBar = document.createElement('div');
+      captionBar.className = 'wall-pres-caption-bar';
+      const bodyEl = document.createElement('p');
+      bodyEl.className = 'wall-pres-caption-text';
+      bodyEl.setAttribute('data-testid', 'wall-presentation-text');
+      // STRICT XSS SAFETY: exclusively textContent, never innerHTML
+      bodyEl.textContent = String(p.text ?? '');
+      captionBar.appendChild(bodyEl);
+      captionBar.appendChild(progressTrack);
+
+      section.appendChild(photoStage);
+      section.appendChild(captionBar);
+    } else {
+      const card = document.createElement('div');
+      card.className = 'wall-pres-card';
+      const ornTop = document.createElement('div');
+      ornTop.className = 'wall-pres-orn-top';
+      ornTop.setAttribute('aria-hidden', 'true');
+      const bodyEl = document.createElement('p');
+      bodyEl.className = 'wall-pres-body';
+      bodyEl.setAttribute('data-testid', 'wall-presentation-text');
+      // STRICT XSS SAFETY: exclusively textContent, never innerHTML
+      bodyEl.textContent = String(p.text ?? '');
+      card.appendChild(ornTop);
+      card.appendChild(bodyEl);
+      card.appendChild(progressTrack);
+      section.appendChild(card);
+    }
+
+    const mediaAsset = p.kind === 'image_caption' && p.media
+      ? {...p.media, src: p.media.wallSrc || p.media.src}
+      : null;
+
+    const s = {
+      isPresentation: true,
+      presentation: p,
+      item: mediaAsset,
+      selection,
+      node: section,
+      imgNode,
+      progressFill,
+      playbackId: this.makePlaybackId(),
+      startedEmitted: false,
+      endedEmitted: false,
+      ready: p.kind === 'text_notice',
+      firstFrame: p.kind === 'text_notice',
+      starting: false,
+      ended: false,
+      error: false,
+      disposed: false,
+      lease: null,
+      created: clock(),
+      totalMs,
+      remaining: totalMs,
+      visibleMs: 0,
+      lastProgress: clock(),
+      lastTime: 0,
+    };
+
+    if (p.kind === 'image_caption' && imgNode && mediaAsset) {
+      imgNode.addEventListener('load', async () => {
+        try {
+          if (imgNode.decode) await imgNode.decode();
+          if (!s.disposed) {
+            s.ready = true;
+            if (this.due || s.selection?.forced) this.tick();
+          }
+        } catch {
+          if (!s.disposed) s.error = true;
+        }
+      });
+      imgNode.addEventListener('error', () => {
+        if (!s.disposed) s.error = true;
+      });
+      this.host.appendChild(section);
+      this.pending = s;
+      void this.cache
+        .load(mediaAsset)
+        .then((lease) => {
+          if (s.disposed || this.dead) {
+            lease.release();
+            return;
+          }
+          s.lease = lease;
+          imgNode.src = lease.src;
+        })
+        .catch(() => {
+          if (!s.disposed) s.error = true;
+        });
+      return;
+    }
+
+    this.host.appendChild(section);
+    this.pending = s;
+  }
+
   prepare(selection) {
+    if (selection?.kind === 'presentation') {
+      this.preparePresentation(selection);
+      return;
+    }
     const item = this.items.find((x) => x.id === selection.id && !x.hidden);
     if (!item) return;
     const node = document.createElement(item.type === 'video' ? 'video' : 'img');
@@ -370,19 +651,42 @@ export class Slideshow {
     this.pending = null;
     this.active = s;
     this.due = false;
-    if (s.selection?.forced && this.forcedMediaId === s.item.id) {
-      this.forcedMediaId = null;
-    }
-    s.lastProgress = now;
-    s.lastTime = s.node.currentTime ?? 0;
-    this.applyFit(s);
-    s.node.setAttribute('data-testid', 'wall-current-media');
-    s.node.setAttribute('data-media-id', s.item.id);
-    void s.node.offsetWidth;
-    s.node.classList.add('is-visible');
-    if (s.selection.kind === 'featured' || Boolean(s.item.featured)) {
-      s.node.classList.add('is-featured');
-      if (s.item.wallOnly) s.node.classList.add('is-exclusive');
+    if (s.isPresentation) {
+      if (this.forcedPresentationId === s.presentation.id) {
+        this.forcedPresentationId = null;
+      }
+      s.lastProgress = now;
+      s.node.setAttribute('data-testid', 'wall-current-presentation');
+      s.node.setAttribute('data-presentation-id', s.presentation.id);
+      if (s.item?.id) {
+        s.node.setAttribute('data-media-id', s.item.id);
+      }
+      void s.node.offsetWidth;
+      s.node.classList.add('is-visible');
+      if (!s.startedEmitted) {
+        s.startedEmitted = true;
+        this.onPresentationEvent?.({
+          type: 'started',
+          presentation: s.presentation,
+          playbackId: s.playbackId,
+          visibleMs: 0,
+        });
+      }
+    } else {
+      if (s.selection?.forced && this.forcedMediaId === s.item.id) {
+        this.forcedMediaId = null;
+      }
+      s.lastProgress = now;
+      s.lastTime = s.node.currentTime ?? 0;
+      this.applyFit(s);
+      s.node.setAttribute('data-testid', 'wall-current-media');
+      s.node.setAttribute('data-media-id', s.item.id);
+      void s.node.offsetWidth;
+      s.node.classList.add('is-visible');
+      if (s.selection.kind === 'featured' || Boolean(s.item.featured)) {
+        s.node.classList.add('is-featured');
+        if (s.item.wallOnly) s.node.classList.add('is-exclusive');
+      }
     }
     if (old) {
       old.node.removeAttribute('data-testid');
@@ -398,10 +702,46 @@ export class Slideshow {
 
   finish(s) {
     if (this.active !== s || this.due) return;
+    if (s.isPresentation) {
+      this.state = completePresentation(this.state, s.presentation, this.items, this.interval, this.slotOptions);
+      this.save();
+      this.completedLocalPresentationIds.add(s.presentation.id);
+      this.due = true;
+      if (!s.endedEmitted) {
+        s.endedEmitted = true;
+        this.onPresentationEvent?.({
+          type: 'completed',
+          presentation: s.presentation,
+          playbackId: s.playbackId,
+          visibleMs: Math.round(s.visibleMs || s.totalMs || 0),
+        });
+      }
+      return;
+    }
     this.state = complete(this.state, s.selection, this.items, this.interval, this.slotOptions);
     this.save();
     s.node.pause?.();
     this.due = true;
+  }
+
+  selectNextTarget(eligible, state) {
+    // 1. Explicit media show_now
+    if (this.forcedMediaId) {
+      const forcedItem = this.items.find((x) => x.id === this.forcedMediaId && !x.hidden);
+      if (forcedItem) {
+        return {id: forcedItem.id, kind: forcedItem.featured ? 'featured' : 'normal', seq: forcedItem.seq, forced: true};
+      }
+      this.forcedMediaId = null;
+    }
+    // 2. Explicit show_now presentation or queued presentation (with anti-starvation cap)
+    const seen = this.effectiveSeenPresentations();
+    if (this.active?.isPresentation && !this.due) {
+      seen.add(this.active.presentation.id);
+    }
+    const nextPres = chooseNextPresentation(this.presentations, state, eligible.length, seen);
+    if (nextPres) return nextPres;
+    // 3 & 4. Periodic exclusive slot or normal rotation
+    return choose(eligible, state, this.interval, this.slotOptions);
   }
 
   tick() {
@@ -419,7 +759,7 @@ export class Slideshow {
     }
     const tabVisible = typeof document === 'undefined' || document.visibilityState !== 'hidden';
     const running = !this.paused && tabVisible;
-    const forcedActive = Boolean(this.forcedMediaId && tabVisible);
+    const forcedActive = Boolean((this.forcedMediaId || this.forcedPresentationId) && tabVisible);
     if (running && !this.wasRunning) {
       if (this.active) this.active.lastProgress = now;
       if (this.pending) {
@@ -429,15 +769,23 @@ export class Slideshow {
     }
     this.wasRunning = running;
     if (!running && !forcedActive) {
-      if (this.active?.node.tagName === 'VIDEO') this.active.node.pause();
-      if (this.pending?.starting) this.pending.node.pause?.();
+      if (this.active && !this.active.isPresentation && this.active.node.tagName === 'VIDEO') this.active.node.pause();
+      if (this.pending && !this.pending.isPresentation && this.pending.starting) this.pending.node.pause?.();
       this.report(now);
       return;
     }
     if (running && this.active && !this.due) {
       const s = this.active;
       if (s.error) this.fail(s);
-      else if (s.item.type === 'image') {
+      else if (s.isPresentation) {
+        s.remaining = tickPhoto(s.remaining, delta, true);
+        s.visibleMs += delta;
+        if (s.progressFill && s.totalMs > 0) {
+          const ratio = Math.max(0, Math.min(1, 1 - s.remaining / s.totalMs));
+          s.progressFill.style.transform = `scaleX(${ratio.toFixed(4)})`;
+        }
+        if (s.remaining === 0) this.finish(s);
+      } else if (s.item.type === 'image') {
         s.remaining = tickPhoto(s.remaining, delta, true);
         if (s.remaining === 0) this.finish(s);
       } else {
@@ -451,14 +799,12 @@ export class Slideshow {
       }
     }
     const eligible = eligibleItems(this.items, this.failures, now);
-    const forcedItem = this.forcedMediaId ? this.items.find((x) => x.id === this.forcedMediaId && !x.hidden) : null;
-    if (this.forcedMediaId && !forcedItem) {
-      this.forcedMediaId = null;
-    }
-    const predicted = this.active && !this.due ? complete(this.state, this.active.selection, this.items, this.interval, this.slotOptions) : this.state;
-    const target = forcedItem
-      ? {id: forcedItem.id, kind: forcedItem.featured ? 'featured' : 'normal', seq: forcedItem.seq, forced: true}
-      : choose(eligible, predicted, this.interval, this.slotOptions);
+    const predicted = this.active && !this.due
+      ? (this.active.isPresentation
+        ? completePresentation(this.state, this.active.presentation, this.items, this.interval, this.slotOptions)
+        : complete(this.state, this.active.selection, this.items, this.interval, this.slotOptions))
+      : this.state;
+    const target = this.selectNextTarget(eligible, predicted);
     if (this.pending && (!target || this.pending.selection.id !== target.id || this.pending.selection.kind !== target.kind)) {
       this.dispose(this.pending);
       this.pending = null;
@@ -468,14 +814,14 @@ export class Slideshow {
       if (
         s.error ||
         (!s.ready && now - s.created >= TIMING.startupMs) ||
-        (s.starting && !s.firstFrame && now - s.startedAt >= TIMING.startupMs)
+        (!s.isPresentation && s.starting && !s.firstFrame && now - s.startedAt >= TIMING.startupMs)
       ) {
-        if (s.selection?.forced && this.forcedMediaId === s.item.id) {
+        if (!s.isPresentation && s.selection?.forced && this.forcedMediaId === s.item.id) {
           this.forcedMediaId = null;
         }
         this.fail(s);
       } else if (this.due && s.ready) {
-        if (s.item.type === 'image') this.promote(s, now);
+        if (s.isPresentation || s.item.type === 'image') this.promote(s, now);
         else {
           if (!s.starting) {
             s.starting = true;
@@ -488,12 +834,19 @@ export class Slideshow {
     }
     if (!this.pending && !this.retiring) {
       const pool = eligibleItems(this.items, this.failures, now);
-      const nextForced = this.forcedMediaId ? this.items.find((x) => x.id === this.forcedMediaId && !x.hidden) : null;
-      const projected = this.active && !this.due ? complete(this.state, this.active.selection, this.items, this.interval, this.slotOptions) : this.state;
-      const next = nextForced
-        ? {id: nextForced.id, kind: nextForced.featured ? 'featured' : 'normal', seq: nextForced.seq, forced: true}
-        : choose(pool, projected, this.interval, this.slotOptions);
-      if (next) this.prepare(next);
+      const projected = this.active && !this.due
+        ? (this.active.isPresentation
+          ? completePresentation(this.state, this.active.presentation, this.items, this.interval, this.slotOptions)
+          : complete(this.state, this.active.selection, this.items, this.interval, this.slotOptions))
+        : this.state;
+      const next = this.selectNextTarget(pool, projected);
+      if (next) {
+        this.prepare(next);
+        // text_notice is synchronously ready; promote immediately if stage is already due!
+        if (this.due && this.pending?.isPresentation && this.pending.ready) {
+          this.promote(this.pending, now);
+        }
+      }
     }
     this.report(now);
   }
@@ -501,10 +854,12 @@ export class Slideshow {
   report(now, force = false) {
     if (!force && now - this.lastReport < 500) return;
     this.lastReport = now;
+    const activePres = this.active?.isPresentation ? this.active.presentation : null;
     this.onStatus({
-      current: this.active?.item.id ?? null,
-      featured: Boolean(this.active?.selection.kind === 'featured' || this.active?.item.featured),
-      next: this.pending?.item.id ?? null,
+      current: this.active && !this.active.isPresentation ? this.active.item.id : (activePres?.media?.id ?? null),
+      presentation: activePres,
+      featured: Boolean(!activePres && (this.active?.selection.kind === 'featured' || this.active?.item?.featured)),
+      next: this.pending ? (this.pending.isPresentation ? this.pending.presentation.id : this.pending.item.id) : null,
       ready: !!this.pending?.ready,
       skips: this.skips,
       cache: {...this.cache.metrics},

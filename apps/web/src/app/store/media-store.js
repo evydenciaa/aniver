@@ -124,7 +124,7 @@ export function toVisibleList(state) {
  * Lightweight native WebSocket client speaking Laravel Reverb / Pusher protocol 7.
  * Zero third-party WebSocket SDK dependencies.
  */
-export function connectRealtime({key, channel, onMediaChange, onWallSettings, onWallCommand, onStateChange}) {
+export function connectRealtime({key, channel, onMediaChange, onWallSettings, onWallCommand, onWallPresentations, onStateChange}) {
   if (!key || !channel || typeof WebSocket === 'undefined') {
     onStateChange?.(false);
     return () => {};
@@ -181,6 +181,8 @@ export function connectRealtime({key, channel, onMediaChange, onWallSettings, on
         onWallSettings?.(data);
       } else if (event === 'wall.command') {
         onWallCommand?.(data);
+      } else if (event === 'wall.presentations') {
+        onWallPresentations?.(data);
       }
     };
 
@@ -357,5 +359,48 @@ export function shouldAcceptWallCommand(cmd, paired) {
     return false;
   }
   return true;
+}
+
+/**
+ * Local bounded seen-presentation ledger for UNPAIRED /tela browsers.
+ * Ensures unpaired screens display each queued presentation once locally without mutating server state.
+ */
+export function createSeenPresentationsLedger(storage = null, storageKey = 'aniver_wall_seen_pres_v1', maxEntries = 200) {
+  const seen = new Set();
+  if (storage) {
+    try {
+      const raw = JSON.parse(storage.getItem(storageKey) || '[]');
+      if (Array.isArray(raw)) {
+        for (const id of raw) {
+          if (typeof id === 'string' && id) seen.add(id);
+        }
+      }
+    } catch {}
+  }
+
+  const persist = () => {
+    if (!storage) return;
+    try {
+      while (seen.size > maxEntries) {
+        const oldest = seen.values().next().value;
+        seen.delete(oldest);
+      }
+      storage.setItem(storageKey, JSON.stringify([...seen]));
+    } catch {}
+  };
+
+  return {
+    has(id) {
+      return typeof id === 'string' && seen.has(id);
+    },
+    mark(id) {
+      if (typeof id !== 'string' || !id) return;
+      seen.add(id);
+      persist();
+    },
+    values() {
+      return new Set(seen);
+    },
+  };
 }
 
