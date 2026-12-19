@@ -75,7 +75,6 @@ export default function WallPage() {
   const syncPresentationsRef = useRef(null);
   const flushConfirmationsRef = useRef(null);
   const executeRemoteCommandRef = useRef(null);
-  const handlePresentationEventRef = useRef(null);
   const pendingShowNowRef = useRef(null); // { mediaId, expiresAt }
   watermarkRef.current = store.watermark;
   statusRef.current = status;
@@ -98,6 +97,10 @@ export default function WallPage() {
     flushInFlightRef.current = true;
     try {
       for (const rec of queue) {
+        if (rec.sessionId !== Number(paired.session_id)) {
+          officialLedgerRef.current.ackConfirmation(rec.presentationId, rec.playbackId);
+          continue;
+        }
         const endpoint = `/api/wall/presentations/${encodeURIComponent(rec.presentationId)}/completed`;
         const body = {
           playback_id: rec.playbackId,
@@ -148,7 +151,10 @@ export default function WallPage() {
     try {
       do {
         presSyncRerunRef.current = false;
-        const res = await apiFetch('/api/public/wall/presentations');
+        const res = await apiFetch('/api/public/wall/presentations', {
+          headers: {Authorization: `Bearer ${paired.session_token}`},
+        });
+        if (readPairedSession()?.session_token !== paired.session_token) return;
         const nextRev = Number(res.presentation_rev) || 0;
         if (nextRev >= presentationRevRef.current) {
           presentationRevRef.current = nextRev;
@@ -170,75 +176,68 @@ export default function WallPage() {
 
   syncPresentationsRef.current = syncPresentations;
 
-  const handlePresentationEvent = useCallback(async ({type, reason, presentation, playbackId, visibleMs, metrics}) => {
-    if (!presentation?.id || !playbackId) return;
+  const authorizePresentation = useCallback(async ({presentation, playbackId, cacheHit}) => {
     const paired = readPairedSession();
-    // Strictly paired official TV only: unpaired screens never mutate presentation state
-    if (!paired?.session_token) {
-      playerRef.current?.cancelActivePresentation?.(presentation.id);
-      return;
-    }
-
+    if (!paired) return false;
     const ledger = officialLedgerRef.current;
+    if (!(await ledger.claimTabAtomic(presentation.id, TAB_ID))) return false;
 
-    if (type === 'started') {
-      // Multi-tab guard in the same TV browser: only one tab may claim & display each presentation ID.
-      // Claim is serialized via Web Locks so simultaneous promotion yields exactly ONE winner.
-      if (!(await ledger.claimTabAtomic(presentation.id, TAB_ID))) {
-        playerRef.current?.cancelActivePresentation?.(presentation.id);
-        return;
-      }
-      ledger.recordStarted({
-        presentationId: presentation.id,
-        playbackId,
-        sessionId: paired.session_id,
-        tabId: TAB_ID,
-        durationSeconds: presentation.durationSeconds,
-      });
-      try {
-        bcRef.current?.postMessage({kind: 'pres_claim', presentationId: presentation.id, tabId: TAB_ID});
-      } catch {}
-
-      const endpoint = `/api/wall/presentations/${encodeURIComponent(presentation.id)}/started`;
-      const body = {
-        playback_id: playbackId,
-        ...(metrics ? {metrics} : {}),
-      };
+    let accepted = false;
+    try {
       for (let attempt = 0; attempt < 2; attempt++) {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 2500);
         try {
-          const resp = await fetch(endpoint, {
+          const resp = await fetch(`/api/wall/presentations/${encodeURIComponent(presentation.id)}/started`, {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
+              'Accept': 'application/json',
               'Authorization': `Bearer ${paired.session_token}`,
             },
-            body: JSON.stringify(body),
+            body: JSON.stringify({playback_id: playbackId, metrics: {cache_hit: cacheHit}}),
+            signal: controller.signal,
           });
           if (resp.ok) {
-            const j = await resp.json().catch(() => null);
-            if (j && j.accepted === false) {
-              ledger.markFinished(presentation.id);
-              playerRef.current?.cancelActivePresentation?.(presentation.id);
-              void syncPresentationsRef.current?.();
-            }
-            return;
+            const result = await resp.json();
+            if (result?.accepted !== true || result.state !== 'displaying' ||
+                readPairedSession()?.session_token !== paired.session_token) return false;
+            ledger.recordStarted({
+              presentationId: presentation.id,
+              playbackId,
+              sessionId: paired.session_id,
+              tabId: TAB_ID,
+              durationSeconds: presentation.durationSeconds,
+            });
+            accepted = true;
+            try {
+              bcRef.current?.postMessage({kind: 'pres_claim', presentationId: presentation.id, tabId: TAB_ID});
+            } catch {}
+            return true;
           }
-          if (resp.status === 409 || resp.status === 404) {
-            // Another official session or tab owns/terminated this notice -> stop locally immediately!
-            ledger.markFinished(presentation.id);
-            playerRef.current?.cancelActivePresentation?.(presentation.id);
-            void syncPresentationsRef.current?.();
-            return;
-          }
-          if (resp.status >= 400 && resp.status < 500) return;
-        } catch {}
-        await new Promise((r) => setTimeout(r, 350));
+          if (resp.status >= 400 && resp.status < 500) return false;
+        } catch {
+          // The same playback ID can recover a committed request whose response was lost.
+        } finally {
+          clearTimeout(timeout);
+        }
       }
+      return false;
+    } finally {
+      if (!accepted) ledger.releaseTab(presentation.id, TAB_ID);
+      void syncPresentationsRef.current?.();
+    }
+  }, []);
+
+  const handlePresentationEvent = useCallback(async ({type, reason, presentation, playbackId, visibleMs, metrics}) => {
+    if (type === 'started') return;
+    const paired = readPairedSession();
+    if (!paired || !presentation?.id || !playbackId) return;
+    const ledger = officialLedgerRef.current;
+    if (type === 'revoked') {
+      ledger.markFinished(presentation.id, playbackId);
       return;
     }
-
-    // Terminal playback event (completed, skipped, interrupted, failed):
-    // Persist durably in localStorage BEFORE network POST so refresh or transient network outage NEVER loses confirmation!
     ledger.enqueueConfirmation({
       presentationId: presentation.id,
       playbackId,
@@ -254,8 +253,6 @@ export default function WallPage() {
     await flushConfirmationsRef.current?.();
   }, []);
 
-  handlePresentationEventRef.current = handlePresentationEvent;
-
   const loadState = useCallback(async () => {
     try {
       const [m, st] = await Promise.all([
@@ -269,20 +266,8 @@ export default function WallPage() {
       playerRef.current?.seedExisting(st.items ?? []);
       setStore((prev) => applySnapshot(prev, st.items ?? [], st.watermark, {replace: true}));
 
-      const paired = readPairedSession();
-      if (paired?.session_token) {
-        const showTimer = Boolean(m?.event?.presentation?.wallPresentationShowTimer);
-        const showProgress = Boolean(m?.event?.presentation?.wallPresentationShowProgress);
-        if (Array.isArray(st.presentations)) {
-          presentationRevRef.current = Math.max(presentationRevRef.current, Number(st.presentation_rev) || 0);
-          setPresentationsState({
-            items: st.presentations,
-            displaying: Array.isArray(st.displaying_presentations) ? st.displaying_presentations : [],
-            displayOptions: {showTimer, showProgress},
-          });
-        } else {
-          void syncPresentations();
-        }
+      if (readPairedSession()) {
+        void syncPresentations();
         void flushConfirmationsRef.current?.();
       }
     } catch {}
@@ -455,7 +440,8 @@ export default function WallPage() {
       photoSeconds: settings.photo_seconds,
       showPresentationTimer: false,
       showPresentationProgress: false,
-      onPresentationEvent: (ev) => void handlePresentationEventRef.current?.(ev),
+      authorizePresentation,
+      onPresentationEvent: (ev) => void handlePresentationEvent(ev),
     });
     playerRef.current = p;
     p.setMode(settings.mode || 'live');
@@ -464,7 +450,7 @@ export default function WallPage() {
       p.destroy();
       playerRef.current = null;
     };
-  }, []);
+  }, [authorizePresentation, handlePresentationEvent]);
 
   useEffect(() => {
     playerRef.current?.setPhotoSeconds(settings.photo_seconds || 6);

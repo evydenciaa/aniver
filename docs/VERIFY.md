@@ -390,4 +390,10 @@ Node v22.16.0 em cópias locais de blobs verificadas via git hash-object: schedu
 
 ### Testes Executados (25 Cenários Obrigatórios)
 - Local: `verify-foundation.py` OK (`30` arquivos, `10` skills), `contract-test.php` **`29/29` PASS**, `npm test` **`64/64` PASS** (incl. `slideshow-v19-2.test.mjs`), Vite build (`3,97 s`), `test:e2e:preview` **`8/8` PASS** (Chromium + WebKit) e `verify-release.py --mode preview` **PASS**.
-- CI Linux completo (PostgreSQL 16 + Redis 7 + Docker + Playwright produção, incl. `testV192OneShotOwnershipInterruptedNeverRequeuesOutOfOrderAndAuditTelemetry` e novos cenários de não-repetição após reload, retry de `/completed` após `503`, duas abas exclusivas e `show_now` sob pausa): ver PR #8.
+- CI do `abd6014` confirmado no [run 50519939017](https://github.com/evydenciaa/aniver/actions/runs/50519939017). Os cinco jobs passaram. O E2E em stack descartável contou `12/12` nas duas execuções, incluindo o gate de release com E11 e E12. Esse teste de duas abas media a quantidade visível depois da disputa. A revisão do código confirmou que ambas podiam chegar à promoção antes da autorização.
+
+### Continuação da auditoria
+
+- Testes locais com a nova admissão prévia. `verify-foundation.py` passou com 30 arquivos e 10 skills. Node `66/66`, PHPUnit Unit `8/8` com 65 asserções, contrato Evolution Go `29/29`, Playwright preview `8/8` em Chromium e WebKit e build Vite passaram. O novo teste unitário segura a admissão, entrega a revisão de `displaying` antes da resposta e verifica que não há pintura durante a espera. Aceitação tardia após revogação produz interrupção com `0 ms`.
+- O gate `verify-release.py --mode production` local chegou ao E2E e bloqueou pela ausência de stack descartável de PostgreSQL, Redis, Nginx e workers no Windows. O E2E acrescentado retém a resposta de admissão após o commit no banco, confere zero abas visíveis, simula perda da resposta e verifica a retentativa com o mesmo playback e uma única aba visível. A validação com banco e navegadores precisa passar no CI deste checkout.
+- A validação visual de três resoluções e o comparativo de ticks acima são históricos. Aferição na TV física, soak de oito horas, ensaio com WhatsApp autorizado e homologação do par API/gateway continuam pendentes. O inventário de produção citado acima é histórico.

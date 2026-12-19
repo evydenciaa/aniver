@@ -2219,7 +2219,7 @@ final class PostgreSqlIntegrationTest extends TestCase
                 ],
             ], ['X-Webhook-Secret' => 'wh-secret-e2e'])->assertOk();
         }
-        $pubQueue = $this->getJson('/api/public/wall/presentations')->assertOk()->json('items');
+        $pubQueue = $this->getJson('/api/public/wall/presentations', $this->pairOfficialWall())->assertOk()->json('items');
         self::assertCount(10, $pubQueue);
         self::assertSame(10, $pubQueue[0]['durationSeconds']);
         self::assertSame('Aviso sequencial #10', $pubQueue[9]['text']);
@@ -2252,13 +2252,14 @@ final class PostgreSqlIntegrationTest extends TestCase
         self::assertNotNull($pres1);
         self::assertSame('waiting_media', $pres1->state);
         self::assertSame(8, (int) $pres1->duration_seconds);
-        self::assertSame([], $this->getJson('/api/public/wall/presentations')->assertOk()->json('items'));
+        $wallHeaders = $this->pairOfficialWall();
+        self::assertSame([], $this->getJson('/api/public/wall/presentations', $wallHeaders)->assertOk()->json('items'));
 
         // Manual approve via EditorialService promotes waiting_media -> queued!
         $this->actingAs($this->admin)->postJson('/api/admin/media/'.$media1->public_id.'/approve', ['expected_revision' => 0])->assertOk();
         self::assertSame('queued', DB::table('wall_presentations')->where('id', $pres1->id)->value('state'));
 
-        $queueAfterApprove = $this->getJson('/api/public/wall/presentations')->assertOk()->json('items');
+        $queueAfterApprove = $this->getJson('/api/public/wall/presentations', $wallHeaders)->assertOk()->json('items');
         self::assertCount(1, $queueAfterApprove);
         self::assertSame('image_caption', $queueAfterApprove[0]['kind']);
         self::assertSame($media1->public_id, $queueAfterApprove[0]['media']['id']);
@@ -2303,7 +2304,7 @@ final class PostgreSqlIntegrationTest extends TestCase
         $this->actingAs($this->admin)->deleteJson('/api/admin/media/'.$media2->public_id, ['confirm' => true, 'expected_revision' => 0])->assertOk();
         self::assertSame('cancelled', DB::table('wall_presentations')->where('id', $pres2->id)->value('state'));
         self::assertSame('media_deleted', DB::table('wall_presentations')->where('id', $pres2->id)->value('cancelled_reason'));
-        self::assertSame([], $this->getJson('/api/public/wall/presentations')->assertOk()->json('items'));
+        self::assertSame([], $this->getJson('/api/public/wall/presentations', $wallHeaders)->assertOk()->json('items'));
 
         // 4. >500 media projection safety: photo #3 (seq=3) sits behind 505 newer photos (outside wall/state LIMIT 500)
         $mediaOld = $mediaRows[2];
@@ -2368,7 +2369,7 @@ final class PostgreSqlIntegrationTest extends TestCase
             'display_mode' => 'show_now',
         ], ['Idempotency-Key' => 'v19-over-500-op'])->assertStatus(201);
 
-        $over500Queue = $this->getJson('/api/public/wall/presentations')->assertOk()->json('items');
+        $over500Queue = $this->getJson('/api/public/wall/presentations', $wallHeaders)->assertOk()->json('items');
         self::assertCount(1, $over500Queue);
         self::assertSame($mediaOld->public_id, $over500Queue[0]['media']['id']);
         self::assertNotEmpty($over500Queue[0]['media']['wallSrc']);
@@ -2404,11 +2405,6 @@ final class PostgreSqlIntegrationTest extends TestCase
         self::assertSame($res1['id'], $res1Dup['id']);
         self::assertSame($xssText, $res1['text']);
 
-        // ETag / 304 on /api/public/wall/presentations + wall changes includes presentation_rev
-        $pubResp = $this->getJson('/api/public/wall/presentations')->assertOk();
-        $etag = (string) $pubResp->headers->get('ETag');
-        self::assertNotSame('', $etag);
-        $this->get('/api/public/wall/presentations', ['If-None-Match' => $etag])->assertStatus(304);
         self::assertGreaterThan(0, (int) $this->getJson('/api/public/changes?audience=wall&after=999')->assertOk()->json('presentation_rev'));
 
         // Unpaired / anonymous browsers MUST get 401 on started/completed (cannot consume globally!)
@@ -2417,11 +2413,13 @@ final class PostgreSqlIntegrationTest extends TestCase
         self::assertSame('queued', DB::table('wall_presentations')->where('public_id', $res1['id'])->value('state'));
 
         // Pair official TV -> confirm started + idempotent replay + completed
-        $pair = $this->actingAs($this->admin)->postJson('/api/wall/pair', [
-            'wall_id' => 'main',
-            'player_id' => 'tv-main',
-        ])->assertStatus(201)->json();
-        $authHdr = ['Authorization' => 'Bearer '.$pair['session_token']];
+        $authHdr = $this->pairOfficialWall();
+        $pubResp = $this->getJson('/api/public/wall/presentations', $authHdr)->assertOk()->assertJsonPath('items.0.text', $xssText);
+        $etag = (string) $pubResp->headers->get('ETag');
+        self::assertNotSame('', $etag);
+        $this->get('/api/public/wall/presentations', $authHdr + ['If-None-Match' => $etag])->assertStatus(304);
+        $this->getJson('/api/public/wall/presentations', ['If-None-Match' => $etag])->assertOk()->assertJsonPath('items', []);
+        $this->getJson('/api/public/wall/state', $authHdr)->assertOk()->assertJsonMissingPath('presentations');
 
         $this->postJson('/api/wall/presentations/'.$res1['id'].'/started', ['playback_id' => 'pb-tv-00001'], $authHdr)
             ->assertOk()->assertJsonPath('state', 'displaying')->assertJsonPath('replayed', false);
@@ -2430,7 +2428,7 @@ final class PostgreSqlIntegrationTest extends TestCase
         $this->postJson('/api/wall/presentations/'.$res1['id'].'/completed', ['playback_id' => 'pb-tv-00001', 'visible_ms' => 14950], $authHdr)
             ->assertOk()->assertJsonPath('state', 'completed')->assertJsonPath('replayed', false);
 
-        self::assertSame([], $this->getJson('/api/public/wall/presentations')->assertOk()->json('items'));
+        self::assertSame([], $this->getJson('/api/public/wall/presentations', $authHdr)->assertOk()->json('items'));
         self::assertSame(14950, (int) DB::table('wall_presentations')->where('public_id', $res1['id'])->value('actual_visible_ms'));
 
         // Requeue completed presentation -> TV starts displaying it -> operator holding initial revision=1 MUST still cancel without spurious 409!
@@ -2451,11 +2449,21 @@ final class PostgreSqlIntegrationTest extends TestCase
         ])->assertOk()->assertJsonPath('presentation.state', 'cancelled');
     }
 
+    private function pairOfficialWall(): array
+    {
+        $pair = $this->actingAs($this->admin)->postJson('/api/wall/pair', [
+            'wall_id' => 'main',
+            'player_id' => 'tv-main',
+        ])->assertStatus(201)->json();
+
+        return ['Authorization' => 'Bearer '.$pair['session_token']];
+    }
+
     public function testV192OneShotOwnershipInterruptedNeverRequeuesOutOfOrderAndAuditTelemetry(): void
     {
         $this->event->update(['access_mode' => 'public_link']);
 
-        // Pair two distinct official TV sessions (tv-main and tv-backup)
+        // Pair the official TV and a secondary media-only display.
         $pair1 = $this->actingAs($this->admin)->postJson('/api/wall/pair', [
             'wall_id' => 'main',
             'player_id' => 'tv-main',
@@ -2467,9 +2475,12 @@ final class PostgreSqlIntegrationTest extends TestCase
         $hdr1 = ['Authorization' => 'Bearer '.$pair1['session_token']];
         $hdr2 = ['Authorization' => 'Bearer '.$pair2['session_token']];
 
-        // Admin index reports official_tv online + display_options hidden by default
+        // Pairing alone does not prove that the official player has opened /tela.
         $adminList = $this->actingAs($this->admin)->getJson('/api/admin/wall/presentations')->assertOk()->json();
-        self::assertTrue((bool) ($adminList['official_tv']['online'] ?? false));
+        self::assertSame($pair1['session_id'], $adminList['official_tv']['session_id']);
+        self::assertFalse($adminList['official_tv']['online']);
+        $this->postJson('/api/wall/heartbeat', ['heartbeat_seq' => 1], $hdr1)->assertOk();
+        $this->actingAs($this->admin)->getJson('/api/admin/wall/presentations')->assertOk()->assertJsonPath('official_tv.online', true);
         self::assertFalse((bool) ($adminList['settings']['show_timer_on_wall'] ?? true));
         self::assertFalse((bool) ($adminList['settings']['show_progress_on_wall'] ?? true));
 
@@ -2482,21 +2493,25 @@ final class PostgreSqlIntegrationTest extends TestCase
             'display_mode' => 'show_now',
         ], ['Idempotency-Key' => 'v192-p1'])->assertStatus(201)->json('presentation');
 
+        $this->getJson('/api/public/wall/presentations', $hdr2)->assertOk()->assertJsonPath('items', []);
+        $this->postJson('/api/wall/presentations/'.$p1['id'].'/started', ['playback_id' => 'pb-v192-tv2-b'], $hdr2)
+            ->assertStatus(401);
+
         // TV-1 starts playback -> moves to displaying; public `items` no longer includes it (lives only in `displaying`)
         $this->postJson('/api/wall/presentations/'.$p1['id'].'/started', [
             'playback_id' => 'pb-v192-tv1-a',
             'metrics' => ['arrival_to_visible_ms' => 42, 'cache_hit' => true],
         ], $hdr1)->assertOk()->assertJsonPath('state', 'displaying')->assertJsonPath('accepted', true);
 
-        $pubWhileDisplaying = $this->getJson('/api/public/wall/presentations')->assertOk()->json();
+        $pubWhileDisplaying = $this->getJson('/api/public/wall/presentations', $hdr1)->assertOk()->json();
         self::assertSame([], $pubWhileDisplaying['items'], 'Displaying presentation MUST NOT stay in queued items');
         self::assertCount(1, $pubWhileDisplaying['displaying']);
         self::assertSame($p1['id'], $pubWhileDisplaying['displaying'][0]['id']);
         self::assertSame('pb-v192-tv1-a', $pubWhileDisplaying['displaying'][0]['activePlaybackId']);
 
-        // 2nd TV trying to start the same displaying presentation -> 409 already_displaying!
+        // The secondary display cannot claim an active or queued notice.
         $this->postJson('/api/wall/presentations/'.$p1['id'].'/started', ['playback_id' => 'pb-v192-tv2-b'], $hdr2)
-            ->assertStatus(409)->assertJsonPath('error', 'already_displaying');
+            ->assertStatus(401);
 
         // 2nd tab on TV-1 (different playback_id) trying to start -> 409 already_displaying!
         $this->postJson('/api/wall/presentations/'.$p1['id'].'/started', ['playback_id' => 'pb-v192-tv1-tab2'], $hdr1)
@@ -2506,9 +2521,9 @@ final class PostgreSqlIntegrationTest extends TestCase
         $this->postJson('/api/wall/presentations/'.$p1['id'].'/started', ['playback_id' => 'pb-v192-tv1-a'], $hdr1)
             ->assertOk()->assertJsonPath('replayed', true)->assertJsonPath('state', 'displaying');
 
-        // 2nd TV or wrong playback_id trying to complete -> 409 playback_ownership_mismatch!
+        // The secondary TV and the wrong playback ID cannot complete a notice.
         $this->postJson('/api/wall/presentations/'.$p1['id'].'/completed', ['playback_id' => 'pb-v192-tv2-b', 'visible_ms' => 5000], $hdr2)
-            ->assertStatus(409)->assertJsonPath('error', 'playback_ownership_mismatch');
+            ->assertStatus(401);
         $this->postJson('/api/wall/presentations/'.$p1['id'].'/completed', ['playback_id' => 'pb-v192-tv1-wrong', 'visible_ms' => 5000], $hdr1)
             ->assertStatus(409)->assertJsonPath('error', 'playback_ownership_mismatch');
 
@@ -2538,7 +2553,7 @@ final class PostgreSqlIntegrationTest extends TestCase
             ->assertOk()->assertJsonPath('accepted', false)->assertJsonPath('ignored', true)->assertJsonPath('reason', 'already_terminal');
         self::assertSame($pbCountBefore, DB::table('wall_presentation_playbacks')->count());
 
-        // 2. Out-of-order: completed arrives BEFORE started on official TV -> atomically completed, late started ignored!
+        // 2. An out-of-order completion cannot consume a notice without an admitted owner.
         $p2 = $this->actingAs($this->operator)->postJson('/api/admin/wall/presentations', [
             'kind' => 'text_notice',
             'text' => 'Teste fora de ordem',
@@ -2549,11 +2564,15 @@ final class PostgreSqlIntegrationTest extends TestCase
             'playback_id' => 'pb-v192-ooo-1',
             'visible_ms' => 9990,
             'exit_reason' => 'completed',
-        ], $hdr1)->assertOk()->assertJsonPath('state', 'completed')->assertJsonPath('accepted', true);
+        ], $hdr1)->assertStatus(409)->assertJsonPath('error', 'playback_not_started');
 
         $this->postJson('/api/wall/presentations/'.$p2['id'].'/started', [
             'playback_id' => 'pb-v192-ooo-1',
-        ], $hdr1)->assertOk()->assertJsonPath('accepted', false)->assertJsonPath('state', 'completed');
+        ], $hdr1)->assertOk()->assertJsonPath('accepted', true)->assertJsonPath('state', 'displaying');
+        $this->postJson('/api/wall/presentations/'.$p2['id'].'/completed', [
+            'playback_id' => 'pb-v192-ooo-1',
+            'visible_ms' => 9990,
+        ], $hdr1)->assertOk()->assertJsonPath('state', 'completed');
 
         // 3. Reconciler NEVER returns stuck displaying presentation back to queued -> terminal `interrupted`!
         $p3 = $this->actingAs($this->operator)->postJson('/api/admin/wall/presentations', [
@@ -2571,7 +2590,7 @@ final class PostgreSqlIntegrationTest extends TestCase
         $p3Row = DB::table('wall_presentations')->where('public_id', $p3['id'])->first();
         self::assertSame('interrupted', $p3Row->state, 'Interrupted presentation MUST NEVER return to queued');
         self::assertSame('playback_interrupted_timeout', $p3Row->cancelled_reason);
-        self::assertSame([], $this->getJson('/api/public/wall/presentations')->assertOk()->json('items'));
+        self::assertSame([], $this->getJson('/api/public/wall/presentations', $hdr1)->assertOk()->json('items'));
 
         // Explicit Reexibir creates brand-new ID with idempotency on double-click
         $re1 = $this->actingAs($this->operator)->postJson('/api/admin/wall/presentations/'.$p3['id'].'/requeue', [
@@ -2593,7 +2612,7 @@ final class PostgreSqlIntegrationTest extends TestCase
             'expires_at' => now()->subMinutes(5),
         ]);
         app(\App\Modules\Operations\Services\EventCacheService::class)->invalidate((int) $this->event->id, $this->event->slug);
-        self::assertNotContains($p4['id'], array_column($this->getJson('/api/public/wall/presentations')->assertOk()->json('items'), 'id'));
+        self::assertNotContains($p4['id'], array_column($this->getJson('/api/public/wall/presentations', $hdr1)->assertOk()->json('items'), 'id'));
         $this->postJson('/api/wall/presentations/'.$p4['id'].'/started', ['playback_id' => 'pb-v192-exp'], $hdr1)
             ->assertOk()->assertJsonPath('accepted', false)->assertJsonPath('state', 'expired')->assertJsonPath('reason', 'expired');
 

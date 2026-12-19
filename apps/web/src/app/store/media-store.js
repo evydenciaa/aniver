@@ -408,7 +408,7 @@ export function createSeenPresentationsLedger(storage = null, storageKey = 'aniv
  * Persistent one-shot presentation ledger for the PAIRED official TV (`localStorage`-backed).
  * Complementary to PostgreSQL authoritative state:
  * - Prevents replays across page refresh, browser close/reopen, and temporary network outages.
- * - Coordinates multiple tabs in the same TV browser via storage claims (tabId + expiry).
+   * - Coordinates multiple tabs in the same TV browser via storage claims (tabId + expiry).
  * - Recovers any presentation left `in_progress` when the TV reloads mid-slide, enqueueing an
  *   `interrupted` confirmation to the server instead of replaying it.
  * - Retries pending `/completed` confirmations durably until acknowledged by the server.
@@ -522,18 +522,21 @@ export function createOfficialPresentationLedger(
     recordStarted({presentationId, playbackId, sessionId, tabId, durationSeconds = 30, nowMs = Date.now()}) {
       if (!presentationId || !playbackId) return;
       const st = syncFromStorage();
+      const duration = Number(durationSeconds) || 30;
       st.active[presentationId] = {
         playbackId,
         sessionId: Number(sessionId) || 0,
         tabId: tabId || '',
-        durationSeconds: Number(durationSeconds) || 30,
+        durationSeconds: duration,
         startedAt: nowMs,
       };
+      if (tabId) st.claims[presentationId] = {tabId, expiresAt: nowMs + (duration + 45) * 1000};
       write(st);
     },
-    markFinished(presentationId) {
+    markFinished(presentationId, playbackId) {
       if (!presentationId) return;
       const st = syncFromStorage();
+      if (st.active[presentationId]?.playbackId !== playbackId) return;
       delete st.active[presentationId];
       delete st.claims[presentationId];
       if (!st.finished.includes(presentationId)) {
@@ -596,12 +599,7 @@ export function createOfficialPresentationLedger(
         if (!rec || (currentTabId && rec.tabId === currentTabId)) continue;
         // If another live tab currently holds an active non-expired claim, do not interrupt its slide!
         const claim = st.claims[presentationId];
-        if (claim && claim.tabId !== currentTabId && Number(claim.expiresAt) > nowMs && rec.tabId === claim.tabId) {
-          // Still treat reload of the same browser cleanly when claim is expired or missing
-          if (nowMs - Number(rec.startedAt || 0) < Math.max(15000, (Number(rec.durationSeconds) || 30) * 1000)) {
-            continue;
-          }
-        }
+        if (claim && Number(claim.expiresAt) > nowMs && rec.tabId === claim.tabId) continue;
         const elapsed = Math.max(0, Math.min((Number(rec.durationSeconds) || 30) * 1000, nowMs - Number(rec.startedAt || nowMs)));
         delete st.active[presentationId];
         delete st.claims[presentationId];

@@ -278,15 +278,6 @@ class PresentationService
         }
 
         $res = DB::transaction(function () use ($event, $actorId, $operationId, $kind, $style, $displayMode, $parsed, $targetMediaPublicId, $settings): array {
-            $existing = DB::table('wall_presentations')
-                ->where('actor_id', $actorId)
-                ->where('operation_id', $operationId)
-                ->first();
-
-            if ($existing !== null) {
-                return ['replayed' => true, 'row' => $existing, 'outbox_id' => null];
-            }
-
             // Strict lock order: event_counters -> media -> media_editorial -> wall_presentations
             $counter = DB::table('event_counters')
                 ->where('event_id', $event->id)
@@ -295,6 +286,15 @@ class PresentationService
 
             if ($counter === null) {
                 throw new RuntimeException('missing_event_counters', 500);
+            }
+
+            $existing = DB::table('wall_presentations')
+                ->where('actor_id', $actorId)
+                ->where('operation_id', $operationId)
+                ->first();
+
+            if ($existing !== null) {
+                return ['replayed' => true, 'row' => $existing, 'outbox_id' => null];
             }
 
             $mediaId = null;
@@ -624,6 +624,11 @@ class PresentationService
                 throw new RuntimeException('missing_event_counters', 500);
             }
 
+            $session = DB::table('wall_player_sessions')->where('id', $sessionId)->lockForUpdate()->first();
+            if ($session === null || (int) $session->event_id !== $eventId || $session->status === 'replaced') {
+                throw new RuntimeException('unauthorized_wall_session', 401);
+            }
+
             $row = DB::table('wall_presentations')
                 ->where('event_id', $eventId)
                 ->where('public_id', $publicId)
@@ -649,7 +654,7 @@ class PresentationService
                 if ((string) $ep->event_type === $eventType) {
                     return [
                         'replayed' => true,
-                        'accepted' => true,
+                        'accepted' => $eventType !== 'started' || $curState === 'displaying',
                         'ignored' => false,
                         'reason' => null,
                         'state' => $curState,
@@ -731,26 +736,17 @@ class PresentationService
                 }
             } else {
                 // Terminal playback events: completed, skipped, interrupted, failed
-                if ($curState === 'displaying') {
-                    $sameOwner = (int) ($row->displayed_by_session_id ?? 0) === $sessionId
-                        && (string) ($row->active_playback_id ?? '') === $playbackId;
-                    if (!$sameOwner) {
-                        throw new RuntimeException('playback_ownership_mismatch', 409);
-                    }
+                if ($curState !== 'displaying') {
+                    throw new RuntimeException('playback_not_started', 409);
                 }
-
-                // Out-of-order completion while still queued on official TV is accepted atomically to guarantee at-most-once
-                $estimatedStarted = $row->started_at !== null
-                    ? $row->started_at
-                    : ($clampedVisibleMs !== null && $clampedVisibleMs > 0
-                        ? $now->copy()->subMilliseconds($clampedVisibleMs)
-                        : $now);
+                if ((int) $row->displayed_by_session_id !== $sessionId || (string) $row->active_playback_id !== $playbackId) {
+                    throw new RuntimeException('playback_ownership_mismatch', 409);
+                }
 
                 if ($eventType === 'completed') {
                     $nextState = 'completed';
                     $updates = [
                         'state' => 'completed',
-                        'started_at' => $estimatedStarted,
                         'completed_at' => $now,
                         'active_playback_id' => $playbackId,
                         'displayed_by_session_id' => $sessionId,
@@ -765,7 +761,6 @@ class PresentationService
                     $resultReason = $safeReason;
                     $updates = [
                         'state' => 'interrupted',
-                        'started_at' => $estimatedStarted,
                         'cancelled_at' => $now,
                         'cancelled_reason' => $safeReason,
                         'active_playback_id' => $playbackId,

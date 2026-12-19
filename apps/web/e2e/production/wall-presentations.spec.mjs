@@ -184,7 +184,7 @@ test('V19: admin text_notice (XSS-safe), paired TV confirmation, unpaired isolat
     await expect(pairedPres.getByTestId('wall-presentation-text')).toHaveText('Aviso retry confirmacao', {timeout: 10000});
     // Exits visually right after 2s even though first /completed got 503!
     await expect(wPaired.locator('[data-testid="wall-presentation-text"]', {hasText: 'Aviso retry confirmacao'})).toHaveCount(0, {timeout: 6000});
-    expect(failedOnce).toBe(true);
+    await expect.poll(() => failedOnce).toBe(true);
     await wPaired.unroute('**/api/wall/presentations/*/completed');
     // Trigger online event -> flushes persisted localStorage confirmation -> server marks completed!
     await wPaired.evaluate(() => window.dispatchEvent(new Event('online')));
@@ -193,6 +193,21 @@ test('V19: admin text_notice (XSS-safe), paired TV confirmation, unpaired isolat
 
     // 5. V19.2: Two simultaneous tabs in the same paired TV browser -> at most ONE tab displays the notice!
     const wPairedTab2 = await pairedCtx.newPage();
+    const startPattern = '**/api/wall/presentations/*/started';
+    const startCommitted = Promise.withResolvers();
+    const releaseStart = Promise.withResolvers();
+    const playbackIds = [];
+    await pairedCtx.route(startPattern, async (route) => {
+      playbackIds.push(route.request().postDataJSON().playback_id);
+      if (playbackIds.length === 1) {
+        const response = await route.fetch();
+        startCommitted.resolve(response.ok());
+        await releaseStart.promise;
+        await route.fulfill({status: 503, json: {error: 'response_lost'}});
+      } else {
+        await route.continue();
+      }
+    });
     try {
       await wPairedTab2.goto(baseURL + '/tela');
       await wPairedTab2.waitForTimeout(800);
@@ -205,11 +220,18 @@ test('V19: admin text_notice (XSS-safe), paired TV confirmation, unpaired isolat
       const visibleCount = async (page) => page
         .locator('[data-testid="wall-current-presentation"] [data-testid="wall-presentation-text"]', {hasText: 'Aviso duas abas exclusivas'})
         .count();
+      expect(await startCommitted.promise).toBe(true);
+      expect(await visibleCount(wPaired)).toBe(0);
+      expect(await visibleCount(wPairedTab2)).toBe(0);
+      releaseStart.resolve();
       await expect.poll(async () => (await visibleCount(wPaired)) + (await visibleCount(wPairedTab2)), {timeout: 12000}).toBe(1);
+      expect(playbackIds).toEqual([playbackIds[0], playbackIds[0]]);
 
       await a.getByTestId('pres-filter-completed').click();
       await expect(a.getByTestId('pres-row').filter({hasText: 'Aviso duas abas exclusivas'}).first()).toHaveAttribute('data-state', 'completed', {timeout: 12000});
     } finally {
+      releaseStart.resolve();
+      await pairedCtx.unroute(startPattern);
       await wPairedTab2.close();
     }
 

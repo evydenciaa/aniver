@@ -11,6 +11,7 @@ use App\Modules\WhatsApp\EvolutionGo\Contract;
 use App\Modules\WhatsApp\EvolutionGo\EvolutionGoClient;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use RuntimeException;
@@ -30,7 +31,7 @@ class PresentationController
     ) {}
 
     /**
-     * Public read-only active presentation queue for /tela (cached by independent presentation_rev + ETag/304).
+     * The official TV reads the active queue through the existing wall route.
      * Never exposed to the guest gallery feed; omits all private phone/JID/inbox metadata.
      */
     public function publicQueue(Request $request): Response
@@ -48,11 +49,21 @@ class PresentationController
             ? (int) $event['pres_rev']
             : (int) ($this->eventCache->versions($eventId)['pres_rev'] ?? 0);
 
+        $session = $this->authenticateWallSession($request);
+        if ($session === null || (int) $session->event_id !== $eventId) {
+            return response()->json([
+                'presentation_rev' => $presRev,
+                'items' => [],
+                'displaying' => [],
+            ], 200, ['Cache-Control' => 'private, no-store', 'Vary' => 'Authorization']);
+        }
+
         $etag = "W/\"wp192-{$eventId}-{$presRev}\"";
         if ($request->headers->get('If-None-Match') === $etag) {
             return response('', 304, [
                 'ETag' => $etag,
                 'Cache-Control' => 'private, no-cache',
+                'Vary' => 'Authorization',
             ]);
         }
 
@@ -88,6 +99,7 @@ class PresentationController
             'Content-Type' => 'application/json',
             'ETag' => $etag,
             'Cache-Control' => 'private, no-cache',
+            'Vary' => 'Authorization',
         ]);
     }
 
@@ -185,16 +197,15 @@ class PresentationController
         $list = $this->presentations->listForAdmin((int) $event->id, $state, $kind, $limit);
         $presRev = (int) (DB::table('event_counters')->where('event_id', $event->id)->value('last_presentation_rev') ?? 0);
 
-        $latestSession = DB::table('wall_player_sessions')
+        $latestSession = $this->officialSessions()
             ->where('event_id', $event->id)
-            ->where('status', '!=', 'replaced')
-            ->orderByDesc('last_seen_at')
+            ->orderByDesc('session_epoch')
             ->first(['id', 'player_id', 'heartbeat_seq', 'last_seen_at']);
 
         $officialTv = null;
         if ($latestSession !== null) {
             $ageSec = max(0, (int) now()->diffInSeconds($latestSession->last_seen_at, true));
-            $health = $ageSec > (int) config('aniver.wall.heartbeat_offline_seconds', 90)
+            $health = (int) $latestSession->heartbeat_seq === 0 || $ageSec > (int) config('aniver.wall.heartbeat_offline_seconds', 90)
                 ? 'offline'
                 : ($ageSec > (int) config('aniver.wall.heartbeat_degraded_seconds', 45) ? 'degraded' : 'online');
             $officialTv = [
@@ -481,10 +492,15 @@ class PresentationController
         }
         $hash = hash('sha256', $bearer);
 
+        return $this->officialSessions()->where('token_hash', $hash)->first();
+    }
+
+    private function officialSessions(): Builder
+    {
         return DB::table('wall_player_sessions')
-            ->where('token_hash', $hash)
-            ->where('status', '!=', 'replaced')
-            ->first();
+            ->where('wall_id', 'main')
+            ->where('player_id', 'tv-main')
+            ->where('status', '!=', 'replaced');
     }
 
     private function httpStatusFor(RuntimeException $e): int

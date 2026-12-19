@@ -187,6 +187,78 @@ test('V19.2 official ledger: atomic claim yields exactly one winner for simultan
   const l1 = createOfficialPresentationLedger(createMemStorage());
   assert.equal(await l1.claimTabAtomic('p-x', 'tab-1', 1000), true);
   assert.equal(await l1.claimTabAtomic('p-x', 'tab-2', 1001), false);
+
+  l1.recordStarted({presentationId: 'p-x', playbackId: 'pb-long', sessionId: 7, tabId: 'tab-1', durationSeconds: 30, nowMs: 1001});
+  assert.deepEqual(l1.recoverInterruptedOnBoot(7, 'tab-2', 17000), [], 'opening a sibling tab must not interrupt a long notice');
+  assert.equal(l1.claimOwner('p-x', 17000), 'tab-1');
+});
+
+test('V19.2 requires server ownership before painting and starts duration at promotion', async () => {
+  const prevDoc = globalThis.document;
+  const prevSess = globalThis.sessionStorage;
+  const {doc, host} = createFakeDom();
+  globalThis.document = doc;
+  globalThis.sessionStorage = createMemStorage();
+  const events = [];
+  const admissions = [];
+  let now = 1000;
+  const player = new Slideshow(host, () => {}, {
+    clock: () => now,
+    disableInterval: true,
+    allowAnyId: true,
+    cache: createFakeCache(),
+    authorizePresentation: (request) => new Promise((resolve) => admissions.push({request, resolve})),
+    onPresentationEvent: (event) => events.push(event),
+  });
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  const notice = (id) => ({id, kind: 'text_notice', displayMode: 'show_now', priority: 10, state: 'queued', text: 'Aviso', durationSeconds: 5});
+
+  try {
+    player.setMode('live');
+    player.setPaused(true);
+    player.updatePresentations([notice('admitted')]);
+    await settle();
+    const admission = admissions[0];
+    assert.ok(admission);
+    assert.equal(player.active, null);
+    assert.equal(player.pending.node.classList.contains('is-visible'), false);
+    assert.deepEqual(events, []);
+
+    now += 1900;
+    player.updatePresentations([], {displaying: [{id: 'admitted', activePlaybackId: admission.request.playbackId}]});
+    admission.resolve(true);
+    await settle();
+    assert.equal(player.active?.presentation.id, 'admitted');
+    assert.equal(player.active.visibleStartAt, now);
+    assert.equal(player.active.deadlineAt, now + 5000);
+    assert.equal(player.active.node.classList.contains('is-visible'), true);
+
+    now += 5000;
+    player.tick();
+    assert.equal(player.active, null);
+    assert.equal(events.find((ev) => ev.type === 'completed')?.visibleMs, 5000);
+
+    player.updatePresentations([notice('denied')], {displaying: []});
+    await settle();
+    admissions[1].resolve(false);
+    await settle();
+    assert.equal(player.active, null);
+    assert.ok(events.every((ev) => ev.presentation.id !== 'denied'));
+
+    player.updatePresentations([notice('cancelled')]);
+    await settle();
+    player.updatePresentations([]);
+    admissions[2].resolve(true);
+    await settle();
+    assert.equal(player.active, null);
+    assert.equal(events.filter((ev) => ev.presentation.id === 'cancelled').length, 1);
+    assert.equal(events.at(-1).type, 'interrupted');
+    assert.equal(events.at(-1).visibleMs, 0);
+  } finally {
+    player.destroy();
+    globalThis.document = prevDoc;
+    globalThis.sessionStorage = prevSess;
+  }
 });
 
 test('V19.2 slideshow monotonic timing: 5s/10s/30s immune to >500ms jank, show_now during pause, preemption, slow media & video without first frame', async () => {
