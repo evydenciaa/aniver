@@ -368,3 +368,26 @@ Node v22.16.0 em cópias locais de blobs verificadas via git hash-object: schedu
   - Backup pré-rollout: `/srv/backups/aniver-prod/pre-v19.1-20261219-144043` (`postgres.dump` `184K`, `prod.env` `0600`, `compose.prod.yaml`, `SHA256SUMS` 3/3 OK).
   - Rollout cirúrgico exclusivo de `gateway` (`--no-build --no-deps`, zero migrations, zero reinício nos demais 11 containers `aniver-prod`; `NanoCpus=250000000`, `nginx -t` OK, `healthy`).
   - **Smoke HTTPS estrito + Chromium `1920×1080` ao vivo em `https://foto.etijucas.com.br/tela`**: rotas `200`, `ETag → 304` em `/api/public/gallery/media`, `/api/public/wall/state` e `/api/public/wall/presentations`, segurança `401`/`404` intacta; captura real ao vivo em **`960×540`**, `1755×985 px`, fonte **`155 px`**, **`0 px` overflow**, transição automática em **`~5 s`** sem travamento, `0` erros JS, `0` requisições a `admin-uppy`/`gallery-lightbox`, `0` chamadas prematuras `changes?after=0`; `12/12` containers `aniver-prod` (`~368 MiB` RAM total, `gateway` `6,08 MiB`), `8/8` filas Redis = `0`, `0 failed_jobs`, `43/43` mídias e `110/110` variantes intactas, host com `6.284 MiB` livres e **todos os vizinhos VPS (`caddy`, `evolution-go`, `smartdialer`, `meta-cloudapi`, `sms-gateway`, `telegram-campaign`) com `StartedAt` inalterado**.
+
+---
+
+## V19.2 — Auditoria Forense, Exibição Única Autoritativa, Precisão Monotônica, Visual Royal Duo e Engine O(1) (`feat/v19-2-oneshot-timing-visual`, em revisão) — 2026-12-19
+
+### Inventário Somente Leitura Pré-Alteração em `aniver-prod`
+- `wall_presentations`: `2` avisos históricos de teste (`id=2` e `id=3`), ambos já em `state='expired'` (`queued=0`, `displaying=0`, `completed=0`); zero registros reais em risco.
+- `wall_player_sessions`: `0` sessões pareadas (confirmando a causa de avisos permanecerem `queued` em navegadores não pareados).
+
+### Comparativo Real de Performance do Motor (`1.000` ticks @ `20 Hz` = `50 s` reais com transições a cada `6 s`)
+| Acervo | ANTES (`totalMs`) | DEPOIS (`totalTickMs`) | ANTES `p50 / p95` | DEPOIS `p50 / p95` | `scheduleComputes` | `React setStatus` | Ganho |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `43` mídias | `19,63 ms` | **`6,35 ms`** | `0,0131 / 0,0406 ms` | **`0,0016 / 0,0114 ms`** | `1.000 → 24` (`-97,6%`) | `100 → 8` (`-92%`) | **3,1×** |
+| `100` mídias | `35,86 ms` | **`4,40 ms`** | `0,0289 / 0,0614 ms` | **`0,0009 / 0,0043 ms`** | `1.000 → 24` (`-97,6%`) | `100 → 8` (`-92%`) | **8,1×** |
+| `300` mídias | `85,66 ms` | **`9,17 ms`** | `0,0848 / 0,1588 ms` | **`0,0009 / 0,0038 ms`** | `1.000 → 24` (`-97,6%`) | `100 → 8` (`-92%`) | **9,3×** |
+| `600` mídias | `141,65 ms` | **`7,67 ms`** | `0,1228 / 0,2433 ms` | **`0,0004 / 0,0008 ms`** | `1.000 → 24` (`-97,6%`) | `100 → 8` (`-92%`) | **18,5× (`p95 -99,7%`)** |
+
+### Validação Visual Multi-Resolução (`1280×720`, `1920×1080`, `3840×2160`)
+- Safe area exata de **`5,0%` × `5,0%`**, centralização pixel-perfect (`640×360` em 720p, `960×540` em 1080p, `1920×1080` em 4K), fonte principal sans-serif do sistema (`90 px` em 720p, `104 px` curto / `62 px` longo 360+ chars / `40 px` legenda em 1080p, `270 px` em 4K), `0 px` de overflow, nomes em serif + etiquetas de idade vindos dinamicamente de `manifest.event.honorees` e contador/barra ocultos por padrão (`timerVisible=false`, `progressVisible=false`).
+
+### Testes Executados (25 Cenários Obrigatórios)
+- Local: `verify-foundation.py` OK (`30` arquivos, `10` skills), `contract-test.php` **`29/29` PASS**, `npm test` **`64/64` PASS** (incl. `slideshow-v19-2.test.mjs`), Vite build (`3,97 s`), `test:e2e:preview` **`8/8` PASS** (Chromium + WebKit) e `verify-release.py --mode preview` **PASS**.
+- CI Linux completo (PostgreSQL 16 + Redis 7 + Docker + Playwright produção, incl. `testV192OneShotOwnershipInterruptedNeverRequeuesOutOfOrderAndAuditTelemetry` e novos cenários de não-repetição após reload, retry de `/completed` após `503`, duas abas exclusivas e `show_now` sob pausa): ver PR #8.

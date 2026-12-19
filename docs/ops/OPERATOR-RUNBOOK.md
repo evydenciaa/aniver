@@ -35,20 +35,21 @@ Na grade de miniaturas em **Moderação e Envio**:
   - Exibir/ocultar o **QR Code SVG offline** na tela de boas-vindas/encerramento do telão.
 - O endereço físico nunca é exposto nas APIs públicas.
 
-## 5. Apresentações Interativas no Telão (Texto e Foto com Legenda)
-Permite exibir avisos de texto e fotos com legenda no padrão Royal Duo Gala diretamente no telão Full HD (`/tela`), sem expor avisos ou legendas privadas na galeria mobile (`/`).
+## 5. Apresentações Interativas no Telão (Exibição Única — Painel e WhatsApp)
+Permite exibir avisos de texto e fotos com legenda no padrão Royal Duo diretamente na **TV oficial pareada** (`/tela`), **apenas uma única vez** (nunca entram no rodízio permanente nem vazam na galeria mobile `/`).
 
+- **Pré-requisito essencial**: pareie o navegador da TV física clicando em **Parear este navegador como TV oficial** na aba `Telão e Festa` (o status **TV oficial: Conectada** aparece diretamente no topo da seção `Apresentações`). Telas `/tela` abertas sem pareamento continuam exibindo fotos, vídeos e mídias `Só telão` normalmente, mas não consomem avisos únicos.
 - **Pelo Painel Administrativo (`/admin` → `Telão e Festa` → `Apresentações`)** — funciona mesmo sem Evolution Go:
   1. Escolha **Aviso de texto** ou **Foto publicada + legenda** (selecione uma foto já publicada no acervo).
-  2. Digite a mensagem (suporta acentuação, emojis e quebras de linha; o telão ajusta automaticamente o maior tamanho de fonte que caiba nas margens sem cortar).
-  3. Defina a duração (`1` a `120` segundos, padrão `30 s`), o visual Royal Duo (`Ouro Real`, `Azul Veludo` ou `Vinho Gala`) e confira a prévia 16:9 ao vivo.
-  4. Clique em **Próxima transição** (aguarda o slide/vídeo atual terminar) ou **Exibir agora** (entra imediatamente no telão).
-  5. Use a lista de fila/histórico abaixo para **Cancelar** ou **Reexibir** qualquer aviso.
+  2. Digite a mensagem (suporta acentuação, emojis e quebras de linha; o telão ajusta automaticamente o maior tamanho de fonte que caiba na área segura de 5% sem cortar).
+  3. Defina a duração pelos atalhos (`5s`, `10s`, `15s`, `30s`, `60s`) ou campo livre (`1` a `120` segundos, padrão `30 s`), escolha o visual Royal Duo e confira a prévia 16:9 sincronizada.
+  4. Clique em **Apresentar na próxima transição** (aguarda o slide/vídeo atual terminar) ou **Exibir agora** (entra imediatamente — inclusive se o telão estiver pausado, retornando pausado ao terminar).
+  5. Acompanhe o histórico (horário em Brasília, duração solicitada vs visível, status `Concluída`, `Interrompida`, `Expirada` ou `Cancelada`) e use **Cancelar** ou **Reexibir** (cria um novo aviso único com novo ID). Se a TV recarregar ou perder energia no meio de um aviso, ele fica marcado como **Interrompida** e não volta sozinho para a fila.
 - **Pelo WhatsApp (somente conta própria autorizada no grupo da festa)**:
-  - Prefixo numérico define o tempo: `5-Atenção convidados!` (`5 s`), `10-Hora do parabéns!` (`10 s`); sem prefixo exibe por **`30 s`**.
-  - Foto enviada com legenda pela conta própria autorizada aparece no telão com legenda assim que termina o processamento automático e entra depois no rodízio normal sem repetir imediatamente.
+  - Prefixo numérico define o tempo: `5-Atenção convidados!` (`5 s`), `10-O jantar está servido!` (`10 s`); sem prefixo exibe por **`30 s`**.
+  - Foto enviada com legenda pela conta própria autorizada recebe apresentação informativa única após publicação e depois permanece normalmente no rodízio sem repetir a legenda.
   - Mensagens de convidados no grupo continuam estritamente privadas ao operador.
-- **Dica essencial**: mantenha a TV oficial pareada no `/admin` para que cada apresentação seja marcada oficialmente como `Em exibição` e `Concluída` no histórico.
+- **Contador e barra no telão**: ficam desativados por padrão no `/tela` para manter o visual limpo; administradores podem habilitá-los opcionalmente em `Apresentações` → opções de exibição.
 
 ## 6. Operação do Telão Full HD (`/tela`)
 1. Abra `/tela` no navegador da TV/notebook conectado ao telão e ative tela cheia (`F11` ou clique no botão discreto no canto inferior direito).
