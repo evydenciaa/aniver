@@ -264,7 +264,8 @@ class ProcessMediaJob implements ShouldQueue
                 'detail' => mb_substr($e->getMessage(), 0, 240),
             ], (int) $media->event_id, (string) $media->public_id, $source?->whatsapp_inbox_id ? (int) $source->whatsapp_inbox_id : null, durationMs: (int) round((microtime(true) - $startedAt) * 1000));
 
-            DB::transaction(function () use ($fencing, $source, $code, $quarantine, $e): void {
+            $terminalFailed = false;
+            DB::transaction(function () use ($fencing, $source, $code, $quarantine, $e, &$terminalFailed): void {
                 $run = DB::table('processing_runs')
                     ->where('media_id', $this->mediaId)
                     ->where('stage', 'process')
@@ -277,6 +278,7 @@ class ProcessMediaJob implements ShouldQueue
                 }
 
                 $terminal = $quarantine || (int) $run->attempts >= $this->tries || str_contains($e->getMessage(), 'unsupported_') || str_contains($e->getMessage(), 'invalid_');
+                $terminalFailed = $terminal && !$quarantine;
                 DB::table('processing_runs')->where('id', $run->id)->update([
                     'state' => $terminal ? 'failed' : 'retrying',
                     'lease_until' => null,
@@ -313,6 +315,15 @@ class ProcessMediaJob implements ShouldQueue
                         ->update(['status' => 'failed', 'updated_at' => now()]);
                 }
             });
+
+            if ($terminalFailed) {
+                try {
+                    app(\App\Modules\Presentations\Services\PresentationService::class)
+                        ->cancelActiveForMediaStandalone((int) $media->event_id, $this->mediaId, 'media_failed');
+                } catch (Throwable) {
+                    // Never mask original processing exception
+                }
+            }
 
             if (!str_contains($e->getMessage(), 'unsupported_') && !str_contains($e->getMessage(), 'invalid_') && !$quarantine) {
                 throw $e;

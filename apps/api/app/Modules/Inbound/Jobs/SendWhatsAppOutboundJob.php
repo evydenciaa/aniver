@@ -119,6 +119,7 @@ class SendWhatsAppOutboundJob implements ShouldQueue
                 'kind' => (string) ($intent->kind ?? 'reaction'),
                 'emoji' => $intent->emoji,
                 'attempts' => $attempts,
+                'reserved_provider_message_id' => is_string($intent->provider_message_id) && $intent->provider_message_id !== '' ? $intent->provider_message_id : null,
                 'envelope' => json_decode((string) $intent->payload_json, true),
             ];
         });
@@ -218,6 +219,7 @@ class SendWhatsAppOutboundJob implements ShouldQueue
         ];
 
         if ($result['outcome'] === 'sent') {
+            $finalProviderId = $result['provider_message_id'] ?: ($claimed['reserved_provider_message_id'] ?? null);
             DB::table('reaction_intents')
                 ->where('id', $claimed['id'])
                 ->where('state', 'sending')
@@ -226,12 +228,12 @@ class SendWhatsAppOutboundJob implements ShouldQueue
                     'state' => 'sent',
                     'sent_at' => now(),
                     'lease_until' => null,
-                    'provider_message_id' => $result['provider_message_id'],
+                    'provider_message_id' => $finalProviderId,
                     'last_error' => null,
                     'updated_at' => now(),
                 ]);
             $audit->record('whatsapp_outbound', 'sent', 'info', array_merge($baseCtx, [
-                'provider_message_id' => $result['provider_message_id'],
+                'provider_message_id' => $finalProviderId,
             ]), $claimed['event_id'], $claimed['media_public_id'] ?? null, inboxId: $claimed['inbox_id'], durationMs: $result['duration_ms'] ?? null);
 
             return;

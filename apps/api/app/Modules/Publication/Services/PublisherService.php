@@ -9,6 +9,7 @@ use App\Modules\Operations\Models\Event;
 use App\Modules\Operations\Services\AuditLogService;
 use App\Modules\Operations\Services\EventCacheService;
 use App\Modules\Operations\Services\SafeQueueDispatcher;
+use App\Modules\Presentations\Services\PresentationService;
 use App\Modules\Publication\Jobs\DispatchOutboxJob;
 use App\Modules\WhatsApp\EvolutionGo\Contract;
 use App\Modules\WhatsApp\EvolutionGo\EvolutionGoClient;
@@ -31,6 +32,7 @@ class PublisherService
         private readonly AuditLogService $audit,
         private readonly EventCacheService $eventCache,
         private readonly SafeQueueDispatcher $dispatcher,
+        private readonly PresentationService $presentations,
     ) {}
 
     /**
@@ -179,7 +181,8 @@ class PublisherService
                         $tpl = trim((string) ($waSettings['auto_reply_text_template'] ?? ''));
                         if ($tpl !== '') {
                             try {
-                                $replyEnvelope = Contract::replyText($key, $instance, $group, $tpl, $allowFromMe);
+                                $reservedReplyId = Contract::generateOutboundMessageId();
+                                $replyEnvelope = Contract::replyText($key, $instance, $group, $tpl, $allowFromMe, $reservedReplyId);
                                 $insertedReply = DB::table('reaction_intents')->insertOrIgnore([
                                     'event_id' => $eventId,
                                     'inbox_id' => (int) $inbox->id,
@@ -188,6 +191,7 @@ class PublisherService
                                     'emoji' => null,
                                     'preview_text' => mb_substr($tpl, 0, 300),
                                     'payload_json' => json_encode($replyEnvelope, JSON_UNESCAPED_UNICODE),
+                                    'provider_message_id' => $reservedReplyId,
                                     'state' => $initialState,
                                     'attempts' => 0,
                                     'created_at' => now(),
@@ -239,6 +243,11 @@ class PublisherService
                 'created_at' => now(),
             ]);
 
+            // Promote any waiting_media image_caption presentations now that media is ready, approved, and published
+            $eventForPres = Event::query()->find($eventId);
+            $presTtl = $eventForPres ? $eventForPres->presentationSettings()['default_ttl_minutes'] : 120;
+            $activatedPres = $this->presentations->activateWaitingForMediaInTx($eventId, $mediaId, $presTtl);
+
             $e2eMs = $media->created_at
                 ? max(0, (int) round(Carbon::parse((string) $media->created_at)->diffInMilliseconds(now())))
                 : null;
@@ -255,6 +264,7 @@ class PublisherService
                 'change_sequence' => $changeSeq,
                 'public_version' => $publicVersion,
                 'outbox_id' => $outboxId,
+                'presentation_outbox_id' => $activatedPres['outbox_id'] ?? null,
                 'outbound_intent_ids' => $outboundIntentIds,
                 'e2e_ms' => $e2eMs,
                 'projection' => $projection,
@@ -268,6 +278,10 @@ class PublisherService
                 $this->audit->record('publication', 'cache_invalidate_deferred', 'warning', [
                     'error' => mb_substr($cacheErr->getMessage(), 0, 200),
                 ], $result['event_id'], $result['public_id'], $result['inbox_id']);
+            }
+
+            if (!empty($result['presentation_outbox_id'])) {
+                $this->presentations->afterPresentationCommit((int) $result['event_id'], null, (int) $result['presentation_outbox_id']);
             }
 
             $this->audit->record('publication', 'published', 'info', [

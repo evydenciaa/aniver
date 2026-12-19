@@ -198,4 +198,75 @@ class Event extends Model
             'quick_templates' => $cleanTemplates,
         ];
     }
+
+    /**
+     * Server-side interactive presentation settings (includes sensitive authorized_phone/lids).
+     * NEVER expose directly to public endpoints or non-admin users.
+     *
+     * @return array{whatsapp_enabled:bool,authorized_phone:string,authorized_lids:array<int,string>,identity_synced_at:?string,default_ttl_minutes:int,default_duration_seconds:int}
+     */
+    public function presentationSettings(): array
+    {
+        $cfg = is_array($this->theme_json) ? $this->theme_json : [];
+        $wp = is_array($cfg['wall_presentations'] ?? null) ? $cfg['wall_presentations'] : [];
+
+        $enabled = array_key_exists('whatsapp_enabled', $wp)
+            ? (bool) $wp['whatsapp_enabled']
+            : (bool) config('aniver.wall_presentations.whatsapp_enabled', false);
+
+        $rawPhone = is_string($wp['authorized_phone'] ?? null) && trim($wp['authorized_phone']) !== ''
+            ? $wp['authorized_phone']
+            : (string) config('aniver.wall_presentations.authorized_phone', '');
+        $phoneDigits = preg_replace('/\D+/', '', $rawPhone) ?? '';
+        if (strlen($phoneDigits) === 10 || strlen($phoneDigits) === 11) {
+            $phoneDigits = '55'.$phoneDigits;
+        }
+
+        $envLids = (array) config('aniver.wall_presentations.authorized_lids', []);
+        $dbLids = is_array($wp['authorized_lids'] ?? null) ? $wp['authorized_lids'] : [];
+        $lids = [];
+        foreach (array_merge($envLids, $dbLids) as $lid) {
+            if (!is_string($lid)) {
+                continue;
+            }
+            $clean = trim($lid);
+            if ($clean !== '' && preg_match('/^[0-9]+@lid$/D', $clean)) {
+                $lids[$clean] = true;
+            }
+        }
+
+        $ttl = (int) ($wp['default_ttl_minutes'] ?? config('aniver.wall_presentations.default_ttl_minutes', 120));
+        $ttl = max(5, min(1440, $ttl));
+        $defaultSec = (int) ($wp['default_duration_seconds'] ?? config('aniver.wall_presentations.default_duration_seconds', 30));
+        $defaultSec = max(1, min(120, $defaultSec));
+
+        return [
+            'whatsapp_enabled' => $enabled,
+            'authorized_phone' => $phoneDigits,
+            'authorized_lids' => array_keys($lids),
+            'identity_synced_at' => is_string($wp['identity_synced_at'] ?? null) ? $wp['identity_synced_at'] : null,
+            'default_ttl_minutes' => $ttl,
+            'default_duration_seconds' => $defaultSec,
+        ];
+    }
+
+    /**
+     * Sanitized admin projection of presentation settings (masks phone digits, omits raw LIDs).
+     */
+    public function adminPresentationSettings(): array
+    {
+        $s = $this->presentationSettings();
+        $phone = $s['authorized_phone'];
+        $masked = strlen($phone) >= 4 ? '••••'.substr($phone, -4) : null;
+
+        return [
+            'whatsapp_enabled' => $s['whatsapp_enabled'],
+            'authorized_phone_configured' => $phone !== '',
+            'authorized_phone_masked' => $masked,
+            'authorized_lids_count' => count($s['authorized_lids']),
+            'identity_synced_at' => $s['identity_synced_at'],
+            'default_ttl_minutes' => $s['default_ttl_minutes'],
+            'default_duration_seconds' => $s['default_duration_seconds'],
+        ];
+    }
 }

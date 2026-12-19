@@ -8,6 +8,7 @@ use App\Modules\Media\Services\ProjectionBuilder;
 use App\Modules\Operations\Services\AuditLogService;
 use App\Modules\Operations\Services\EventCacheService;
 use App\Modules\Operations\Services\SafeQueueDispatcher;
+use App\Modules\Presentations\Services\PresentationService;
 use App\Modules\Processing\Jobs\ProcessMediaJob;
 use App\Modules\Publication\Jobs\DispatchOutboxJob;
 use Illuminate\Support\Facades\DB;
@@ -25,6 +26,7 @@ class EditorialService
         private readonly AuditLogService $audit,
         private readonly EventCacheService $eventCache,
         private readonly SafeQueueDispatcher $dispatcher,
+        private readonly PresentationService $presentations,
     ) {}
 
     public function mutate(
@@ -304,6 +306,23 @@ class EditorialService
                 }
             }
 
+            $presentationOutboxId = null;
+            if (in_array($action, ['hide', 'delete'], true)) {
+                $cancelledPres = $this->presentations->cancelActiveForMediaInTx(
+                    $eventId,
+                    (int) $media->id,
+                    $action === 'delete' ? 'media_deleted' : 'media_hidden',
+                );
+                if (!empty($cancelledPres['outbox_id'])) {
+                    $presentationOutboxId = (int) $cancelledPres['outbox_id'];
+                }
+            } elseif ($nowVisible) {
+                $activatedPres = $this->presentations->activateWaitingForMediaInTx($eventId, (int) $media->id);
+                if (!empty($activatedPres['outbox_id'])) {
+                    $presentationOutboxId = (int) $activatedPres['outbox_id'];
+                }
+            }
+
             $projection = $emitOp === 'upsert' ? $this->projections->buildForMediaId((int) $media->id) : null;
 
             if ($emitOp !== null) {
@@ -383,6 +402,7 @@ class EditorialService
             return [
                 'replayed' => false,
                 'outbox_id' => $outboxId,
+                'presentation_outbox_id' => $presentationOutboxId,
                 'purge_media_id' => $action === 'delete' ? (int) $media->id : null,
                 'reprocess_media_id' => $reprocessQueue !== null ? (int) $media->id : null,
                 'reprocess_gen' => $reprocessQueue !== null ? $nextGen : null,
@@ -421,6 +441,9 @@ class EditorialService
             ], $eventId, $mediaPublicId, actorId: $actorId);
         }
 
+        if (!empty($result['presentation_outbox_id'])) {
+            $this->presentations->afterPresentationCommit($eventId, null, (int) $result['presentation_outbox_id']);
+        }
         if ($result['outbox_id'] !== null) {
             $this->dispatcher->dispatch(
                 new DispatchOutboxJob((int) $result['outbox_id']),

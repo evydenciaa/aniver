@@ -53,6 +53,19 @@ return [
         'pairing_secret' => env('ANIVER_WALL_PAIRING_SECRET', ''),
     ],
 
+    'wall_presentations' => [
+        // Fail-closed: WhatsApp presentation ingestion is disabled by default until explicitly enabled by admin/env.
+        'whatsapp_enabled' => filter_var(env('ANIVER_WALL_PRESENTATIONS_WHATSAPP_ENABLED', false), FILTER_VALIDATE_BOOL),
+        'authorized_phone' => (string) env('ANIVER_WALL_PRESENTATIONS_AUTHORIZED_PHONE', ''),
+        'authorized_lids' => array_values(array_filter(array_map('trim', explode(',', (string) env('ANIVER_WALL_PRESENTATIONS_AUTHORIZED_LIDS', ''))))),
+        'default_duration_seconds' => max(1, min(120, (int) env('ANIVER_WALL_PRESENTATIONS_DEFAULT_SECONDS', 30))),
+        'min_duration_seconds' => 1,
+        'max_duration_seconds' => 120,
+        'default_ttl_minutes' => max(5, min(1440, (int) env('ANIVER_WALL_PRESENTATIONS_TTL_MINUTES', 120))),
+        'max_text_chars' => 500,
+        'max_caption_chars' => 280,
+    ],
+
     'evogo' => [
         'enabled' => filter_var(env('EVOGO_ENABLED', false), FILTER_VALIDATE_BOOL),
         'dry_run' => filter_var(env('EVOGO_DRY_RUN', true), FILTER_VALIDATE_BOOL),

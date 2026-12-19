@@ -9,6 +9,7 @@ use App\Modules\Media\Services\StorageService;
 use App\Modules\Media\Services\PermanentMediaPurge;
 use App\Modules\Operations\Services\AuditLogService;
 use App\Modules\Operations\Services\SafeQueueDispatcher;
+use App\Modules\Presentations\Services\PresentationService;
 use App\Modules\Processing\Jobs\ProcessMediaJob;
 use App\Modules\Publication\Jobs\DispatchOutboxJob;
 use Illuminate\Support\Carbon;
@@ -28,11 +29,13 @@ class ReconcilerService
         private readonly StorageService $storage,
         private readonly AuditLogService $audit,
         private readonly SafeQueueDispatcher $dispatcher,
+        private readonly PresentationService $presentations,
     ) {}
 
     public function runOnce(): array
     {
         $purgedMedia = app(PermanentMediaPurge::class)->run();
+        $expiredPresentations = $this->presentations->expireStalePresentations();
         $recoveredRuns = 0;
         $recoveredDownloads = 0;
         $recoveredOrphans = 0;
@@ -361,6 +364,7 @@ class ReconcilerService
 
         $stats = [
             'purged_media' => $purgedMedia,
+            'expired_presentations' => $expiredPresentations,
             'recovered_runs' => $recoveredRuns,
             'recovered_downloads' => $recoveredDownloads,
             'recovered_orphans' => $recoveredOrphans,

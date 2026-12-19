@@ -10,6 +10,7 @@ use App\Modules\Operations\Services\AuditLogService;
 use App\Modules\Operations\Services\EventCacheService;
 use App\Modules\Operations\Services\SafeQueueDispatcher;
 use App\Modules\Operations\Support\TimestampFormatter;
+use App\Modules\Presentations\Services\PresentationService;
 use App\Modules\Publication\Jobs\DispatchOutboxJob;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -26,6 +27,7 @@ class WallController
         private readonly EventCacheService $eventCache,
         private readonly SafeQueueDispatcher $dispatcher,
         private readonly AuditLogService $audit,
+        private readonly PresentationService $presentations,
     ) {}
 
     public function publicState(Request $request): Response
@@ -39,15 +41,17 @@ class WallController
         }
 
         $eventId = $event['id'];
-        if (isset($event['wm'], $event['wall_rev'])) {
+        if (isset($event['wm'], $event['wall_rev'], $event['pres_rev'])) {
             $wm = (int) $event['wm'];
             $rev = (int) $event['wall_rev'];
+            $presRev = (int) $event['pres_rev'];
         } else {
             $ver = $this->eventCache->versions($eventId);
             $wm = $ver['wm'];
             $rev = $ver['wall_rev'];
+            $presRev = (int) ($ver['pres_rev'] ?? 0);
         }
-        $etag = "W/\"ws18-{$eventId}-{$wm}-{$rev}\"";
+        $etag = "W/\"ws19-{$eventId}-{$wm}-{$rev}-{$presRev}\"";
 
         if ($request->headers->get('If-None-Match') === $etag) {
             return response('', 304, [
@@ -56,14 +60,16 @@ class WallController
             ]);
         }
 
-        $cacheKey = "wall_state18_json:{$eventId}:{$wm}:{$rev}";
+        $cacheKey = "wall_state19_json:{$eventId}:{$wm}:{$rev}:{$presRev}";
         $slug = (string) ($event['slug'] ?? config('aniver.event_slug', 'aniver-2026'));
 
         $jsonBody = $this->eventCache->getRaw($cacheKey);
         if ($jsonBody === null) {
             $epochBefore = $this->eventCache->epochForSlug($slug);
             $state = DB::transaction(function () use ($eventId): array {
-                $watermark = (int) (DB::table('event_counters')->where('event_id', $eventId)->value('last_change_seq') ?? 0);
+                $counters = DB::table('event_counters')->where('event_id', $eventId)->first(['last_change_seq', 'last_presentation_rev']);
+                $watermark = (int) ($counters->last_change_seq ?? 0);
+                $actualPresRev = (int) ($counters->last_presentation_rev ?? 0);
                 $settings = DB::table('wall_settings')->where('event_id', $eventId)->first();
 
                 $rows = MediaVisibilityScope::applyPublicVisible(
@@ -95,6 +101,7 @@ class WallController
 
                 return [
                     'watermark' => $watermark,
+                    'presentation_rev' => $actualPresRev,
                     'server_time' => now()->toIso8601String(),
                     'settings' => [
                         'revision' => (int) ($settings->revision ?? 1),
@@ -107,14 +114,16 @@ class WallController
                         'video_policy' => (string) ($settings->video_policy ?? 'muted'),
                     ],
                     'items' => $this->projections->buildMany($rows),
+                    'presentations' => $this->presentations->buildPublicActiveQueue($eventId),
                 ];
             });
 
             $jsonBody = (string) json_encode($state, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
             $actualWm = (int) $state['watermark'];
             $actualRev = (int) $state['settings']['revision'];
-            $etag = "W/\"ws18-{$eventId}-{$actualWm}-{$actualRev}\"";
-            if ($actualWm === $wm && $actualRev === $rev) {
+            $actualPresRev = (int) ($state['presentation_rev'] ?? 0);
+            $etag = "W/\"ws19-{$eventId}-{$actualWm}-{$actualRev}-{$actualPresRev}\"";
+            if ($actualWm === $wm && $actualRev === $rev && $actualPresRev === $presRev) {
                 $this->eventCache->putRawIfFresh($cacheKey, $slug, $epochBefore, $jsonBody, 60);
             }
         }

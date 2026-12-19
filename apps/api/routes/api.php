@@ -11,6 +11,7 @@ use App\Modules\Operations\Http\Controllers\HealthController;
 use App\Modules\Operations\Http\Controllers\ManifestController;
 use App\Modules\Operations\Http\Middleware\OptionalSession;
 use App\Modules\Operations\Http\Middleware\RequirePublicGalleryAccess;
+use App\Modules\Presentations\Http\Controllers\PresentationController;
 use App\Modules\Upload\Http\Controllers\TusHookController;
 use App\Modules\Upload\Http\Controllers\UploadController;
 use App\Modules\Wall\Http\Controllers\WallController;
@@ -30,6 +31,8 @@ Route::post('/webhooks/evolution-go', [EvolutionWebhookController::class, 'handl
 Route::post('/wall/pair', [WallController::class, 'pair'])->middleware(['web']);
 Route::post('/wall/heartbeat', [WallController::class, 'heartbeat']);
 Route::post('/wall/commands/{commandId}/ack', [WallController::class, 'ackCommand']);
+Route::post('/wall/presentations/{publicId}/started', [PresentationController::class, 'pairedStarted']);
+Route::post('/wall/presentations/{publicId}/completed', [PresentationController::class, 'pairedCompleted']);
 
 // Public read endpoints (rate-limited at Nginx C layer; no anonymous Redis sessions created)
 Route::middleware([OptionalSession::class])->group(function (): void {
@@ -40,6 +43,7 @@ Route::middleware([OptionalSession::class])->group(function (): void {
         Route::get('/public/gallery/featured', [GalleryController::class, 'featured']);
         Route::get('/public/changes', [GalleryController::class, 'changes']);
         Route::get('/public/wall/state', [WallController::class, 'publicState']);
+        Route::get('/public/wall/presentations', [PresentationController::class, 'publicQueue']);
     });
 });
 
@@ -74,6 +78,12 @@ Route::middleware(['web'])->group(function (): void {
         Route::patch('/wall/settings', [WallController::class, 'updateSettings']);
         Route::post('/wall/commands', [WallController::class, 'sendCommand']);
 
+        // Interactive wall presentations (admin & operator)
+        Route::get('/wall/presentations', [PresentationController::class, 'adminIndex']);
+        Route::post('/wall/presentations', [PresentationController::class, 'adminStore']);
+        Route::post('/wall/presentations/{publicId}/cancel', [PresentationController::class, 'adminCancel']);
+        Route::post('/wall/presentations/{publicId}/requeue', [PresentationController::class, 'adminRequeue']);
+
         // Private operator WhatsApp inbox, emoji reactions, quoted replies & runtime settings
         Route::get('/whatsapp/messages', [WhatsAppAdminController::class, 'messages']);
         Route::get('/whatsapp/intents', [WhatsAppAdminController::class, 'intents']);
@@ -85,9 +95,11 @@ Route::middleware(['web'])->group(function (): void {
         Route::post('/ops/reconcile', [DiagnosticsController::class, 'triggerReconcile']);
         Route::get('/event/branding', [DiagnosticsController::class, 'showBranding']);
 
-        // Admin-only event, branding & WhatsApp policy toggles
+        // Admin-only event, branding, presentation WhatsApp account & WhatsApp policy toggles
         Route::middleware(['role:admin'])->group(function (): void {
             Route::delete('/media/{publicId}', [EditorialController::class, 'destroy']);
+            Route::patch('/wall/presentations/settings', [PresentationController::class, 'adminUpdateSettings']);
+            Route::post('/wall/presentations/sync-whatsapp-identity', [PresentationController::class, 'adminSyncWhatsAppIdentity']);
             Route::patch('/whatsapp/settings', [WhatsAppAdminController::class, 'updateSettings']);
             Route::patch('/event/settings', [DiagnosticsController::class, 'updateEventSettings']);
             Route::patch('/event/branding', [DiagnosticsController::class, 'updateBranding']);
