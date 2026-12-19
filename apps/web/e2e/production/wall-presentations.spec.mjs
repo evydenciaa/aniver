@@ -51,6 +51,17 @@ test('V19: admin text_notice (XSS-safe), paired TV confirmation, unpaired isolat
     const a = await adminCtx.newPage();
     const wPaired = await pairedCtx.newPage();
     const wUnpaired = await unpairedCtx.newPage();
+    let wallSocket;
+    let subscriptions = 0;
+    await wPaired.routeWebSocket(/\/app\/[^/?]+\?protocol=7/, (socket) => {
+      wallSocket = socket;
+      const upstream = socket.connectToServer();
+      upstream.onMessage((message) => {
+        const event = JSON.parse(message.toString()).event;
+        if (event === 'pusher_internal:subscription_succeeded' || event === 'pusher:subscription_succeeded') subscriptions++;
+        socket.send(message);
+      });
+    });
 
     await loginAdmin(a, baseURL);
     await pairWallContext(a, wPaired);
@@ -105,6 +116,12 @@ test('V19: admin text_notice (XSS-safe), paired TV confirmation, unpaired isolat
     // Paired official TV confirms completion after ~3s visible time (never stalling past duration!)
     await a.getByTestId('pres-filter-completed').click();
     await expect(a.getByTestId('pres-row').filter({hasText: 'Parabéns V19'}).first()).toHaveAttribute('data-state', 'completed', {timeout: 12000});
+
+    await expect.poll(() => subscriptions).toBeGreaterThan(0);
+    const previousSubscriptions = subscriptions;
+    await wallSocket.close({code: 1001, reason: 'disposable CI reconnect'});
+    await expect.poll(() => subscriptions, {timeout: 12000}).toBeGreaterThan(previousSubscriptions);
+    await expect(pairedPres).toHaveCount(0);
 
     // Reloading the official TV AFTER completion MUST NOT replay the completed notice!
     await wPaired.reload();
@@ -246,6 +263,16 @@ test('V19: admin text_notice (XSS-safe), paired TV confirmation, unpaired isolat
     await expect(wPaired.locator('[data-testid="wall-presentation-text"]', {hasText: 'Aviso urgente com telao pausado'})).toHaveCount(0, {timeout: 6000});
     await a.getByTestId('pres-filter-completed').click();
     await expect(a.getByTestId('pres-row').filter({hasText: 'Aviso urgente com telao pausado'}).first()).toHaveAttribute('data-state', 'completed', {timeout: 12000});
+
+    await a.getByTestId('pres-filter-active').click();
+    await a.getByTestId('pres-text-input').fill('Aviso para pular com o telao pausado');
+    await a.getByTestId('pres-dur-input').fill('30');
+    await a.getByTestId('pres-submit-now').click();
+    await expect(pairedPres.getByTestId('wall-presentation-text')).toHaveText('Aviso para pular com o telao pausado', {timeout: 10000});
+    await a.getByTestId('admin-wall-panel').getByRole('button', {name: 'Avançar agora'}).click();
+    await expect(pairedPres).toHaveCount(0, {timeout: 10000});
+    await a.getByTestId('pres-filter-interrupted').click();
+    await expect(a.getByTestId('pres-row').filter({hasText: 'Aviso para pular com o telao pausado'}).first()).toHaveAttribute('data-state', 'interrupted', {timeout: 12000});
     // Resume wall cleanly
     await a.getByTestId('admin-wall-panel').getByRole('button', {name: 'Continuar'}).click();
   } finally {

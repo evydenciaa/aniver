@@ -254,6 +254,16 @@ test('V19.2 requires server ownership before painting and starts duration at pro
     assert.equal(events.filter((ev) => ev.presentation.id === 'cancelled').length, 1);
     assert.equal(events.at(-1).type, 'interrupted');
     assert.equal(events.at(-1).visibleMs, 0);
+
+    player.updatePresentations([notice('skipped-while-paused')]);
+    await settle();
+    admissions[3].resolve(true);
+    await settle();
+    assert.equal(player.active?.presentation.id, 'skipped-while-paused');
+    player.skipNow();
+    assert.equal(player.active, null);
+    assert.equal(player.paused, true);
+    assert.equal(events.at(-1).reason, 'operator_skipped');
   } finally {
     player.destroy();
     globalThis.document = prevDoc;

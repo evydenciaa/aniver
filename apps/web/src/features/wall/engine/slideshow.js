@@ -691,8 +691,10 @@ export class Slideshow {
     const now = this.clock();
     if (this.active && !this.due) {
       if (this.active.isPresentation) {
+        const skipped = this.active;
         this.interruptActivePresentation('operator_skipped', now);
         this.due = true;
+        if (this.paused) this.restorePausedMediaAfterPresentation(skipped, now);
       } else {
         this.state = skip(this.state, this.active.selection);
         this.active.node.pause?.();
@@ -1306,6 +1308,18 @@ export class Slideshow {
     this.report(now, true);
   }
 
+  restorePausedMediaAfterPresentation(presentation, now) {
+    const resumed = this.pausedResumeSlide;
+    this.pausedResumeSlide = null;
+    if (this.isMediaSlideValid(resumed)) {
+      this.host.appendChild(resumed.node);
+      this.promote(resumed, now, {resumingPaused: true});
+    } else {
+      this.dispose(resumed);
+      this.retireExpiredPresentationToStatic(presentation, now);
+    }
+  }
+
   finish(s, now = this.clock()) {
     if (this.active !== s || this.due) return;
     if (s.isPresentation) {
@@ -1317,23 +1331,13 @@ export class Slideshow {
         s.lastTimerSec = 0;
         s.timerEl.textContent = '0s';
       }
-      this.state = completePresentation(this.state, s.presentation, this.items, this.interval, this.slotOptions);
+      this.state = completePresentation(this.state, s.presentation);
       this.save();
       this.completedLocalPresentationIds.add(s.presentation.id);
       this.due = true;
       this.markScheduleDirty();
 
-      // If main slideshow was paused while a show_now presentation played, return immediately to paused state!
-      if (this.paused) {
-        if (this.pausedResumeSlide && this.isMediaSlideValid(this.pausedResumeSlide)) {
-          const resumed = this.pausedResumeSlide;
-          this.pausedResumeSlide = null;
-          this.host.appendChild(resumed.node);
-          this.promote(resumed, now, {fallbackUsed: false, resumingPaused: true});
-        } else {
-          this.retireExpiredPresentationToStatic(s, now, {fallbackUsed: true});
-        }
-      }
+      if (this.paused) this.restorePausedMediaAfterPresentation(s, now);
       return;
     }
     this.state = complete(this.state, s.selection, this.items, this.interval, this.slotOptions);
@@ -1384,7 +1388,7 @@ export class Slideshow {
     const eligible = eligibleItems(this.items, this.failures, now);
     const projected = this.active && !this.due
       ? (this.active.isPresentation
-        ? completePresentation(this.state, this.active.presentation, this.items, this.interval, this.slotOptions)
+        ? completePresentation(this.state, this.active.presentation)
         : complete(this.state, this.active.selection, this.items, this.interval, this.slotOptions))
       : this.state;
     const target = this.selectNextTarget(eligible, projected);
@@ -1415,9 +1419,6 @@ export class Slideshow {
     const tabVisible = typeof document === 'undefined' || document.visibilityState !== 'hidden';
     const running = !this.paused && tabVisible;
     const forcedActive = Boolean((this.forcedMediaId || this.forcedPresentationId) && tabVisible);
-    const activePresRunningWhilePaused = Boolean(
-      this.active?.isPresentation && !this.due && this.active.runWhilePaused && tabVisible,
-    );
 
     if (running && !this.wasRunning) {
       if (this.active) this.active.lastProgress = now;
@@ -1428,7 +1429,7 @@ export class Slideshow {
     }
     this.wasRunning = running;
 
-    // Monotonic presentation clock (handles BOTH normal playback AND show_now while main slideshow is paused!)
+    // A visible notice keeps its own deadline when the main slideshow pauses.
     if (this.active?.isPresentation && !this.due) {
       const s = this.active;
       if (s.error) {
@@ -1438,8 +1439,7 @@ export class Slideshow {
         if (s.visibleStartAt === null && s.promotedAt !== null && now - s.promotedAt >= 80) {
           this.startPresentationClock(s, now);
         }
-        const canTickPres = running || activePresRunningWhilePaused;
-        if (!canTickPres) {
+        if (!tabVisible) {
           if (s.visibleStartAt !== null && s.pausedAt === null) {
             s.pausedAt = now;
             this.clearPresentationDeadlineTimer();
@@ -1591,7 +1591,7 @@ export class Slideshow {
           const afterNextState = complete(proj, next, this.items, this.interval, this.slotOptions);
           this.warmLookahead(pool, afterNextState);
         } else {
-          const afterPresState = completePresentation(proj, next.presentation, this.items, this.interval, this.slotOptions);
+          const afterPresState = completePresentation(proj, next.presentation);
           this.warmLookahead(pool, afterPresState);
         }
       }

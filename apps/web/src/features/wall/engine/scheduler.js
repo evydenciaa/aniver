@@ -115,7 +115,7 @@ export function chooseNextPresentation(
  * - image_caption: records the photo in played + lastNormalSeq (preventing immediate repeat as unseen fresh)
  *   and counts as 1 normal media completion when applicable (!wallOnly).
  */
-export function completePresentation(state, presentation, mediaItems = [], interval = 10, options = {}) {
+export function completePresentation(state, presentation) {
  const nextConsecutive = Number(state?.presentationsSinceMedia ?? 0) + 1;
  if (!presentation || presentation.kind !== 'image_caption' || !presentation.media?.id) {
   return {...state, presentationsSinceMedia: nextConsecutive};
@@ -125,18 +125,11 @@ export function completePresentation(state, presentation, mediaItems = [], inter
  const known = (state.played ?? []).includes(media.id);
  const nextPlayed = known ? state.played : [...(state.played ?? []), media.id];
  const isWallOnly = Boolean(media.wallOnly || media.featured);
- const hasActiveExclusive = options.enabled !== false && mediaItems.some((m) => m.wallOnly && !m.hidden);
- const qualifiesNormal = !isWallOnly && (options.unit !== 'photo' || (media.type ?? 'image') === 'image');
- const nextNormalSince = hasActiveExclusive
-  ? Math.min(interval, Number(state.normalSince ?? 0) + (qualifiesNormal ? 1 : 0))
-  : Number(state.normalSince ?? 0);
-
  return {
   ...state,
   current: {id: media.id, kind: isWallOnly ? 'featured' : 'normal', seq: Number(media.seq ?? 0)},
   played: nextPlayed,
   lastNormalSeq: !isWallOnly && Number.isFinite(Number(media.seq)) ? Number(media.seq) : state.lastNormalSeq,
-  normalSince: nextNormalSince,
   freshRun: !isWallOnly && !known ? Number(state.freshRun ?? 0) + 1 : state.freshRun,
   presentationsSinceMedia: nextConsecutive,
  };

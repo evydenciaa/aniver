@@ -42,7 +42,7 @@ Módulo unificado para exibir avisos de texto (`text_notice`) e fotografias com 
   4. Rotação normal (`fresh` FIFO 3:1 `replay`).
 - **Não interrupção de vídeo**: apresentações `next_transition` aguardam o término natural do vídeo em reprodução; apenas `show_now` explícito preempta.
 - **Anti-starvation**: `MAX_CONSECUTIVE_PRESENTATIONS = 3` garante alternância com o acervo fotográfico quando há longas filas de avisos.
-- **Contabilização justa**: `text_notice` não incrementa `normalSince` (contador para `Só telão`); `image_caption` conta como `1` exibição normal e marca `media.id` em `played` para evitar repetição imediata como foto inédita.
+- **Cadência das exclusivas**. Tanto `text_notice` quanto `image_caption` preservam `normalSince`. O aviso de foto marca `media.id` em `played` para evitar repetição imediata no rodízio regular.
 - **Renderização segura Full HD**: HTML/CSS nativo no tema Royal Duo (`royal_gold`, `navy_velvet`, `wine_gala`), tipografia adaptativa em 4 faixas, barra de progresso pelo tempo efetivamente visível (pausa congela o relógio), inserção estritamente via `textContent` (imune a XSS, sem interpretação de HTML e sem fontes externas).
 - **Confirmação da TV oficial pareada**:
   - `POST /api/wall/presentations/{publicId}/started` admite o slide antes da exibição. `/completed` confirma a transição terminal para o playback admitido. Ambos exigem Bearer da sessão pareada `main` / `tv-main`. Sessões anônimas, substituídas ou secundárias recebem `401`.
