@@ -2,9 +2,11 @@ import {choose, chooseNextPresentation, complete, completePresentation, initialS
 import {assetKey} from './cache-policy.js';
 import {WallAssetCache} from './asset-cache.js';
 import {TIMING, computeSlideFit, eligibleItems, tickPhoto, videoStalled} from './playback-policy.js';
-import {computePresentationTypography} from '../presentation-parser.js';
+import {computePresentationTypography, getPresentationFontBounds} from '../presentation-parser.js';
 
 const DEFAULT_KEY = 'aniver-wall-preview-checkpoint-v7';
+const PRESENTATION_FALLBACK_MS = 350;
+const PRESENTATION_MAX_OVERHOLD_MS = 1200;
 const clock = () => performance.now();
 
 function readCheckpoint(key, allowAnyId) {
@@ -40,6 +42,7 @@ export class Slideshow {
     this.checkpointKey = options.checkpointKey || DEFAULT_KEY;
     this.allowAnyId = Boolean(options.allowAnyId);
     this.onPresentationEvent = typeof options.onPresentationEvent === 'function' ? options.onPresentationEvent : null;
+    this.eventLabel = typeof options.eventLabel === 'string' ? options.eventLabel : '';
     this.photoMs = Math.max(3000, Math.min(30000, (Number(options.photoSeconds) || 6) * 1000));
     this.cache = new WallAssetCache({scope: options.cacheScope || 'demo-v7'});
     this.state = readCheckpoint(this.checkpointKey, this.allowAnyId);
@@ -48,12 +51,13 @@ export class Slideshow {
     this.seenPresentationIds = new Set();
     this.completedLocalPresentationIds = new Set();
     this.interval = 10;
-    this.slotOptions = {enabled:true,unit:"media"};
+    this.slotOptions = {enabled: true, unit: 'media'};
     this.failures = new Map();
     this.mode = 'waiting';
     this.paused = false;
     this.active = null;
     this.pending = null;
+    this.standby = null; // Preserves an already-decoded media slide when a presentation jumps ahead
     this.retiring = null;
     this.forcedMediaId = null;
     this.forcedPresentationId = null;
@@ -68,11 +72,66 @@ export class Slideshow {
       this.ro = new ResizeObserver(() => this.refitAll());
       this.ro.observe(this.host);
     }
-    this.timer = setInterval(() => this.tick(), 200);
+    this.timer = setInterval(() => this.tick(), 50);
+  }
+
+  setEventLabel(label) {
+    this.eventLabel = typeof label === 'string' ? label.trim() : '';
+    for (const s of [this.active, this.pending, this.retiring]) {
+      if (s?.isPresentation && s.eventLabelEl) {
+        s.eventLabelEl.textContent = this.eventLabel;
+        if (s.footEl) s.footEl.hidden = !this.eventLabel;
+      }
+    }
+  }
+
+  /**
+   * Binary-search mathematical auto-fit for presentation text (short text renders huge & centered,
+   * long text shrinks smoothly to fit 100% inside safe stage margins without ever clipping/overflowing).
+   */
+  fitPresentationText(s) {
+    if (!s || s.disposed || !s.isPresentation || !s.textEl || !s.textBox || !this.host) return;
+    const isCaption = s.presentation?.kind === 'image_caption';
+    const hostW = this.host.clientWidth || s.textBox.clientWidth;
+    const hostH = this.host.clientHeight || 0;
+    const boxW = s.textBox.clientWidth;
+    // Caption bars auto-size up to ~24% of stage height; measure against that ceiling so short captions scale boldly
+    const boxH = isCaption && hostH > 0
+      ? Math.max(s.textBox.clientHeight, Math.round(hostH * 0.22))
+      : s.textBox.clientHeight;
+    if (boxW < 40 || boxH < 24) return;
+
+    const {minPx, maxPx} = getPresentationFontBounds(s.sizeTier || 'md', s.presentation?.kind || 'text_notice', hostW);
+
+    let lo = minPx;
+    let hi = maxPx;
+    let best = minPx;
+
+    // Fast path: check max size first (typical for short messages!)
+    s.textEl.style.fontSize = `${hi}px`;
+    if (s.textEl.scrollHeight <= boxH - 2 && s.textEl.scrollWidth <= boxW - 2) {
+      return;
+    }
+
+    for (let i = 0; i < 8 && hi - lo >= 1; i++) {
+      const mid = Math.floor((lo + hi) / 2);
+      s.textEl.style.fontSize = `${mid}px`;
+      if (s.textEl.scrollHeight <= boxH - 2 && s.textEl.scrollWidth <= boxW - 2) {
+        best = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    s.textEl.style.fontSize = `${best}px`;
   }
 
   applyFit(s) {
-    if (!s || s.disposed || !this.host || s.isPresentation) return;
+    if (!s || s.disposed || !this.host) return;
+    if (s.isPresentation) {
+      this.fitPresentationText(s);
+      return;
+    }
     const node = s.node;
     if (s.item.wallOnly) {
       node.style.removeProperty('aspect-ratio');
@@ -132,6 +191,27 @@ export class Slideshow {
     return true;
   }
 
+  isMediaSlideValid(s) {
+    if (!s || s.disposed || s.error || s.isPresentation) return false;
+    const okItem = this.items.some((m) => !m.hidden && assetKey(m) === assetKey(s.item));
+    if (!okItem) return false;
+    if (this.slotOptions.enabled === false && s.item.wallOnly && !s.selection?.forced) return false;
+    return true;
+  }
+
+  parkInStandby(s) {
+    if (!s || s.disposed || s.error || s.isPresentation || !s.ready) {
+      this.dispose(s);
+      return;
+    }
+    if (this.standby && this.standby !== s) {
+      this.dispose(this.standby);
+    }
+    // Keep DOM clean (<= 2 layers in .wall-buffer) while preserving decoded image/video ready in memory
+    s.node.remove();
+    this.standby = s;
+  }
+
   effectiveSeenPresentations() {
     const merged = new Set(this.seenPresentationIds);
     for (const id of this.completedLocalPresentationIds) merged.add(id);
@@ -186,7 +266,7 @@ export class Slideshow {
         this.retiring = null;
       }
       if (this.pending && (!this.pending.isPresentation || this.pending.presentation.id !== immediate.id)) {
-        this.dispose(this.pending);
+        this.parkInStandby(this.pending);
         this.pending = null;
       }
       if (this.active && !this.due) {
@@ -199,7 +279,7 @@ export class Slideshow {
     this.report(clock(), true);
   }
 
-  update(items, interval, slotOptions = {enabled:true,unit:"media"}) {
+  update(items, interval, slotOptions = {enabled: true, unit: 'media'}) {
     this.slotOptions = slotOptions;
     this.items = items;
     this.interval = interval;
@@ -217,6 +297,10 @@ export class Slideshow {
     if (this.pending && (!valid(this.pending) || (!this.pending.isPresentation && slotOptions.enabled === false && this.pending.item.wallOnly && !this.pending.selection.forced))) {
       this.dispose(this.pending);
       this.pending = null;
+    }
+    if (this.standby && !this.isMediaSlideValid(this.standby)) {
+      this.dispose(this.standby);
+      this.standby = null;
     }
     if (this.retiring && !valid(this.retiring)) {
       this.dispose(this.retiring);
@@ -245,8 +329,8 @@ export class Slideshow {
     if (this.mode === mode) return;
     this.mode = mode;
     if (mode !== 'live') {
-      for (const s of [this.active, this.pending, this.retiring]) this.dispose(s);
-      this.active = this.pending = this.retiring = null;
+      for (const s of [this.active, this.pending, this.standby, this.retiring]) this.dispose(s);
+      this.active = this.pending = this.standby = this.retiring = null;
       this.due = true;
     }
     this.last = clock();
@@ -275,6 +359,7 @@ export class Slideshow {
     if (this.active && !this.due) {
       if (this.active.isPresentation) {
         const s = this.active;
+        s.finishedAt = clock();
         this.completedLocalPresentationIds.add(s.presentation.id);
         if (!s.endedEmitted) {
           s.endedEmitted = true;
@@ -314,7 +399,7 @@ export class Slideshow {
       this.retiring = null;
     }
     if (this.pending && (this.pending.isPresentation || this.pending.item.id !== mediaId)) {
-      this.dispose(this.pending);
+      this.parkInStandby(this.pending);
       this.pending = null;
     }
     if (this.active && !this.due) {
@@ -332,7 +417,7 @@ export class Slideshow {
         JSON.stringify({
           ...this.state,
           played: (this.allowAnyId ? this.state.played : this.state.played.filter((x) => x.startsWith('demo-'))).slice(-5000),
-        })
+        }),
       );
     } catch {}
   }
@@ -407,6 +492,9 @@ export class Slideshow {
         this.save();
       }
     }
+    if (s === this.standby) {
+      this.standby = null;
+    }
     this.dispose(s);
   }
 
@@ -417,12 +505,25 @@ export class Slideshow {
     return 'pb-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
   }
 
+  makeCornerFrame() {
+    const frame = document.createElement('div');
+    frame.className = 'wall-pres-frame';
+    frame.setAttribute('aria-hidden', 'true');
+    for (const pos of ['tl', 'tr', 'bl', 'br']) {
+      const c = document.createElement('span');
+      c.className = `wall-pres-corner ${pos}`;
+      frame.appendChild(c);
+    }
+    return frame;
+  }
+
   preparePresentation(selection) {
     const p = selection.presentation;
     if (!p) return;
     const style = ['royal_gold', 'navy_velvet', 'wine_gala'].includes(p.visualStyle) ? p.visualStyle : 'royal_gold';
     const {sizeTier} = computePresentationTypography(p.text, p.kind);
-    const totalMs = Math.max(1000, Math.min(120000, (Number(p.durationSeconds) || 30) * 1000));
+    const durationSec = Math.max(1, Math.min(120, Number(p.durationSeconds) || 30));
+    const totalMs = durationSec * 1000;
 
     const section = document.createElement('section');
     section.className = `wall-buffer-layer wall-pres-layer ${p.kind === 'image_caption' ? 'wall-pres-image-caption' : 'wall-pres-text'} is-style-${style}`;
@@ -430,6 +531,14 @@ export class Slideshow {
     section.dataset.presentationKind = p.kind;
     section.dataset.presentationStyle = style;
     section.setAttribute('aria-live', 'polite');
+
+    section.appendChild(this.makeCornerFrame());
+
+    const timerEl = document.createElement('span');
+    timerEl.className = 'wall-pres-timer-pill' + (p.kind === 'image_caption' ? ' is-floating' : '');
+    timerEl.setAttribute('data-testid', 'wall-presentation-timer');
+    timerEl.setAttribute('aria-hidden', 'true');
+    timerEl.textContent = `${durationSec}s`;
 
     const progressTrack = document.createElement('div');
     progressTrack.className = 'wall-pres-progress';
@@ -440,7 +549,14 @@ export class Slideshow {
     progressTrack.appendChild(progressFill);
 
     let imgNode = null;
+    let textEl = null;
+    let textBox = null;
+    let eventLabelEl = null;
+    let footEl = null;
+
     if (p.kind === 'image_caption') {
+      section.appendChild(timerEl);
+
       const photoStage = document.createElement('div');
       photoStage.className = 'wall-pres-photo-stage';
       imgNode = document.createElement('img');
@@ -451,12 +567,15 @@ export class Slideshow {
 
       const captionBar = document.createElement('div');
       captionBar.className = 'wall-pres-caption-bar';
-      const bodyEl = document.createElement('p');
-      bodyEl.className = 'wall-pres-caption-text';
-      bodyEl.setAttribute('data-testid', 'wall-presentation-text');
+      textBox = document.createElement('div');
+      textBox.className = 'wall-pres-caption-stage';
+      textEl = document.createElement('p');
+      textEl.className = 'wall-pres-caption-text';
+      textEl.setAttribute('data-testid', 'wall-presentation-text');
       // STRICT XSS SAFETY: exclusively textContent, never innerHTML
-      bodyEl.textContent = String(p.text ?? '');
-      captionBar.appendChild(bodyEl);
+      textEl.textContent = String(p.text ?? '');
+      textBox.appendChild(textEl);
+      captionBar.appendChild(textBox);
       captionBar.appendChild(progressTrack);
 
       section.appendChild(photoStage);
@@ -464,18 +583,41 @@ export class Slideshow {
     } else {
       const card = document.createElement('div');
       card.className = 'wall-pres-card';
+
+      const topBar = document.createElement('header');
+      topBar.className = 'wall-pres-top';
       const ornTop = document.createElement('div');
       ornTop.className = 'wall-pres-orn-top';
       ornTop.setAttribute('aria-hidden', 'true');
-      const bodyEl = document.createElement('p');
-      bodyEl.className = 'wall-pres-body';
-      bodyEl.setAttribute('data-testid', 'wall-presentation-text');
+      const diamond = document.createElement('span');
+      diamond.className = 'wall-pres-diamond';
+      ornTop.appendChild(diamond);
+      topBar.appendChild(ornTop);
+      topBar.appendChild(timerEl);
+
+      textBox = document.createElement('div');
+      textBox.className = 'wall-pres-body-stage';
+      textEl = document.createElement('p');
+      textEl.className = 'wall-pres-body';
+      textEl.setAttribute('data-testid', 'wall-presentation-text');
       // STRICT XSS SAFETY: exclusively textContent, never innerHTML
-      bodyEl.textContent = String(p.text ?? '');
-      card.appendChild(ornTop);
-      card.appendChild(bodyEl);
-      card.appendChild(progressTrack);
+      textEl.textContent = String(p.text ?? '');
+      textBox.appendChild(textEl);
+
+      footEl = document.createElement('footer');
+      footEl.className = 'wall-pres-foot';
+      footEl.setAttribute('aria-hidden', 'true');
+      footEl.hidden = !this.eventLabel;
+      eventLabelEl = document.createElement('span');
+      eventLabelEl.className = 'wall-pres-event-label';
+      eventLabelEl.textContent = this.eventLabel;
+      footEl.appendChild(eventLabelEl);
+
+      card.appendChild(topBar);
+      card.appendChild(textBox);
+      card.appendChild(footEl);
       section.appendChild(card);
+      section.appendChild(progressTrack);
     }
 
     const mediaAsset = p.kind === 'image_caption' && p.media
@@ -485,14 +627,22 @@ export class Slideshow {
     const s = {
       isPresentation: true,
       presentation: p,
+      sizeTier,
       item: mediaAsset,
       selection,
       node: section,
       imgNode,
+      textEl,
+      textBox,
+      timerEl,
+      eventLabelEl,
+      footEl,
+      lastTimerSec: durationSec,
       progressFill,
       playbackId: this.makePlaybackId(),
       startedEmitted: false,
       endedEmitted: false,
+      finishedAt: null,
       ready: p.kind === 'text_notice',
       firstFrame: p.kind === 'text_notice',
       starting: false,
@@ -514,6 +664,7 @@ export class Slideshow {
           if (imgNode.decode) await imgNode.decode();
           if (!s.disposed) {
             s.ready = true;
+            this.fitPresentationText(s);
             if (this.due || s.selection?.forced) this.tick();
           }
         } catch {
@@ -524,6 +675,7 @@ export class Slideshow {
         if (!s.disposed) s.error = true;
       });
       this.host.appendChild(section);
+      this.fitPresentationText(s);
       this.pending = s;
       void this.cache
         .load(mediaAsset)
@@ -542,6 +694,7 @@ export class Slideshow {
     }
 
     this.host.appendChild(section);
+    this.fitPresentationText(s);
     this.pending = s;
   }
 
@@ -550,6 +703,25 @@ export class Slideshow {
       this.preparePresentation(selection);
       return;
     }
+    // Reuse a previously decoded standby slide in 0ms when it matches the requested target!
+    if (
+      this.standby &&
+      this.isMediaSlideValid(this.standby) &&
+      this.standby.selection.id === selection.id &&
+      this.standby.selection.kind === selection.kind
+    ) {
+      const reused = this.standby;
+      this.standby = null;
+      reused.selection = selection;
+      reused.remaining = this.photoMs;
+      reused.created = clock();
+      reused.lastProgress = clock();
+      this.host.appendChild(reused.node);
+      this.applyFit(reused);
+      this.pending = reused;
+      return;
+    }
+
     const item = this.items.find((x) => x.id === selection.id && !x.hidden);
     if (!item) return;
     const node = document.createElement(item.type === 'video' ? 'video' : 'img');
@@ -662,7 +834,13 @@ export class Slideshow {
         s.node.setAttribute('data-media-id', s.item.id);
       }
       void s.node.offsetWidth;
+      this.fitPresentationText(s);
       s.node.classList.add('is-visible');
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => {
+          if (!s.disposed) this.fitPresentationText(s);
+        });
+      }
       if (!s.startedEmitted) {
         s.startedEmitted = true;
         this.onPresentationEvent?.({
@@ -703,6 +881,13 @@ export class Slideshow {
   finish(s) {
     if (this.active !== s || this.due) return;
     if (s.isPresentation) {
+      s.remaining = 0;
+      s.finishedAt = clock();
+      if (s.progressFill) s.progressFill.style.transform = 'scaleX(1)';
+      if (s.timerEl && s.lastTimerSec !== 0) {
+        s.lastTimerSec = 0;
+        s.timerEl.textContent = '0s';
+      }
       this.state = completePresentation(this.state, s.presentation, this.items, this.interval, this.slotOptions);
       this.save();
       this.completedLocalPresentationIds.add(s.presentation.id);
@@ -742,6 +927,16 @@ export class Slideshow {
     if (nextPres) return nextPres;
     // 3 & 4. Periodic exclusive slot or normal rotation
     return choose(eligible, state, this.interval, this.slotOptions);
+  }
+
+  warmLookahead(eligible, stateAfterNext) {
+    if (!eligible.length) return;
+    const afterNext = choose(eligible, stateAfterNext, this.interval, this.slotOptions);
+    if (!afterNext) return;
+    const lookItem = eligible.find((m) => m.id === afterNext.id && !m.hidden);
+    if (lookItem && lookItem.type === 'image') {
+      this.cache.warm(lookItem);
+    }
   }
 
   tick() {
@@ -784,6 +979,13 @@ export class Slideshow {
           const ratio = Math.max(0, Math.min(1, 1 - s.remaining / s.totalMs));
           s.progressFill.style.transform = `scaleX(${ratio.toFixed(4)})`;
         }
+        if (s.timerEl) {
+          const sec = Math.max(0, Math.ceil(s.remaining / 1000));
+          if (sec !== s.lastTimerSec) {
+            s.lastTimerSec = sec;
+            s.timerEl.textContent = `${sec}s`;
+          }
+        }
         if (s.remaining === 0) this.finish(s);
       } else if (s.item.type === 'image') {
         s.remaining = tickPhoto(s.remaining, delta, true);
@@ -798,6 +1000,7 @@ export class Slideshow {
         else if (videoStalled(s.lastProgress, now, true)) this.fail(s);
       }
     }
+
     const eligible = eligibleItems(this.items, this.failures, now);
     const predicted = this.active && !this.due
       ? (this.active.isPresentation
@@ -805,10 +1008,55 @@ export class Slideshow {
         : complete(this.state, this.active.selection, this.items, this.interval, this.slotOptions))
       : this.state;
     const target = this.selectNextTarget(eligible, predicted);
+
     if (this.pending && (!target || this.pending.selection.id !== target.id || this.pending.selection.kind !== target.kind)) {
-      this.dispose(this.pending);
+      if (target?.kind === 'presentation' && !this.pending.isPresentation && this.pending.ready) {
+        this.parkInStandby(this.pending);
+      } else {
+        this.dispose(this.pending);
+      }
       this.pending = null;
     }
+
+    // Strict presentation duration guard: if a presentation just finished and the scheduled next asset
+    // is still downloading on a slow link, prefer an already-ready standby/cached asset or cleanly
+    // retire the expired notice after PRESENTATION_MAX_OVERHOLD_MS so it NEVER freezes past its time!
+    if (this.due && this.active?.isPresentation && this.active.finishedAt && (!this.pending || !this.pending.ready)) {
+      const overhold = now - this.active.finishedAt;
+      if (this.standby && this.isMediaSlideValid(this.standby) && this.standby.ready) {
+        if (this.pending) {
+          this.dispose(this.pending);
+          this.pending = null;
+        }
+        const reused = this.standby;
+        this.standby = null;
+        reused.remaining = this.photoMs;
+        this.host.appendChild(reused.node);
+        this.applyFit(reused);
+        this.pending = reused;
+      } else if (overhold >= PRESENTATION_FALLBACK_MS && !this.pending?.isPresentation) {
+        const warmItem = eligible.find((m) => m.type === 'image' && !m.wallOnly && this.cache.has(m) && m.id !== this.pending?.item?.id);
+        if (warmItem) {
+          if (this.pending) {
+            this.dispose(this.pending);
+            this.pending = null;
+          }
+          this.prepare({id: warmItem.id, kind: 'normal', seq: warmItem.seq});
+        }
+      }
+      if ((!this.pending || !this.pending.ready) && overhold >= PRESENTATION_MAX_OVERHOLD_MS) {
+        const expired = this.active;
+        this.active = null;
+        expired.node.removeAttribute('data-testid');
+        expired.node.classList.remove('is-visible');
+        expired.node.classList.add('is-retiring');
+        if (this.retiring) this.dispose(this.retiring);
+        this.retiring = expired;
+        this.retireAt = now + TIMING.fadeMs;
+        this.report(now, true);
+      }
+    }
+
     if (this.pending) {
       const s = this.pending;
       if (
@@ -832,6 +1080,7 @@ export class Slideshow {
         }
       }
     }
+
     if (!this.pending && !this.retiring) {
       const pool = eligibleItems(this.items, this.failures, now);
       const projected = this.active && !this.due
@@ -842,9 +1091,17 @@ export class Slideshow {
       const next = this.selectNextTarget(pool, projected);
       if (next) {
         this.prepare(next);
-        // text_notice is synchronously ready; promote immediately if stage is already due!
-        if (this.due && this.pending?.isPresentation && this.pending.ready) {
+        // text_notice (or standby-reused image) is synchronously ready; promote immediately if stage is already due!
+        if (this.due && this.pending?.ready && (this.pending.isPresentation || this.pending.item?.type === 'image')) {
           this.promote(this.pending, now);
+        }
+        // Background warm of the asset after `next` so subsequent transitions are instant
+        if (next.kind !== 'presentation') {
+          const afterNextState = complete(projected, next, this.items, this.interval, this.slotOptions);
+          this.warmLookahead(pool, afterNextState);
+        } else {
+          const afterPresState = completePresentation(projected, next.presentation, this.items, this.interval, this.slotOptions);
+          this.warmLookahead(pool, afterPresState);
         }
       }
     }
@@ -871,8 +1128,8 @@ export class Slideshow {
     this.dead = true;
     this.ro?.disconnect();
     clearInterval(this.timer);
-    for (const s of [this.active, this.pending, this.retiring]) this.dispose(s);
+    for (const s of [this.active, this.pending, this.standby, this.retiring]) this.dispose(s);
+    this.active = this.pending = this.standby = this.retiring = null;
     this.cache.close();
   }
 }
-

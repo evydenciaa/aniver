@@ -139,3 +139,33 @@ export function computePresentationTypography(text, kind = 'text_notice') {
   if (charCount <= 320 && lineCount <= 9) return {sizeTier: 'sm', charCount, lineCount};
   return {sizeTier: 'xs', charCount, lineCount};
 }
+
+/**
+ * Compute proportional [minPx, maxPx] font-size bounds for the auto-fit binary search
+ * in /tela so short messages look bold and monumental while long messages always stay inside margins.
+ */
+export function getPresentationFontBounds(sizeTier, kind = 'text_notice', hostWidth = 1920) {
+  const w = Math.max(320, Number(hostWidth) || 1920);
+  if (kind === 'image_caption') {
+    const map = {
+      lg: Math.min(54, w * 0.032),
+      md: Math.min(44, w * 0.026),
+      sm: Math.min(36, w * 0.021),
+      xs: Math.min(30, w * 0.018),
+    };
+    const maxPx = Math.max(18, Math.round(map[sizeTier] ?? map.md));
+    const minPx = Math.max(13, Math.round(w * 0.0095));
+    return {minPx: Math.min(minPx, maxPx), maxPx};
+  }
+
+  const map = {
+    xl: Math.min(156, w * 0.088),
+    lg: Math.min(118, w * 0.068),
+    md: Math.min(88, w * 0.052),
+    sm: Math.min(68, w * 0.042),
+    xs: Math.min(54, w * 0.034),
+  };
+  const maxPx = Math.max(24, Math.round(map[sizeTier] ?? map.md));
+  const minPx = Math.max(16, Math.round(w * 0.0115));
+  return {minPx: Math.min(minPx, maxPx), maxPx};
+}

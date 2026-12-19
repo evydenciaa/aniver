@@ -43,6 +43,7 @@ export default function WallPage() {
   const hostRef = useRef(null);
   const playerRef = useRef(null);
   const watermarkRef = useRef(0);
+  const initialLoadedRef = useRef(false);
   const presentationRevRef = useRef(0);
   const presSyncInFlightRef = useRef(false);
   const presSyncRerunRef = useRef(false);
@@ -149,6 +150,8 @@ export default function WallPage() {
       ]);
       setManifest(m);
       if (st.settings) setSettings(st.settings);
+      watermarkRef.current = Math.max(watermarkRef.current, Number(st.watermark) || 0);
+      initialLoadedRef.current = true;
       playerRef.current?.seedExisting(st.items ?? []);
       setStore((prev) => applySnapshot(prev, st.items ?? [], st.watermark, {replace: true}));
       if (Array.isArray(st.presentations)) {
@@ -161,6 +164,7 @@ export default function WallPage() {
   }, [syncPresentations]);
 
   const syncChanges = useCallback(async () => {
+    if (!initialLoadedRef.current) return;
     if (syncInFlightRef.current) {
       syncRerunRef.current = true;
       return;
@@ -268,6 +272,11 @@ export default function WallPage() {
   useEffect(() => {
     if (manifest?.event) {
       document.title = formatEventTitle(manifest.event, 'Telão ao Vivo');
+      const honorees = (manifest.event.honorees ?? []).map((h) => h?.name).filter(Boolean);
+      const label = honorees.length >= 2
+        ? `${honorees[0]} & ${honorees[1]}`
+        : (honorees[0] || manifest.event.title || '');
+      playerRef.current?.setEventLabel?.(label);
     }
   }, [manifest?.event]);
 

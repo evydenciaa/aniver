@@ -209,7 +209,7 @@ services:
         aliases: [aniver-hml-gateway]
       loopback_ingress: {}
     mem_limit: 48m
-    cpus: 0.15
+    cpus: 0.25
     logging: *log-opts
 
 networks:
