@@ -60,3 +60,15 @@ Módulo unificado para exibir avisos de texto (`text_notice`) e fotografias com 
   - `POST /api/admin/wall/presentations/{publicId}/requeue` (`admin,operator`)
   - `PATCH /api/admin/wall/presentations/settings` (`admin` apenas) — configura flag WhatsApp, telefone autorizado e padrão visual/expiração.
   - `POST /api/admin/wall/presentations/sync-identity` (`admin` apenas) — sincroniza `@lid` via consulta somente leitura `POST /group/info`.
+
+## 7. Refinamentos V19.1 (Template Royal Duo Gala, Auto-Fit, Cache Não Bloqueante e Boot Rápido)
+- **Centralização absoluta e estética Royal Duo Gala (`app-production.css`, `AdminPresentationsPanel.jsx`)**:
+  - Seletores com especificidade elevada (`0,3,0`/`0,4,0`, janela e `:fullscreen`) garantem centralização exata (`960×540` em Full HD) sem conflito com as camadas de mídia.
+  - Moldura dupla dourada com 4 florões de canto, fio dourado superior com losango, contador regressivo discreto (`wall-pres-timer`), barra de progresso suave (`70 ms linear`), assinatura do evento no rodapé e prévia 1:1 no `/admin` (`container-type: inline-size`).
+- **Tipografia gigante com `0 px` de overflow (`slideshow.js`, `presentation-parser.js`)**:
+  - `fitPresentationText()` executa busca binária (`<= 8` iterações, `< 1 ms`) dentro dos limites de `getPresentationFontBounds(sizeTier, kind, hostWidth)` e reexecuta em `ResizeObserver`, garantindo leitura a longa distância em textos curtos (`~155 px`), longos de 360+ caracteres (`~68 px`) e barras `image_caption` (`~44 px`) sem jamais sair das margens.
+- **Tempo preciso e `WallAssetCache` não bloqueante (`asset-cache.js`, `slideshow.js`)**:
+  - Cache hit devolve `ObjectURL` imediato (`< 5 ms`, offline-ready); cache miss retorna `{ src: item.src, source: 'direct' }` sem aguardar download completo enquanto `warm()` aquece a Cache API em paralelo (`25 s` timeout, `cache: 'default'` respeitando `ETag/must-revalidate` para revogação imediata), eliminando o congelamento de `8 s` e downloads duplicados.
+  - Slot `standby` desacoplado preserva a próxima mídia já decodificada durante apresentações (`0 ms` de retomada), `warmLookahead()` pré-aquece os próximos ativos, tick `50 ms` e expiração estrita (`350 ms` fallback / teto `1200 ms`).
+- **Boot isolado do `/tela` (`vite.config.js`, `WallPage.jsx`, `compose.{hml,prod}.yaml`)**:
+  - Chunk `react-vendor` remove `admin-uppy` e `gallery-lightbox` (`~305 KB`) do HTML inicial de `/tela`; guarda `initialLoadedRef` evita `GET /api/public/changes?after=0` prematuro; `gateway` calibrado para `0.25 vCPU` (`0 MiB` extras de RAM).

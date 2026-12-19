@@ -323,3 +323,48 @@ Node v22.16.0 em cópias locais de blobs verificadas via git hash-object: schedu
 - **Backup pré-rollout verificado**: `/srv/backups/aniver-prod/pre-v18-20261218-144725` (`postgres.dump` `165 KB`, `prod.env` `0600`, `compose.prod.yaml`, `sha256sum -c SHA256SUMS` 3/3 OK).
 - **Rollout cirúrgico (`--no-build --remove-orphans`)**: pull exclusivo por digest, `aniver-prod` recriada (`12/12` Up/healthy, `~336 MiB` RAM total), migrations `2026_12_18_000009` (`36,55 ms`) e `2026_12_18_000010` (`5,33 ms`) aplicadas (`wall_settings.feature_interval 5 → 10`, `revision 1 → 2`), `nginx -t` OK, `43/43` mídias reais preservadas (`29` galeria normal + `3` `wallOnly` [`1` foto + `2` vídeos] + `11` ocultas, `0` excluídas, `used_bytes=188.786.653`).
 - **Smoke HTTPS estrito (`34/34` PASS, sem `-k`, sem teste de carga)**: `/`, `/admin`, `/tela`, `/manifest.webmanifest`, `/api/health` (`production`), `/api/health/ready` → `200`; `/api/internal/tus/hooks`, `/api/does-not-exist`, `/assets/nonexistent-v18.js`, `/media/{id}/original/1` → `404`; anônimos em `/api/admin/*` e `PATCH`/`DELETE /api/admin/uploads/tus/*` → `401`, `DELETE /api/admin/media/{id}` → `419`; `/api/public/manifest` (`feature_interval=10`, zero endereço privado); `/api/public/gallery/media` (`29` fotos normais, `0` destaques, `ETag: W/"gm18-1-65-all-50-top"`, `304`, zero leak privado); `/api/public/gallery/featured` → `[]`; `/api/public/wall/state` (`32` itens, `3` `wallOnly` incluindo os `2` vídeos destacados, `ETag: W/"ws18-1-65-2"`, `304`); vídeo `wallOnly` real com `HTTP Range 206` (`bytes 0-1023/11013734`); `/api/public/changes` (`counts.all=29`); `8/8` filas Redis = `0`, `0 failed_jobs`; `worker-realtime` estritamente `aniver-prod_internal`; host com `6.443 MiB` RAM livres (`Mem PSI avg300=0.00`, `43 GB` livres em `/`); todos os serviços vizinhos (`caddy`, `evolution-go`, `smartdialer`, `meta-cloudapi`, `sms-gateway`, `telegram-campaign`) intocados sem reinício.
+
+---
+
+## V18.1 — Exibição Instantânea (`Exibir agora`) no Telão (`df5c53a`, PR #4, tag `v1.0.0-v18.1`) — 2026-12-19
+
+- **Causa-raiz e correção**: comandos globais `show_now` agora disparam broadcast direto via Reverb `wall.command` e sincronização imediata no `WallPage.jsx` inclusive em telas `/tela` não pareadas, eliminando o atraso anterior de ~12 s de polling.
+- **CI Linux `5/5` (`https://github.com/evydenciaa/aniver/actions/runs/50424294569`)**: aprovado integralmente.
+- **Promoção autorizada em produção (`aniver-prod`)**: backup `/srv/backups/aniver-prod/pre-v18.1-20261219-011930` (`SHA256SUMS` OK), smoke HTTPS estrito `20/20` PASS, `12/12` containers saudáveis (`~348 MiB` RAM), serviços vizinhos intocados.
+
+---
+
+## V19 — Central de Apresentações Interativas (`0140ffb`, PR #5, tag `v1.0.0-v19`) — 2026-12-19
+
+- **Escopo entregue**: tabela dedicada `wall_presentations` + `wall_presentation_playbacks` (migration `2026_12_19_000011_create_wall_presentations_table.php`), `event_counters.last_presentation_rev` independente da galeria, parser único (`5-Texto`, `10-Texto`, padrão `30 s`, `1..120 s`), segurança WhatsApp fail-closed com PN + `@lid` via `POST /group/info` somente leitura, rejeição explícita de `SendMessage`, pré-reserva de ID outbound (`ANV...`), ciclo de vida transacional `image_caption`, sinalização Reverb sem texto/PII (`wall.presentations`) + `GET /api/public/wall/presentations` com `ETag/304`, confirmação exclusiva de TV pareada (`401` anônimo), correção de bug real de `revision` no `/started` (`9e73675`) e seção **Apresentações** em `/admin`.
+- **CI Linux `5/5` (`https://github.com/evydenciaa/aniver/actions/runs/50474948600` e `https://github.com/evydenciaa/aniver/actions/runs/50484237545`, commit `0140ffb`)**:
+  - `unit` (9 s): `verify-foundation.py` + **59/59** testes Node.
+  - `browser` (58 s): Vite build + **8/8** Playwright preview.
+  - `api-postgres-integration`: **29/29** `contract-test.php` + **34/34** PHPUnit PG 16 / Redis 7 (incl. segurança PN/`@lid`, anti-race outbound, `image_caption`, `>500` mídias, ETag e TV pareada) + `libvips` 24MP.
+  - `e2e-production-stack`: **12/12** Playwright produção (incl. `wall-presentations.spec.mjs`: texto, `image_caption`, XSS, TV pareada, hide/cancel sem `409`), **E11 Burst** `p95=1.982 ms` / **Soak** `p95=308 ms` / `0` erros, **E12 Restore** e `verify-release.py --mode production` PASS.
+  - `publish-images`: `ghcr.io/evydenciaa/aniver-api@sha256:bad9ebe36e0c0028f9221b805a7b2097835a3159ee43f9e69b7ce960ded4806f`.
+- **Promoção & ativação autorizada em produção (`aniver-prod`, 2026-12-19)**:
+  - Backup `/srv/backups/aniver-prod/pre-v19-20261219-115604` (`postgres.dump` `168K`, `prod.env` `0600`, `compose.prod.yaml`, `SHA256SUMS` 3/3 OK).
+  - Migration `000011` aplicada em `339,60 ms` (`43/43` mídias, `110/110` variantes e `used_bytes=143.574.761` preservados).
+  - WhatsApp fail-closed ativado com `@lid` sincronizado via `POST /group/info` (`resolved_count=1`) e `LIVE_SENDER_SECURITY_CHECK=PASS` (`matchLid=true`, `matchPn=true`, `rejectGuestPn=false`, `rejectGuestLid=false`).
+  - Smoke HTTPS estrito **`23/23` PASS** (`https://foto.etijucas.com.br/`), criação + cancelamento ao vivo via painel validados e limpos (`tmp_users=0`), `12/12` containers saudáveis (`~364 MiB` RAM), `8/8` filas = `0`, `0 failed_jobs`, vizinhos VPS intocados.
+
+---
+
+## V19.1 — Centralização Royal Duo Gala, Auto-Fit, Precisão de Tempo e Boot Rápido do `/tela` (`33be757`, PR #6, tag `v1.0.0-v19.1`) — 2026-12-19
+
+- **Diagnóstico forense em produção e correções (`bebe225`, `7a11f47`)**:
+  1. **Card deslocado no canto inferior direito**: corrigido com especificidade CSS `0,3,0`/`0,4,0` (janela e `:fullscreen`) + novo template Royal Duo Gala (moldura dupla dourada, 4 florões, fio dourado com losango, contador regressivo discreto, barra de progresso `70 ms linear`, assinatura do evento e prévia 1:1 no `/admin` via `container-type: inline-size`).
+  2. **Slide travado com barra em 100% / tempo excedido**: `WallAssetCache` passou a devolver `ObjectURL` instantâneo em hit e `{ src, source: 'direct' }` imediato em miss com `warm()` paralelo (`25 s`, `cache: 'default'` respeitando `ETag/must-revalidate`); `slideshow.js` ganhou slot `standby` preservando a próxima foto decodificada (`0 ms` de retomada), `warmLookahead()`, tick `50 ms`, expiração estrita (`350 ms` fallback / teto `1200 ms`) e `fitPresentationText()` por busca binária (`<= 8` iterações, `ResizeObserver`).
+  3. **Boot lento do `/tela`**: chunk dedicado `react-vendor` em `vite.config.js` eliminou `~305 KB` (`admin-uppy` + `gallery-lightbox`) do HTML/boot inicial; guarda `initialLoadedRef` em `WallPage.jsx` eliminou `GET /api/public/changes?after=0`; `gateway` ajustado de `0.15` para `0.25 vCPU` (`0 MiB` extras de RAM).
+- **CI Linux `5/5` (`https://github.com/evydenciaa/aniver/actions/runs/50497855660` na PR #6 e `https://github.com/evydenciaa/aniver/actions/runs/50499967740` em `main`)**:
+  - `unit` (6 s): `verify-foundation.py` + **61/61** testes Node (incl. isolamento `react-vendor` e `WallAssetCache` não bloqueante).
+  - `browser` (1m25s): Vite build + **8/8** Playwright preview.
+  - `api-postgres-integration` (1m29s): **29/29** contrato + **34/34** PHPUnit PG/Redis.
+  - `e2e-production-stack` (6m24s): **12/12** Playwright produção (incl. asserções `1920×1080` de centralização `960×540`, texto curto gigante, texto longo 360+ chars e `0 px` overflow), **E11 Soak** `p95=299 ms`, **E12 Restore** e `verify-release.py --mode production` PASS.
+  - `publish-images` (3m31s): `ghcr.io/evydenciaa/aniver-gateway@sha256:8111fe69a1f81246bc7ff952671b980bf90227aedc313ea7598264e5f07f7f12`.
+- **Homologação isolada `aniver-hml` + Promoção autorizada em `aniver-prod` (`2026-12-19`)**:
+  - `aniver-hml` (`127.0.0.1:18080`): confirmados `react-vendor`, zero `admin-uppy`/`gallery-lightbox`, CSS Royal Duo Gala, auto-fit, slot `standby`, `nginx -t` OK, `/api/health` e `/api/health/ready` `200`; parada limpa (`HML_RUNNING_AFTER=0`).
+  - Backup pré-rollout: `/srv/backups/aniver-prod/pre-v19.1-20261219-144043` (`postgres.dump` `184K`, `prod.env` `0600`, `compose.prod.yaml`, `SHA256SUMS` 3/3 OK).
+  - Rollout cirúrgico exclusivo de `gateway` (`--no-build --no-deps`, zero migrations, zero reinício nos demais 11 containers `aniver-prod`; `NanoCpus=250000000`, `nginx -t` OK, `healthy`).
+  - **Smoke HTTPS estrito + Chromium `1920×1080` ao vivo em `https://foto.etijucas.com.br/tela`**: rotas `200`, `ETag → 304` em `/api/public/gallery/media`, `/api/public/wall/state` e `/api/public/wall/presentations`, segurança `401`/`404` intacta; captura real ao vivo em **`960×540`**, `1755×985 px`, fonte **`155 px`**, **`0 px` overflow**, transição automática em **`~5 s`** sem travamento, `0` erros JS, `0` requisições a `admin-uppy`/`gallery-lightbox`, `0` chamadas prematuras `changes?after=0`; `12/12` containers `aniver-prod` (`~368 MiB` RAM total, `gateway` `6,08 MiB`), `8/8` filas Redis = `0`, `0 failed_jobs`, `43/43` mídias e `110/110` variantes intactas, host com `6.284 MiB` livres e **todos os vizinhos VPS (`caddy`, `evolution-go`, `smartdialer`, `meta-cloudapi`, `sms-gateway`, `telegram-campaign`) com `StartedAt` inalterado**.
