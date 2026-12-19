@@ -79,3 +79,17 @@ test('LiveBulkUpload guards against duplicate X-Aniver-Upload-Token header conca
   assert.ok(src.includes("req.getHeader?.('X-Aniver-Upload-Token')"), 'onBeforeRequest must skip setHeader if token already attached');
   assert.ok(src.includes('withCredentials: true'), 'Tus client must include same-origin credentials');
 });
+
+test('vite config isolates react-vendor so built index.html never preloads admin-uppy or gallery-lightbox', () => {
+  const viteCfg = readFileSync(join(repoRoot, 'apps', 'web', 'vite.config.js'), 'utf8');
+  assert.ok(viteCfg.includes("return 'react-vendor'"), 'vite.config.js must split react-vendor cleanly');
+
+  const distHtmlPath = join(repoRoot, 'apps', 'web', 'dist', 'index.html');
+  try {
+    const html = readFileSync(distHtmlPath, 'utf8');
+    assert.ok(!html.includes('admin-uppy'), 'dist/index.html must never preload admin-uppy on public / or /tela');
+    assert.ok(!html.includes('gallery-lightbox'), 'dist/index.html must never preload gallery-lightbox on /tela');
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
+  }
+});

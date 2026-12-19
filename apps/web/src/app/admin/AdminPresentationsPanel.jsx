@@ -368,8 +368,15 @@ export function AdminPresentationsPanel({
               }
               data-size={sizeTier}
             >
+              <div className="wall-pres-frame" aria-hidden="true">
+                <span className="wall-pres-corner tl" />
+                <span className="wall-pres-corner tr" />
+                <span className="wall-pres-corner bl" />
+                <span className="wall-pres-corner br" />
+              </div>
               {kind === 'image_caption' ? (
                 <>
+                  <span className="wall-pres-timer-pill is-floating" aria-hidden="true">{duration}s</span>
                   <div className="wall-pres-photo-stage">
                     {selectedPhoto ? (
                       <img className="wall-pres-photo" src={selectedPhoto.thumb640 || selectedPhoto.src} alt="" />
@@ -378,14 +385,31 @@ export function AdminPresentationsPanel({
                     )}
                   </div>
                   <div className="wall-pres-caption-bar">
-                    <p className="wall-pres-caption-text">{previewText}</p>
+                    <div className="wall-pres-caption-stage">
+                      <p className="wall-pres-caption-text">{previewText}</p>
+                    </div>
+                    <div className="wall-pres-progress" aria-hidden="true">
+                      <div className="wall-pres-progress-fill" style={{transform: 'scaleX(0.45)'}} />
+                    </div>
                   </div>
                 </>
               ) : (
-                <div className="wall-pres-card">
-                  <div className="wall-pres-orn-top" aria-hidden="true" />
-                  <p className="wall-pres-body">{previewText}</p>
-                </div>
+                <>
+                  <div className="wall-pres-card">
+                    <header className="wall-pres-top">
+                      <div className="wall-pres-orn-top" aria-hidden="true">
+                        <span className="wall-pres-diamond" />
+                      </div>
+                      <span className="wall-pres-timer-pill" aria-hidden="true">{duration}s</span>
+                    </header>
+                    <div className="wall-pres-body-stage">
+                      <p className="wall-pres-body">{previewText}</p>
+                    </div>
+                  </div>
+                  <div className="wall-pres-progress" aria-hidden="true">
+                    <div className="wall-pres-progress-fill" style={{transform: 'scaleX(0.45)'}} />
+                  </div>
+                </>
               )}
             </div>
           </div>
