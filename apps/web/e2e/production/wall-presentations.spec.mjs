@@ -75,12 +75,65 @@ test('V19: admin text_notice (XSS-safe), paired TV confirmation, unpaired isolat
     ]);
     await expect(pairedPres.getByTestId('wall-presentation-text')).toHaveText(xssPayload);
     await expect(unpairedPres.getByTestId('wall-presentation-text')).toHaveText(xssPayload);
+    await expect(pairedPres.getByTestId('wall-presentation-timer')).toBeVisible();
     expect(await wPaired.evaluate(() => window.__v19xss)).toBeUndefined();
     expect(await wUnpaired.evaluate(() => window.__v19xss)).toBeUndefined();
 
-    // Paired official TV confirms completion after ~3s visible time -> admin "Concluídas" shows completed!
+    // V19.1: Verify geometric Full HD centering (zero bottom-right offset!), bold headline typography, and zero text overflow
+    const presGeom = await pairedPres.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const box = el.querySelector('.wall-pres-body-stage');
+      const txt = el.querySelector('[data-testid="wall-presentation-text"]');
+      const fontSize = txt ? parseFloat(getComputedStyle(txt).fontSize) : 0;
+      return {
+        cx: r.left + r.width / 2,
+        cy: r.top + r.height / 2,
+        width: r.width,
+        height: r.height,
+        fontSize,
+        overflowY: box && txt ? txt.scrollHeight - box.clientHeight : 0,
+        overflowX: box && txt ? txt.scrollWidth - box.clientWidth : 0,
+      };
+    });
+    expect(Math.abs(presGeom.cx - 960)).toBeLessThan(24);
+    expect(Math.abs(presGeom.cy - 540)).toBeLessThan(24);
+    expect(presGeom.width).toBeGreaterThan(1600);
+    expect(presGeom.height).toBeGreaterThan(880);
+    expect(presGeom.fontSize).toBeGreaterThanOrEqual(48);
+    expect(presGeom.overflowY).toBeLessThanOrEqual(4);
+    expect(presGeom.overflowX).toBeLessThanOrEqual(4);
+
+    // Paired official TV confirms completion after ~3s visible time (never stalling past duration!)
     await a.getByTestId('pres-filter-completed').click();
-    await expect(a.getByTestId('pres-row').filter({hasText: 'Parabéns V19'}).first()).toHaveAttribute('data-state', 'completed', {timeout: 15000});
+    await expect(a.getByTestId('pres-row').filter({hasText: 'Parabéns V19'}).first()).toHaveAttribute('data-state', 'completed', {timeout: 12000});
+
+    // 1b. Long multiline text (360+ chars) auto-fits cleanly inside margins with ZERO clipping/overflow
+    const longNotice = [
+      'Atenção queridos convidados! 🥂✨',
+      'Em instantes vamos cantar o Parabéns no salão principal com toda a família reunida.',
+      'Enquanto isso, continuem enviando suas melhores fotos e vídeos no grupo da festa para aparecerem ao vivo no telão e na galeria do celular!',
+      'Muito obrigado por celebrarem esta noite inesquecível conosco! 💛🎉',
+    ].join('\n');
+    await a.getByTestId('pres-filter-active').click();
+    await a.getByTestId('pres-text-input').fill(longNotice);
+    await a.getByTestId('pres-dur-input').fill('3');
+    await a.getByTestId('pres-style-royal_gold').click();
+    await a.getByTestId('pres-submit-now').click();
+    await expect(pairedPres.getByTestId('wall-presentation-text')).toHaveText(longNotice, {timeout: 10000});
+    const longGeom = await pairedPres.evaluate((el) => {
+      const box = el.querySelector('.wall-pres-body-stage');
+      const txt = el.querySelector('[data-testid="wall-presentation-text"]');
+      return {
+        fontSize: txt ? parseFloat(getComputedStyle(txt).fontSize) : 0,
+        overflowY: box && txt ? txt.scrollHeight - box.clientHeight : 999,
+        overflowX: box && txt ? txt.scrollWidth - box.clientWidth : 999,
+      };
+    });
+    expect(longGeom.fontSize).toBeGreaterThanOrEqual(20);
+    expect(longGeom.overflowY).toBeLessThanOrEqual(4);
+    expect(longGeom.overflowX).toBeLessThanOrEqual(4);
+    await a.getByTestId('pres-filter-completed').click();
+    await expect(a.getByTestId('pres-row').filter({hasText: 'Atenção queridos convidados'}).first()).toHaveAttribute('data-state', 'completed', {timeout: 12000});
 
     // 2. Create longer notice (20s, show_now), cancel it while active -> immediately vanishes from /tela!
     await a.getByTestId('pres-filter-active').click();

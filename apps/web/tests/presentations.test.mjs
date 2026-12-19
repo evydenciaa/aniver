@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   computePresentationTypography,
+  getPresentationFontBounds,
   parsePresentationInput,
 } from '../src/features/wall/presentation-parser.js';
 import {
@@ -60,6 +61,20 @@ test('V19 typography adapts tier cleanly by Unicode length and line count', () =
   assert.equal(computePresentationTypography('A'.repeat(400), 'text_notice').sizeTier, 'xs');
   assert.equal(computePresentationTypography('Foto linda!', 'image_caption').sizeTier, 'lg');
   assert.equal(computePresentationTypography('B'.repeat(240), 'image_caption').sizeTier, 'xs');
+
+  // Auto-fit font bounds scale monotonically and give short notices bold Full HD presence
+  const xl = getPresentationFontBounds('xl', 'text_notice', 1920);
+  const lg = getPresentationFontBounds('lg', 'text_notice', 1920);
+  const md = getPresentationFontBounds('md', 'text_notice', 1920);
+  const sm = getPresentationFontBounds('sm', 'text_notice', 1920);
+  const xs = getPresentationFontBounds('xs', 'text_notice', 1920);
+  assert.ok(xl.maxPx >= 130 && xl.maxPx <= 160, `Expected bold xl ceiling, got ${xl.maxPx}`);
+  assert.ok(xl.maxPx > lg.maxPx && lg.maxPx > md.maxPx && md.maxPx > sm.maxPx && sm.maxPx > xs.maxPx);
+  assert.ok(xs.minPx >= 16 && xs.minPx <= xs.maxPx);
+
+  const capLg = getPresentationFontBounds('lg', 'image_caption', 1920);
+  const capXs = getPresentationFontBounds('xs', 'image_caption', 1920);
+  assert.ok(capLg.maxPx > capXs.maxPx && capXs.minPx >= 13);
 });
 
 test('V19 scheduler: 10 consecutive presentations obey FIFO + anti-starvation (3 pres : 1 media) and show_now priority', () => {
