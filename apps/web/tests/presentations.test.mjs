@@ -106,7 +106,7 @@ test('V19 scheduler: 10 consecutive presentations obey FIFO + anti-starvation (3
     if (pSel) {
       timeline.push(`P:${pSel.id}`);
       seen.add(pSel.id);
-      state = completePresentation(state, pSel.presentation, media, 10);
+      state = completePresentation(state, pSel.presentation);
     } else {
       const mSel = choose(media, state, 10);
       timeline.push(`M:${mSel.id}`);
@@ -131,7 +131,7 @@ test('V19 scheduler: 10 consecutive presentations obey FIFO + anti-starvation (3
     const sel = chooseNextPresentation(queue, emptyState, 0, emptySeen);
     assert.equal(sel?.id, `p${i + 1}`);
     emptySeen.add(sel.id);
-    emptyState = completePresentation(emptyState, sel.presentation, [], 10);
+    emptyState = completePresentation(emptyState, sel.presentation);
   }
 
   // show_now always preempts even at anti-starvation cap
@@ -145,34 +145,31 @@ test('V19 scheduler: 10 consecutive presentations obey FIFO + anti-starvation (3
   assert.equal(urgentSel?.forced, true);
 });
 
-test('V19 scheduler: text_notice does NOT increment normalSince; image_caption marks photo played & counts +1 normal without immediate repeat', () => {
+test('V19 scheduler: notices leave exclusive cadence unchanged and photo captions avoid immediate photo repeats', () => {
   const media = [
     {id: 'm1', seq: 1, type: 'image', hidden: false, featured: false, wallOnly: false},
     {id: 'm2', seq: 2, type: 'image', hidden: false, featured: false, wallOnly: false},
     {id: 'ex1', seq: 3, type: 'video', hidden: false, featured: true, wallOnly: true},
   ];
 
-  let state = initialState();
-  // Text notice leaves normalSince and played completely unchanged
-  state = completePresentation(state, {id: 'pt1', kind: 'text_notice', text: 'Oi', durationSeconds: 5}, media, 10, {enabled: true, unit: 'media'});
-  assert.equal(state.normalSince, 0);
+  let state = {...initialState(), normalSince: 9};
+  state = completePresentation(state, {id: 'pt1', kind: 'text_notice', text: 'Oi', durationSeconds: 5});
+  assert.equal(state.normalSince, 9);
   assert.deepEqual(state.played, []);
 
-  // Image caption for m1 marks m1 in played, sets lastNormalSeq=1, increments normalSince to 1
   state = completePresentation(
     state,
     {id: 'pi1', kind: 'image_caption', text: 'Legenda', durationSeconds: 10, media: media[0]},
-    media,
-    10,
-    {enabled: true, unit: 'media'},
   );
-  assert.equal(state.normalSince, 1);
+  assert.equal(state.normalSince, 9);
   assert.deepEqual(state.played, ['m1']);
   assert.equal(state.lastNormalSeq, 1);
 
   // Immediately next normal choice picks m2 (unseen fresh), NOT m1 again!
   const nextNormal = choose(media, state, 10, {enabled: true, unit: 'media'});
   assert.equal(nextNormal.id, 'm2');
+  state = complete(state, nextNormal, media, 10, {enabled: true, unit: 'media'});
+  assert.equal(choose(media, state, 10, {enabled: true, unit: 'media'}).id, 'ex1');
 });
 
 test('V19 unpaired seen-presentations ledger persists locally and caps size', () => {

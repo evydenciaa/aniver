@@ -77,8 +77,27 @@ export const PRESENTATION_STATE_LABELS = {
   queued: 'Na fila',
   displaying: 'Em exibição',
   completed: 'Concluída',
+  interrupted: 'Interrompida',
   expired: 'Expirada',
   cancelled: 'Cancelada',
+};
+
+export const PRESENTATION_REASON_LABELS = {
+  admin_cancelled: 'Cancelada pelo operador',
+  media_hidden: 'Foto vinculada foi ocultada',
+  media_rejected: 'Foto vinculada foi rejeitada',
+  media_deleted: 'Foto vinculada foi excluída',
+  processing_failed: 'Falha ao processar a foto vinculada',
+  ttl_expired: 'Tempo limite na fila expirado',
+  expired_during_display: 'Expirou durante exibição',
+  tv_reloaded_mid_playback: 'TV recarregou durante a exibição',
+  operator_preempted: 'Substituída por intervenção do operador',
+  operator_skipped: 'Pulada pelo operador',
+  browser_closed: 'Navegador da TV fechado',
+  media_unavailable: 'Mídia indisponível na TV',
+  playback_failed: 'Falha ao exibir na TV',
+  playback_interrupted: 'Exibição interrompida',
+  playback_interrupted_timeout: 'TV não confirmou conclusão no prazo (não reexibida)',
 };
 
 export const PRESENTATION_KIND_LABELS = {
@@ -187,7 +206,9 @@ export const AUDIT_ACTION_LABELS = {
   'presentation.tv_started': 'Apresentação iniciada na TV oficial',
   'presentation.tv_completed': 'Apresentação concluída na TV oficial',
   'presentation.tv_skipped': 'Apresentação pulada na TV oficial',
+  'presentation.tv_interrupted': 'Apresentação interrompida na TV oficial',
   'presentation.tv_failed': 'Falha ao exibir apresentação na TV',
+  'presentation.interrupted': 'Apresentação encerrada como interrompida',
   'presentation.settings_updated': 'Configuração de apresentações atualizada',
   'presentation.whatsapp_identity_synced': 'Identidade WhatsApp sincronizada',
 };

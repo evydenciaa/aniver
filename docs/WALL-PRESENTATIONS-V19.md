@@ -42,17 +42,17 @@ Módulo unificado para exibir avisos de texto (`text_notice`) e fotografias com 
   4. Rotação normal (`fresh` FIFO 3:1 `replay`).
 - **Não interrupção de vídeo**: apresentações `next_transition` aguardam o término natural do vídeo em reprodução; apenas `show_now` explícito preempta.
 - **Anti-starvation**: `MAX_CONSECUTIVE_PRESENTATIONS = 3` garante alternância com o acervo fotográfico quando há longas filas de avisos.
-- **Contabilização justa**: `text_notice` não incrementa `normalSince` (contador para `Só telão`); `image_caption` conta como `1` exibição normal e marca `media.id` em `played` para evitar repetição imediata como foto inédita.
+- **Cadência das exclusivas**. Tanto `text_notice` quanto `image_caption` preservam `normalSince`. O aviso de foto marca `media.id` em `played` para evitar repetição imediata no rodízio regular.
 - **Renderização segura Full HD**: HTML/CSS nativo no tema Royal Duo (`royal_gold`, `navy_velvet`, `wine_gala`), tipografia adaptativa em 4 faixas, barra de progresso pelo tempo efetivamente visível (pausa congela o relógio), inserção estritamente via `textContent` (imune a XSS, sem interpretação de HTML e sem fontes externas).
 - **Confirmação da TV oficial pareada**:
-  - `POST /api/wall/presentations/{publicId}/started` e `POST /api/wall/presentations/{publicId}/completed` exigem Bearer token de sessão de TV pareada (`wall_player_sessions` ativa). Navegadores anônimos/não pareados recebem `401` e utilizam apenas ledger local em memória (`createSeenPresentationsLedger`) sem consumir a fila global no servidor.
-  - `ReconcilerService::runOnce()` expira apresentações vencidas (`expires_at`) e recupera apresentações presas em `displaying` sem progresso (`display_timeout`).
+  - `POST /api/wall/presentations/{publicId}/started` admite o slide antes da exibição. `/completed` confirma a transição terminal para o playback admitido. Ambos exigem Bearer da sessão pareada `main` / `tv-main`. Sessões anônimas, substituídas ou secundárias recebem `401`.
+  - `ReconcilerService::runOnce()` expira apresentações vencidas (`expires_at`) e encerra avisos em `displaying` que ultrapassam o prazo em `interrupted`.
 
 ## 6. Contratos HTTP
-- **Público (telão)**: `GET /api/public/wall/presentations` (`ETag/304`, inclui `presentation_rev`, `pending`, `active`, projeção sanitizada de imagem para `image_caption`).
+- **Leitura pelo telão**. `GET /api/public/wall/state` entrega as mídias, as configurações e a revisão da fila sem o conteúdo dos avisos. `GET /api/public/wall/presentations` exige o Bearer da TV oficial para entregar `items`, `displaying` e `display_options` (`ETag/304` privado). Sem essa sessão, os arrays da fila retornam vazios.
 - **TV pareada (Bearer token)**:
-  - `POST /api/wall/presentations/{publicId}/started` (`playback_id`, `session_id`)
-  - `POST /api/wall/presentations/{publicId}/completed` (`playback_id`, `session_id`, `visible_ms`, `exit_reason`)
+  - `POST /api/wall/presentations/{publicId}/started` (`playback_id`). Só promover o slide ao receber `accepted: true` e `state: displaying`.
+  - `POST /api/wall/presentations/{publicId}/completed` (`playback_id`, `visible_ms`, `exit_reason`). O servidor identifica a sessão pelo Bearer nos dois endpoints.
 - **Painel `/admin` (sessão + CSRF + RBAC)**:
   - `GET /api/admin/wall/presentations` (`admin,operator`) — lista fila, histórico, contadores e configurações sanitizadas.
   - `POST /api/admin/wall/presentations` (`admin,operator`, `Idempotency-Key`) — cria `text_notice` ou `image_caption` direto no ANIVER (independente da Evolution Go).
@@ -72,3 +72,19 @@ Módulo unificado para exibir avisos de texto (`text_notice`) e fotografias com 
   - Slot `standby` desacoplado preserva a próxima mídia já decodificada durante apresentações (`0 ms` de retomada), `warmLookahead()` pré-aquece os próximos ativos, tick `50 ms` e expiração estrita (`350 ms` fallback / teto `1200 ms`).
 - **Boot isolado do `/tela` (`vite.config.js`, `WallPage.jsx`, `compose.{hml,prod}.yaml`)**:
   - Chunk `react-vendor` remove `admin-uppy` e `gallery-lightbox` (`~305 KB`) do HTML inicial de `/tela`; guarda `initialLoadedRef` evita `GET /api/public/changes?after=0` prematuro; `gateway` calibrado para `0.25 vCPU` (`0 MiB` extras de RAM).
+
+## 8. Endurecimento V19.2 (Exibição Única Autoritativa, Precisão Monotônica, Visual Royal Duo e Engine O(1))
+- **Exibição única (`at-most-once`) e ownership atômico (`migrations/2026_12_19_000012_harden_wall_presentations_oneshot.php`, `PresentationService.php`)**:
+  - Novo estado terminal **`interrupted`** (`CHECK` constraint aditiva + índice composto `(presentation_id, session_id, playback_id, event_type)`).
+  - `expireStalePresentations()` **nunca** devolve uma apresentação já iniciada (`displaying`) para `queued`: encerra em `state='interrupted'` (`playback_interrupted_timeout` / `expired_during_display`) com auditoria estruturada; `Reexibir` cria nova linha com novo `public_id` (ULID) e idempotência `Idempotency-Key`.
+  - `confirmPlaybackEvent()` trava a propriedade por sessão e playback. Uma segunda aba recebe `409 already_displaying` e uma TV secundária recebe `401`. A conclusão sem admissão recebe `409 playback_not_started`. Retentativas com a mesma tupla são idempotentes e eventos em estados terminais preservam o resultado. Avisos vencidos não recebem admissão (`ttl_expired`, padrão `30 min`). [ADR-003](decisions/ADR-003-admissao-avisos-tv.md)
+  - `GET /api/public/wall/presentations` retorna apenas `state = 'queued'` em `items` e lista leve de propriedade `displaying` separada (zero texto/PII) para confirmação de cancelamento sem permitir re-agendamento após reload.
+- **TV oficial pareada + ledger persistente (`media-store.js`, `WallPage.jsx`, `AdminPresentationsPanel.jsx`)**:
+  - Somente a **TV oficial pareada** recebe e confirma avisos únicos (`/tela` público não pareado continua reproduzindo fotos, vídeos e `Só telão` normalmente sem mutações anônimas).
+  - `createOfficialPresentationLedger(localStorage)` + `BroadcastChannel` coordenam múltiplas abas, recuperam recarregamentos no meio da apresentação como `interrupted` (`tv_reloaded_mid_playback`) sem reexibir e mantêm fila durável de retentativa de `/completed` em falhas temporárias de rede.
+- **Precisão temporal monotônica & performance `O(1)` (`slideshow.js`, `asset-cache.js`)**:
+  - Cronômetro baseado em relógio monotônico real (`performance.now()`) iniciado no primeiro `requestAnimationFrame` visível + `setTimeout` dedicado (imune a janks `> 500 ms`); `show_now` executa com duração finita mesmo com o slideshow pausado e restaura o estado pausado ao encerrar; preempção emite `interrupted` (`operator_preempted`); retirada garantida em `<= 180 ms` mesmo sob rede lenta ou vídeo sem primeiro frame (`VIDEO_FIRST_FRAME_TIMEOUT_MS = 3500`).
+  - Memoização de `eligibleItems` + `target` (`scheduleDirty`) reduz cálculos por 1.000 ticks de `1.000 → 24` (`-97,6%`) e elimina `92%` das atualizações React redundantes no steady state (`600` mídias: `141,65 ms → 7,67 ms`, `p95` `-99,7%`).
+- **Refinamento visual Royal Duo (`app-production.css`, `PartyBrand.jsx`, `AdminPresentationsPanel.jsx`)**:
+  - Safe area de `5%` validada em `1280×720`, `1920×1080` e `3840×2160`, tipografia principal **sans-serif** de alta legibilidade para TVs/projetores (zero fontes externas), assinatura dinâmica com nomes em **serif elegante + etiquetas de idade** vindos exclusivamente de `manifest.event.honorees` (zero hardcode), contador e barra de progresso (animação CSS GPU) desativados por padrão no `/tela` com toggles opcionais no `/admin` e prévia 16:9 sincronizada 1:1.
+- **Observabilidade sanitizada**: `system_audit_logs` correlaciona `presentation_id`, `playback_id`, `session_id`, `source`, `state`, `duration_seconds`, `visible_ms`, `arrival_to_visible_ms`, `overhold_ms`, `transition_ms`, `fallback_used`, `cache_hit` e `reason` sem gravar texto da mensagem, telefone ou JID.

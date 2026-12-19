@@ -10,13 +10,16 @@ import {
   connectRealtime,
   createCommandLedger,
   createHeartbeatTracker,
-  createSeenPresentationsLedger,
+  createOfficialPresentationLedger,
   createStoreState,
   shouldAcceptWallCommand,
   toVisibleList,
 } from '../store/media-store.js';
 
 const PAIR_KEY = 'aniver_wall_session_v1';
+const TAB_ID = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+  ? crypto.randomUUID()
+  : 'tab-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
 
 function readPairedSession() {
   try {
@@ -37,7 +40,11 @@ export default function WallPage() {
   });
   const [status, setStatus] = useState({cache: {}, current: null, presentation: null, featured: false});
   const [live, setLive] = useState(false);
-  const [presentations, setPresentations] = useState([]);
+  const [presentationsState, setPresentationsState] = useState({
+    items: [],
+    displaying: [],
+    displayOptions: {showTimer: false, showProgress: false},
+  });
 
   const stageRef = useRef(null);
   const hostRef = useRef(null);
@@ -47,6 +54,8 @@ export default function WallPage() {
   const presentationRevRef = useRef(0);
   const presSyncInFlightRef = useRef(false);
   const presSyncRerunRef = useRef(false);
+  const flushInFlightRef = useRef(false);
+  const bcRef = useRef(null);
   const hbTrackerRef = useRef(null);
   if (!hbTrackerRef.current) {
     hbTrackerRef.current = createHeartbeatTracker(typeof localStorage !== 'undefined' ? localStorage : null);
@@ -55,17 +64,17 @@ export default function WallPage() {
   if (!cmdLedgerRef.current) {
     cmdLedgerRef.current = createCommandLedger(typeof sessionStorage !== 'undefined' ? sessionStorage : null);
   }
-  const seenPresRef = useRef(null);
-  if (!seenPresRef.current) {
-    seenPresRef.current = createSeenPresentationsLedger(typeof sessionStorage !== 'undefined' ? sessionStorage : null);
+  const officialLedgerRef = useRef(null);
+  if (!officialLedgerRef.current) {
+    officialLedgerRef.current = createOfficialPresentationLedger(typeof localStorage !== 'undefined' ? localStorage : null);
   }
   const syncInFlightRef = useRef(false);
   const syncRerunRef = useRef(false);
   const statusRef = useRef(status);
   const syncChangesRef = useRef(null);
   const syncPresentationsRef = useRef(null);
+  const flushConfirmationsRef = useRef(null);
   const executeRemoteCommandRef = useRef(null);
-  const handlePresentationEventRef = useRef(null);
   const pendingShowNowRef = useRef(null); // { mediaId, expiresAt }
   watermarkRef.current = store.watermark;
   statusRef.current = status;
@@ -78,7 +87,62 @@ export default function WallPage() {
     }));
   }, [store]);
 
+  const flushPendingConfirmations = useCallback(async () => {
+    if (flushInFlightRef.current) return;
+    const paired = readPairedSession();
+    if (!paired?.session_token) return;
+    const queue = officialLedgerRef.current.pendingConfirmations();
+    if (queue.length === 0) return;
+
+    flushInFlightRef.current = true;
+    try {
+      for (const rec of queue) {
+        if (rec.sessionId !== Number(paired.session_id)) {
+          officialLedgerRef.current.ackConfirmation(rec.presentationId, rec.playbackId);
+          continue;
+        }
+        const endpoint = `/api/wall/presentations/${encodeURIComponent(rec.presentationId)}/completed`;
+        const body = {
+          playback_id: rec.playbackId,
+          visible_ms: rec.visibleMs,
+          exit_reason: rec.exitReason || 'completed',
+          ...(rec.reason ? {reason: rec.reason} : {}),
+          ...(rec.metrics ? {metrics: rec.metrics} : {}),
+        };
+        try {
+          const resp = await fetch(endpoint, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': `Bearer ${paired.session_token}`,
+            },
+            body: JSON.stringify(body),
+          });
+          if (resp.ok || resp.status === 404 || resp.status === 409) {
+            officialLedgerRef.current.ackConfirmation(rec.presentationId, rec.playbackId);
+            void syncPresentationsRef.current?.();
+          } else if (resp.status === 401) {
+            break;
+          }
+        } catch {
+          // Network offline; keep durably in localStorage pending queue for next online/reconnect/heartbeat
+          break;
+        }
+      }
+    } finally {
+      flushInFlightRef.current = false;
+    }
+  }, []);
+
+  flushConfirmationsRef.current = flushPendingConfirmations;
+
   const syncPresentations = useCallback(async () => {
+    const paired = readPairedSession();
+    if (!paired?.session_token) {
+      // Unpaired /tela screens run media-only public slideshow and never consume one-shot presentations
+      setPresentationsState((prev) => (prev.items.length || prev.displaying.length ? {...prev, items: [], displaying: []} : prev));
+      return;
+    }
     if (presSyncInFlightRef.current) {
       presSyncRerunRef.current = true;
       return;
@@ -87,11 +151,22 @@ export default function WallPage() {
     try {
       do {
         presSyncRerunRef.current = false;
-        const res = await apiFetch('/api/public/wall/presentations');
+        const res = await apiFetch('/api/public/wall/presentations', {
+          headers: {Authorization: `Bearer ${paired.session_token}`},
+        });
+        if (readPairedSession()?.session_token !== paired.session_token) return;
         const nextRev = Number(res.presentation_rev) || 0;
         if (nextRev >= presentationRevRef.current) {
           presentationRevRef.current = nextRev;
-          setPresentations(Array.isArray(res.items) ? res.items : []);
+          const opts = res.display_options ?? {};
+          setPresentationsState({
+            items: Array.isArray(res.items) ? res.items : [],
+            displaying: Array.isArray(res.displaying) ? res.displaying : [],
+            displayOptions: {
+              showTimer: Boolean(opts.show_timer),
+              showProgress: Boolean(opts.show_progress),
+            },
+          });
         }
       } while (presSyncRerunRef.current);
     } catch {} finally {
@@ -101,46 +176,89 @@ export default function WallPage() {
 
   syncPresentationsRef.current = syncPresentations;
 
-  const handlePresentationEvent = useCallback(async ({type, presentation, playbackId, visibleMs}) => {
-    if (!presentation?.id || !playbackId) return;
+  const authorizePresentation = useCallback(async ({presentation, playbackId, cacheHit}) => {
     const paired = readPairedSession();
-    // Unpaired browsers NEVER globally consume or confirm presentations; record locally only on finish
-    if (!paired?.session_token) {
-      if (type !== 'started') {
-        seenPresRef.current.mark(presentation.id);
-      }
-      return;
-    }
-    const endpoint = type === 'started'
-      ? `/api/wall/presentations/${encodeURIComponent(presentation.id)}/started`
-      : `/api/wall/presentations/${encodeURIComponent(presentation.id)}/completed`;
-    const body = type === 'started'
-      ? {playback_id: playbackId}
-      : {playback_id: playbackId, visible_ms: Math.max(0, Math.round(Number(visibleMs) || 0)), exit_reason: type};
+    if (!paired) return false;
+    const player = playerRef.current;
+    const ledger = officialLedgerRef.current;
+    if (!(await ledger.claimTabAtomic(presentation.id, TAB_ID))) return false;
 
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const resp = await fetch(endpoint, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${paired.session_token}`,
-          },
-          body: JSON.stringify(body),
-        });
-        if (resp.ok) {
-          if (type !== 'started') {
-            void syncPresentationsRef.current?.();
+    let accepted = false;
+    try {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 2500);
+        try {
+          const resp = await fetch(`/api/wall/presentations/${encodeURIComponent(presentation.id)}/started`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Accept': 'application/json',
+              'Authorization': `Bearer ${paired.session_token}`,
+            },
+            body: JSON.stringify({playback_id: playbackId, metrics: {cache_hit: cacheHit}}),
+            signal: controller.signal,
+          });
+          if (resp.ok) {
+            const result = await resp.json();
+            if (result?.accepted !== true || result.state !== 'displaying' ||
+                readPairedSession()?.session_token !== paired.session_token) return false;
+            ledger.recordStarted({
+              presentationId: presentation.id,
+              playbackId,
+              sessionId: paired.session_id,
+              tabId: TAB_ID,
+              durationSeconds: presentation.durationSeconds,
+            });
+            accepted = true;
+            try {
+              bcRef.current?.postMessage({kind: 'pres_claim', presentationId: presentation.id, tabId: TAB_ID});
+            } catch {}
+            return true;
           }
-          return;
+          if (resp.status >= 400 && resp.status < 500 && resp.status !== 408 && resp.status !== 429) return false;
+        } catch {
+          // The same playback ID can recover a committed request whose response was lost.
+        } finally {
+          clearTimeout(timeout);
         }
-        if (resp.status >= 400 && resp.status < 500) return;
-      } catch {}
-      await new Promise((r) => setTimeout(r, 400));
+      }
+      // A transport failure leaves the notice eligible if the server still reports it queued.
+      setTimeout(() => {
+        if (playerRef.current === player && readPairedSession()?.session_token === paired.session_token) {
+          player?.retryPresentation(presentation.id);
+        }
+      }, 5000);
+      return false;
+    } finally {
+      if (!accepted) ledger.releaseTab(presentation.id, TAB_ID);
+      void syncPresentationsRef.current?.();
     }
   }, []);
 
-  handlePresentationEventRef.current = handlePresentationEvent;
+  const handlePresentationEvent = useCallback(async ({type, reason, presentation, playbackId, visibleMs, metrics}) => {
+    if (type === 'started') return;
+    const paired = readPairedSession();
+    if (!paired || !presentation?.id || !playbackId) return;
+    const ledger = officialLedgerRef.current;
+    if (type === 'revoked') {
+      ledger.markFinished(presentation.id, playbackId);
+      return;
+    }
+    ledger.enqueueConfirmation({
+      presentationId: presentation.id,
+      playbackId,
+      sessionId: paired.session_id,
+      exitReason: type,
+      reason: reason || null,
+      visibleMs: Math.max(0, Math.round(Number(visibleMs) || 0)),
+      metrics: metrics || null,
+    });
+    try {
+      bcRef.current?.postMessage({kind: 'pres_finished', presentationId: presentation.id, tabId: TAB_ID});
+    } catch {}
+    await flushConfirmationsRef.current?.();
+  }, []);
 
   const loadState = useCallback(async () => {
     try {
@@ -154,11 +272,10 @@ export default function WallPage() {
       initialLoadedRef.current = true;
       playerRef.current?.seedExisting(st.items ?? []);
       setStore((prev) => applySnapshot(prev, st.items ?? [], st.watermark, {replace: true}));
-      if (Array.isArray(st.presentations)) {
-        presentationRevRef.current = Math.max(presentationRevRef.current, Number(st.presentation_rev) || 0);
-        setPresentations(st.presentations);
-      } else {
+
+      if (readPairedSession()) {
         void syncPresentations();
+        void flushConfirmationsRef.current?.();
       }
     } catch {}
   }, [syncPresentations]);
@@ -227,7 +344,6 @@ export default function WallPage() {
         else if (cmd.action === 'show_now' && cmd.payload?.media_id) {
           const ok = Boolean(playerRef.current?.showNow?.(cmd.payload.media_id));
           if (!ok) {
-            // Media may be freshly published and not yet in wallItems; sync and display as soon as it arrives.
             pendingShowNowRef.current = {mediaId: cmd.payload.media_id, expiresAt: Date.now() + 15000};
             void syncChangesRef.current?.();
             applied = true;
@@ -265,6 +381,48 @@ export default function WallPage() {
 
   executeRemoteCommandRef.current = executeRemoteCommand;
 
+  // Recover any mid-playback presentation left interrupted by reload/crash + coordinate sibling tabs
+  useEffect(() => {
+    const paired = readPairedSession();
+    if (paired?.session_token) {
+      officialLedgerRef.current.recoverInterruptedOnBoot(paired.session_id, TAB_ID);
+      void flushConfirmationsRef.current?.();
+    }
+
+    let bc = null;
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        bc = new BroadcastChannel('aniver_wall_official_pres_v1');
+        bcRef.current = bc;
+        bc.onmessage = (ev) => {
+          const msg = ev?.data;
+          if (!msg || msg.tabId === TAB_ID || !msg.presentationId) return;
+          if (msg.kind === 'pres_claim' || msg.kind === 'pres_finished') {
+            // Never let a sibling's broadcast kill the tab that actually OWNS the claim (prevents mutual cancellation)
+            const owner = officialLedgerRef.current.claimOwner(msg.presentationId);
+            if (owner && owner === TAB_ID) return;
+            playerRef.current?.cancelActivePresentation?.(msg.presentationId);
+          }
+        };
+      } catch {}
+    }
+
+    const onBeforeUnload = () => {
+      const p = readPairedSession();
+      const activePres = statusRef.current?.presentation;
+      if (p?.session_token && activePres?.id) {
+        officialLedgerRef.current.releaseTab(activePres.id, TAB_ID);
+      }
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      try { bc?.close(); } catch {}
+      bcRef.current = null;
+    };
+  }, []);
+
   useEffect(() => {
     void loadState();
   }, [loadState]);
@@ -272,11 +430,11 @@ export default function WallPage() {
   useEffect(() => {
     if (manifest?.event) {
       document.title = formatEventTitle(manifest.event, 'Telão ao Vivo');
-      const honorees = (manifest.event.honorees ?? []).map((h) => h?.name).filter(Boolean);
-      const label = honorees.length >= 2
-        ? `${honorees[0]} & ${honorees[1]}`
-        : (honorees[0] || manifest.event.title || '');
-      playerRef.current?.setEventLabel?.(label);
+      playerRef.current?.setEventBrand?.(manifest.event);
+      playerRef.current?.setPresentationDisplayOptions?.({
+        showTimer: Boolean(manifest.event.presentation?.wallPresentationShowTimer),
+        showProgress: Boolean(manifest.event.presentation?.wallPresentationShowProgress),
+      });
     }
   }, [manifest?.event]);
 
@@ -287,7 +445,10 @@ export default function WallPage() {
       cacheScope: 'aniver-live-v1',
       allowAnyId: true,
       photoSeconds: settings.photo_seconds,
-      onPresentationEvent: (ev) => void handlePresentationEventRef.current?.(ev),
+      showPresentationTimer: false,
+      showPresentationProgress: false,
+      authorizePresentation,
+      onPresentationEvent: (ev) => void handlePresentationEvent(ev),
     });
     playerRef.current = p;
     p.setMode(settings.mode || 'live');
@@ -296,7 +457,7 @@ export default function WallPage() {
       p.destroy();
       playerRef.current = null;
     };
-  }, []);
+  }, [authorizePresentation, handlePresentationEvent]);
 
   useEffect(() => {
     playerRef.current?.setPhotoSeconds(settings.photo_seconds || 6);
@@ -315,10 +476,16 @@ export default function WallPage() {
 
   useEffect(() => {
     const paired = readPairedSession();
-    playerRef.current?.updatePresentations(presentations, {
-      seenIds: paired ? new Set() : seenPresRef.current.values(),
+    if (!paired?.session_token) {
+      playerRef.current?.updatePresentations([], {seenIds: new Set(), displaying: []});
+      return;
+    }
+    playerRef.current?.updatePresentations(presentationsState.items, {
+      seenIds: officialLedgerRef.current.seenIds(),
+      displaying: presentationsState.displaying,
+      displayOptions: presentationsState.displayOptions,
     });
-  }, [presentations]);
+  }, [presentationsState]);
 
   useEffect(() => {
     if (!manifest?.realtime?.key || !manifest?.realtime?.channel) return;
@@ -330,6 +497,7 @@ export default function WallPage() {
         if (connected) {
           void syncChanges();
           void syncPresentations();
+          void flushConfirmationsRef.current?.();
         }
       },
       onMediaChange: (delta) => {
@@ -351,16 +519,21 @@ export default function WallPage() {
     });
   }, [manifest?.realtime?.key, manifest?.realtime?.channel, syncChanges, syncPresentations, executeRemoteCommand]);
 
-  // Delta fallback polling + online/visibility resync
+  // Delta fallback polling (30s when Reverb WSS is healthy, 2s when disconnected) + online/visibility resync
   useEffect(() => {
     const id = setInterval(() => {
       void syncChanges();
-    }, live ? 10000 : 2000);
+    }, live ? 30000 : 2000);
     const onVis = () => {
-      if (document.visibilityState === 'visible') void syncChanges();
+      if (document.visibilityState === 'visible') {
+        void syncChanges();
+        void flushConfirmationsRef.current?.();
+      }
     };
     const onOnline = () => {
       void syncChanges();
+      void syncPresentations();
+      void flushConfirmationsRef.current?.();
     };
     document.addEventListener('visibilitychange', onVis);
     window.addEventListener('online', onOnline);
@@ -369,12 +542,13 @@ export default function WallPage() {
       document.removeEventListener('visibilitychange', onVis);
       window.removeEventListener('online', onOnline);
     };
-  }, [live, syncChanges]);
+  }, [live, syncChanges, syncPresentations]);
 
-  // Paired official TV heartbeat loop (persistent monotonic seq + automatic 409 stale_seq resync)
+  // Paired official TV heartbeat loop (persistent monotonic seq + 409 stale_seq resync + pending confirmations flush)
   useEffect(() => {
     const sendBeat = async (paired, retried = false) => {
       const seq = hbTrackerRef.current.next(paired.session_id);
+      const m = playerRef.current?.getMetrics?.() ?? {};
       const resp = await fetch('/api/wall/heartbeat', {
         method: 'POST',
         headers: {
@@ -383,11 +557,11 @@ export default function WallPage() {
         },
         body: JSON.stringify({
           heartbeat_seq: seq,
-          current_media_id: statusRef.current?.current ?? null,
+          current_media_id: m.current ?? statusRef.current?.current ?? null,
           metrics: {
-            cache_entries: statusRef.current?.cache?.entries ?? 0,
-            cache_bytes: statusRef.current?.cache?.bytes ?? 0,
-            skips: statusRef.current?.skips ?? 0,
+            cache_entries: m.cache?.entries ?? 0,
+            cache_bytes: m.cache?.bytes ?? 0,
+            skips: m.skips ?? 0,
           },
         }),
       });
@@ -397,6 +571,7 @@ export default function WallPage() {
         for (const cmd of j.commands ?? []) {
           await executeRemoteCommand(cmd);
         }
+        await flushConfirmationsRef.current?.();
         return;
       }
       if (resp.status === 409) {
@@ -405,6 +580,7 @@ export default function WallPage() {
         if (j?.reason === 'session_replaced') {
           try { localStorage.removeItem(PAIR_KEY); } catch {}
           hbTrackerRef.current.clear();
+          setPresentationsState((prev) => ({...prev, items: [], displaying: []}));
           return;
         }
         if (!retried && j?.reason === 'stale_seq' && Number.isFinite(Number(j.current_heartbeat_seq))) {
@@ -508,4 +684,3 @@ export default function WallPage() {
     </main>
   );
 }
-

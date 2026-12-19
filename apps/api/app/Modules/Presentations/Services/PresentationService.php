@@ -13,6 +13,7 @@ use App\Modules\Operations\Support\TimestampFormatter;
 use App\Modules\Presentations\Support\PresentationTextParser;
 use App\Modules\Publication\Jobs\DispatchOutboxJob;
 use Illuminate\Database\QueryException;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use RuntimeException;
@@ -32,6 +33,19 @@ class PresentationService
 {
     public const VALID_STYLES = ['royal_gold', 'navy_velvet', 'wine_gala'];
     public const VALID_MODES = ['next_transition', 'show_now'];
+    public const VALID_STATES = ['waiting_media', 'queued', 'displaying', 'completed', 'interrupted', 'expired', 'cancelled'];
+    public const TERMINAL_STATES = ['completed', 'interrupted', 'expired', 'cancelled'];
+    public const ALLOWED_INTERRUPT_REASONS = [
+        'tv_reloaded_mid_playback',
+        'operator_preempted',
+        'operator_skipped',
+        'browser_closed',
+        'media_unavailable',
+        'playback_failed',
+        'playback_interrupted',
+        'playback_interrupted_timeout',
+        'expired_during_display',
+    ];
 
     public function __construct(
         private readonly ProjectionBuilder $projections,
@@ -165,7 +179,7 @@ class PresentationService
         string $sourceMessageId,
         string $rawCaption,
         int $defaultDuration = PresentationTextParser::DEFAULT_DURATION_SECONDS,
-        int $ttlMinutes = 120,
+        int $ttlMinutes = 30,
     ): array {
         $parsed = PresentationTextParser::parse($rawCaption, 'image_caption', null, true, $defaultDuration);
         if (!$parsed['ok']) {
@@ -264,15 +278,6 @@ class PresentationService
         }
 
         $res = DB::transaction(function () use ($event, $actorId, $operationId, $kind, $style, $displayMode, $parsed, $targetMediaPublicId, $settings): array {
-            $existing = DB::table('wall_presentations')
-                ->where('actor_id', $actorId)
-                ->where('operation_id', $operationId)
-                ->first();
-
-            if ($existing !== null) {
-                return ['replayed' => true, 'row' => $existing, 'outbox_id' => null];
-            }
-
             // Strict lock order: event_counters -> media -> media_editorial -> wall_presentations
             $counter = DB::table('event_counters')
                 ->where('event_id', $event->id)
@@ -281,6 +286,15 @@ class PresentationService
 
             if ($counter === null) {
                 throw new RuntimeException('missing_event_counters', 500);
+            }
+
+            $existing = DB::table('wall_presentations')
+                ->where('actor_id', $actorId)
+                ->where('operation_id', $operationId)
+                ->first();
+
+            if ($existing !== null) {
+                return ['replayed' => true, 'row' => $existing, 'outbox_id' => null];
             }
 
             $mediaId = null;
@@ -371,7 +385,7 @@ class PresentationService
     public function activateWaitingForMediaInTx(
         int $eventId,
         int $mediaId,
-        int $ttlMinutes = 120,
+        int $ttlMinutes = 30,
     ): ?array {
         $waiting = DB::table('wall_presentations')
             ->where('event_id', $eventId)
@@ -506,7 +520,7 @@ class PresentationService
             if ($expectedRevision !== null && (int) $row->revision !== $expectedRevision) {
                 throw new RuntimeException('revision_conflict:'.((int) $row->revision), 409);
             }
-            if (in_array((string) $row->state, ['cancelled', 'completed', 'expired'], true)) {
+            if (in_array((string) $row->state, self::TERMINAL_STATES, true)) {
                 return ['changed' => false, 'row' => $row, 'outbox_id' => null];
             }
 
@@ -575,9 +589,17 @@ class PresentationService
     }
 
     /**
-     * Record idempotent playback confirmation (started/completed/skipped/failed) from an authenticated paired official TV.
+     * Record atomic, ownership-validated, idempotent playback confirmation
+     * (started/completed/skipped/interrupted/failed) from an authenticated paired official TV.
      *
-     * @return array{replayed:bool,state:string,presentation_rev:int}
+     * Guarantees:
+     * - Strict at-most-once transitions: terminal states are NEVER reopened or overwritten.
+     * - Exclusive playback ownership: a 2nd session or 2nd tab (different playback_id) cannot hijack a displaying presentation (409).
+     * - Out-of-order completion (completed arriving while still queued on the official TV) is safely finalized so the notice never replays.
+     * - Idempotency key is bound to (presentation_id, session_id, playback_id, event_type).
+     *
+     * @param array<string, mixed> $metrics
+     * @return array{replayed:bool,accepted:bool,ignored?:bool,reason?:?string,state:string,presentation_rev:int}
      */
     public function confirmPlaybackEvent(
         int $eventId,
@@ -586,15 +608,25 @@ class PresentationService
         string $playbackId,
         string $eventType,
         ?int $visibleMs = null,
+        ?string $reason = null,
+        array $metrics = [],
     ): array {
-        if (!in_array($eventType, ['started', 'completed', 'skipped', 'failed'], true)) {
+        if (!in_array($eventType, ['started', 'completed', 'skipped', 'interrupted', 'failed'], true)) {
             throw new RuntimeException('invalid_playback_event', 422);
         }
 
-        $res = DB::transaction(function () use ($eventId, $sessionId, $publicId, $playbackId, $eventType, $visibleMs): array {
+        $safeReason = $this->sanitizeInterruptReason($reason, $eventType);
+        $clampedVisibleMs = $visibleMs !== null ? max(0, min(600000, $visibleMs)) : null;
+
+        $res = DB::transaction(function () use ($eventId, $sessionId, $publicId, $playbackId, $eventType, $clampedVisibleMs, $safeReason): array {
             $counter = DB::table('event_counters')->where('event_id', $eventId)->lockForUpdate()->first();
             if ($counter === null) {
                 throw new RuntimeException('missing_event_counters', 500);
+            }
+
+            $session = DB::table('wall_player_sessions')->where('id', $sessionId)->lockForUpdate()->first();
+            if ($session === null || (int) $session->event_id !== $eventId || $session->status === 'replaced') {
+                throw new RuntimeException('unauthorized_wall_session', 401);
             }
 
             $row = DB::table('wall_presentations')
@@ -607,71 +639,152 @@ class PresentationService
                 throw new RuntimeException('presentation_not_found', 404);
             }
 
-            $alreadyRecorded = DB::table('wall_presentation_playbacks')
-                ->where('playback_id', $playbackId)
-                ->where('event_type', $eventType)
-                ->exists();
+            $currentPresRev = (int) ($counter->last_presentation_rev ?? 0);
+            $curState = (string) $row->state;
 
-            if ($alreadyRecorded) {
+            // Validate playback_id binding to (presentation_id, session_id) for strict ownership & idempotency
+            $existingPlaybacks = DB::table('wall_presentation_playbacks')
+                ->where('playback_id', $playbackId)
+                ->get(['presentation_id', 'session_id', 'event_type']);
+
+            foreach ($existingPlaybacks as $ep) {
+                if ((int) $ep->presentation_id !== (int) $row->id || (int) $ep->session_id !== $sessionId) {
+                    throw new RuntimeException('playback_ownership_mismatch', 409);
+                }
+                if ((string) $ep->event_type === $eventType) {
+                    return [
+                        'replayed' => true,
+                        'accepted' => $eventType !== 'started' || $curState === 'displaying',
+                        'ignored' => false,
+                        'reason' => null,
+                        'state' => $curState,
+                        'pres_rev' => $currentPresRev,
+                        'outbox_id' => null,
+                        'row' => $row,
+                    ];
+                }
+            }
+
+            // Terminal states are strictly immutable: treat late/out-of-order events safely without reopening
+            if (in_array($curState, self::TERMINAL_STATES, true)) {
                 return [
-                    'replayed' => true,
-                    'state' => (string) $row->state,
-                    'pres_rev' => (int) ($counter->last_presentation_rev ?? 0),
+                    'replayed' => false,
+                    'accepted' => false,
+                    'ignored' => true,
+                    'reason' => 'already_terminal',
+                    'state' => $curState,
+                    'pres_rev' => $currentPresRev,
                     'outbox_id' => null,
+                    'row' => $row,
                 ];
             }
 
-            DB::table('wall_presentation_playbacks')->insert([
-                'presentation_id' => (int) $row->id,
-                'session_id' => $sessionId,
-                'playback_id' => $playbackId,
-                'event_type' => $eventType,
-                'visible_ms' => $visibleMs !== null ? max(0, min(600000, $visibleMs)) : null,
-                'created_at' => now(),
-            ]);
+            if ($curState === 'waiting_media') {
+                throw new RuntimeException('presentation_not_ready', 409);
+            }
 
-            $curState = (string) $row->state;
+            $now = now();
+            $expiresAt = Carbon::parse($row->expires_at);
             $nextState = $curState;
             $updates = [];
-            $now = now();
+            $outboxAction = $eventType;
+            $accepted = true;
+            $resultReason = null;
 
-            if ($eventType === 'started' && in_array($curState, ['queued', 'displaying'], true)) {
-                $nextState = 'displaying';
-                $updates = [
-                    'state' => 'displaying',
-                    'started_at' => $row->started_at ?? $now,
-                    'active_playback_id' => $playbackId,
-                    'displayed_by_session_id' => $sessionId,
-                    // Keep editorial revision unchanged on runtime TV playback start so an operator
-                    // clicking Cancel immediately after sending never hits a spurious 409 Conflict.
-                    'updated_at' => $now,
-                ];
-            } elseif (in_array($eventType, ['completed', 'skipped'], true) && in_array($curState, ['queued', 'displaying'], true)) {
-                $nextState = 'completed';
-                $updates = [
-                    'state' => 'completed',
-                    'started_at' => $row->started_at ?? $now,
-                    'completed_at' => $now,
-                    'active_playback_id' => $playbackId,
-                    'displayed_by_session_id' => $sessionId,
-                    'actual_visible_ms' => $visibleMs !== null ? max(0, min(600000, $visibleMs)) : $row->actual_visible_ms,
-                    'revision' => (int) $row->revision + 1,
-                    'updated_at' => $now,
-                ];
-            } elseif ($eventType === 'failed' && in_array($curState, ['queued', 'displaying'], true)) {
-                $nextState = 'expired';
-                $updates = [
-                    'state' => 'expired',
-                    'cancelled_reason' => 'playback_failed',
-                    'active_playback_id' => $playbackId,
-                    'displayed_by_session_id' => $sessionId,
-                    'revision' => (int) $row->revision + 1,
-                    'updated_at' => $now,
-                ];
+            if ($eventType === 'started') {
+                if ($curState === 'queued') {
+                    if ($expiresAt->lte($now)) {
+                        $nextState = 'expired';
+                        $accepted = false;
+                        $resultReason = 'expired';
+                        $outboxAction = 'expired';
+                        $updates = [
+                            'state' => 'expired',
+                            'cancelled_at' => $now,
+                            'cancelled_reason' => 'ttl_expired',
+                            'revision' => (int) $row->revision + 1,
+                            'updated_at' => $now,
+                        ];
+                    } else {
+                        $nextState = 'displaying';
+                        $updates = [
+                            'state' => 'displaying',
+                            'started_at' => $now,
+                            'active_playback_id' => $playbackId,
+                            'displayed_by_session_id' => $sessionId,
+                            // Keep editorial revision unchanged on runtime TV playback start so an operator
+                            // clicking Cancel immediately after sending never hits a spurious 409 Conflict.
+                            'updated_at' => $now,
+                        ];
+                    }
+                } elseif ($curState === 'displaying') {
+                    $sameOwner = (int) ($row->displayed_by_session_id ?? 0) === $sessionId
+                        && (string) ($row->active_playback_id ?? '') === $playbackId;
+                    if ($sameOwner) {
+                        return [
+                            'replayed' => true,
+                            'accepted' => true,
+                            'ignored' => false,
+                            'reason' => null,
+                            'state' => 'displaying',
+                            'pres_rev' => $currentPresRev,
+                            'outbox_id' => null,
+                            'row' => $row,
+                        ];
+                    }
+                    throw new RuntimeException('already_displaying', 409);
+                }
+            } else {
+                // Terminal playback events: completed, skipped, interrupted, failed
+                if ($curState !== 'displaying') {
+                    throw new RuntimeException('playback_not_started', 409);
+                }
+                if ((int) $row->displayed_by_session_id !== $sessionId || (string) $row->active_playback_id !== $playbackId) {
+                    throw new RuntimeException('playback_ownership_mismatch', 409);
+                }
+
+                if ($eventType === 'completed') {
+                    $nextState = 'completed';
+                    $updates = [
+                        'state' => 'completed',
+                        'completed_at' => $now,
+                        'active_playback_id' => $playbackId,
+                        'displayed_by_session_id' => $sessionId,
+                        'actual_visible_ms' => $clampedVisibleMs ?? $row->actual_visible_ms,
+                        'revision' => (int) $row->revision + 1,
+                        'updated_at' => $now,
+                    ];
+                } else {
+                    // skipped, interrupted, failed -> terminal state `interrupted` (NEVER re-queued automatically!)
+                    $nextState = 'interrupted';
+                    $outboxAction = 'interrupted';
+                    $resultReason = $safeReason;
+                    $updates = [
+                        'state' => 'interrupted',
+                        'cancelled_at' => $now,
+                        'cancelled_reason' => $safeReason,
+                        'active_playback_id' => $playbackId,
+                        'displayed_by_session_id' => $sessionId,
+                        'actual_visible_ms' => $clampedVisibleMs ?? $row->actual_visible_ms,
+                        'revision' => (int) $row->revision + 1,
+                        'updated_at' => $now,
+                    ];
+                }
+            }
+
+            if ($accepted) {
+                DB::table('wall_presentation_playbacks')->insert([
+                    'presentation_id' => (int) $row->id,
+                    'session_id' => $sessionId,
+                    'playback_id' => $playbackId,
+                    'event_type' => $eventType,
+                    'visible_ms' => $clampedVisibleMs,
+                    'created_at' => $now,
+                ]);
             }
 
             $outboxId = null;
-            $nextPresRev = (int) ($counter->last_presentation_rev ?? 0);
+            $nextPresRev = $currentPresRev;
             if ($updates !== []) {
                 DB::table('wall_presentations')->where('id', (int) $row->id)->update($updates);
                 $nextPresRev++;
@@ -679,41 +792,67 @@ class PresentationService
                     'last_presentation_rev' => $nextPresRev,
                     'updated_at' => $now,
                 ]);
-                $outboxId = $this->insertRevisionSignalOutbox($eventId, $nextPresRev, $eventType, $publicId, false);
+                $outboxId = $this->insertRevisionSignalOutbox($eventId, $nextPresRev, $outboxAction, $publicId, false);
             }
 
             return [
                 'replayed' => false,
+                'accepted' => $accepted,
+                'ignored' => false,
+                'reason' => $resultReason,
                 'state' => $nextState,
                 'pres_rev' => $nextPresRev,
                 'outbox_id' => $outboxId,
+                'row' => $row,
             ];
         }, 5);
 
         if (!$res['replayed'] && $res['outbox_id'] !== null) {
             $this->afterPresentationCommit($eventId, null, (int) $res['outbox_id']);
-            $this->audit->record('presentation', 'tv_'.$eventType, $eventType === 'failed' ? 'warning' : 'info', [
+            $row = $res['row'];
+            $auditMeta = [
                 'presentation_id' => $publicId,
-                'session_id' => $sessionId,
                 'playback_id' => $playbackId,
-                'visible_ms' => $visibleMs,
+                'session_id' => $sessionId,
+                'source' => (string) $row->source,
                 'state' => $res['state'],
-            ], $eventId);
+                'duration_seconds' => (int) $row->duration_seconds,
+                'visible_ms' => $clampedVisibleMs,
+                'reason' => $res['reason'] ?? ($eventType !== 'started' && $eventType !== 'completed' ? $safeReason : null),
+            ];
+            foreach ([
+                'arrival_to_visible_ms',
+                'overhold_ms',
+                'transition_ms',
+                'fallback_used',
+                'cache_hit',
+            ] as $mk) {
+                if (array_key_exists($mk, $metrics) && $metrics[$mk] !== null) {
+                    $auditMeta[$mk] = $metrics[$mk];
+                }
+            }
+            $level = in_array($eventType, ['failed', 'interrupted'], true) ? 'warning' : 'info';
+            $this->audit->record('presentation', 'tv_'.$eventType, $level, $auditMeta, $eventId);
         }
 
         return [
             'replayed' => (bool) $res['replayed'],
+            'accepted' => (bool) $res['accepted'],
+            'ignored' => (bool) ($res['ignored'] ?? false),
+            'reason' => $res['reason'] ?? null,
             'state' => (string) $res['state'],
             'presentation_rev' => (int) $res['pres_rev'],
         ];
     }
 
     /**
-     * Expire stale presentations past expires_at and recover stuck displaying rows from offline TVs.
+     * Expire stale queued/waiting presentations past expires_at and mark orphaned displaying rows as terminal `interrupted`.
+     * NEVER returns a started presentation back to `queued` automatically (strict at-most-once policy).
      */
     public function expireStalePresentations(): int
     {
         $eventsToNotify = [];
+        $interruptedAudits = [];
         $totalChanged = 0;
 
         $eventIds = DB::table('wall_presentations')
@@ -726,16 +865,18 @@ class PresentationService
             $out = DB::transaction(function () use ($eventId): array {
                 $counter = DB::table('event_counters')->where('event_id', $eventId)->lockForUpdate()->first();
                 if ($counter === null) {
-                    return ['changed' => 0, 'outbox_id' => null];
+                    return ['changed' => 0, 'outbox_id' => null, 'interrupted_rows' => []];
                 }
 
                 $now = now();
-                $expiredPublic = DB::table('wall_presentations')
+                $expiredQueued = DB::table('wall_presentations')
                     ->where('event_id', $eventId)
-                    ->whereIn('state', ['queued', 'displaying'])
+                    ->where('state', 'queued')
                     ->where('expires_at', '<=', $now)
                     ->update([
                         'state' => 'expired',
+                        'cancelled_at' => $now,
+                        'cancelled_reason' => DB::raw("COALESCE(cancelled_reason, 'ttl_expired')"),
                         'revision' => DB::raw('revision + 1'),
                         'updated_at' => $now,
                     ]);
@@ -746,60 +887,105 @@ class PresentationService
                     ->where('expires_at', '<=', $now)
                     ->update([
                         'state' => 'expired',
+                        'cancelled_at' => $now,
+                        'cancelled_reason' => DB::raw("COALESCE(cancelled_reason, 'ttl_expired')"),
                         'revision' => DB::raw('revision + 1'),
                         'updated_at' => $now,
                     ]);
 
-                // Recover presentations stuck in `displaying` well past their duration (e.g. TV rebooted mid-slide)
+                // Presentations stuck in `displaying` past expires_at or past duration + 45s transition to terminal `interrupted`.
+                // They are NEVER automatically re-queued; an operator may explicitly click Reexibir to create a fresh ID.
                 $stuckRows = DB::table('wall_presentations')
                     ->where('event_id', $eventId)
                     ->where('state', 'displaying')
-                    ->where('expires_at', '>', $now)
-                    ->whereNotNull('started_at')
-                    ->whereRaw("started_at + ((duration_seconds + 120) * interval '1 second') <= ?", [$now])
-                    ->get(['id']);
+                    ->where(function ($q) use ($now): void {
+                        $q->where('expires_at', '<=', $now)
+                            ->orWhere(function ($q2) use ($now): void {
+                                $q2->whereNotNull('started_at')
+                                    ->whereRaw("started_at + ((duration_seconds + 45) * interval '1 second') <= ?", [$now]);
+                            });
+                    })
+                    ->lockForUpdate()
+                    ->get(['id', 'public_id', 'source', 'duration_seconds', 'active_playback_id', 'displayed_by_session_id', 'expires_at']);
 
-                $recovered = 0;
+                $interruptedCount = 0;
+                $interruptedList = [];
                 foreach ($stuckRows as $sr) {
-                    $recovered += DB::table('wall_presentations')
+                    $reason = Carbon::parse($sr->expires_at)->lte($now)
+                        ? 'expired_during_display'
+                        : 'playback_interrupted_timeout';
+                    $updated = DB::table('wall_presentations')
                         ->where('id', (int) $sr->id)
                         ->where('state', 'displaying')
                         ->update([
-                            'state' => 'queued',
-                            'active_playback_id' => null,
+                            'state' => 'interrupted',
+                            'cancelled_at' => $now,
+                            'cancelled_reason' => $reason,
                             'revision' => DB::raw('revision + 1'),
                             'updated_at' => $now,
                         ]);
+                    if ($updated > 0) {
+                        $interruptedCount += $updated;
+                        $interruptedList[] = [
+                            'event_id' => $eventId,
+                            'presentation_id' => (string) $sr->public_id,
+                            'playback_id' => $sr->active_playback_id,
+                            'session_id' => $sr->displayed_by_session_id ? (int) $sr->displayed_by_session_id : null,
+                            'source' => (string) $sr->source,
+                            'duration_seconds' => (int) $sr->duration_seconds,
+                            'reason' => $reason,
+                        ];
+                    }
                 }
 
                 $outboxId = null;
-                if (($expiredPublic + $recovered) > 0) {
+                if (($expiredQueued + $interruptedCount) > 0) {
                     $nextRev = (int) ($counter->last_presentation_rev ?? 0) + 1;
                     DB::table('event_counters')->where('event_id', $eventId)->update([
                         'last_presentation_rev' => $nextRev,
                         'updated_at' => $now,
                     ]);
-                    $outboxId = $this->insertRevisionSignalOutbox($eventId, $nextRev, 'expired', 'batch', false);
+                    $outboxId = $this->insertRevisionSignalOutbox($eventId, $nextRev, $interruptedCount > 0 ? 'interrupted' : 'expired', 'batch', false);
                 }
 
-                return ['changed' => $expiredPublic + $expiredWaiting + $recovered, 'outbox_id' => $outboxId];
+                return [
+                    'changed' => $expiredQueued + $expiredWaiting + $interruptedCount,
+                    'outbox_id' => $outboxId,
+                    'interrupted_rows' => $interruptedList,
+                ];
             }, 5);
 
             $totalChanged += (int) $out['changed'];
             if (!empty($out['outbox_id'])) {
                 $eventsToNotify[] = ['event_id' => $eventId, 'outbox_id' => (int) $out['outbox_id']];
             }
+            foreach ($out['interrupted_rows'] as $ir) {
+                $interruptedAudits[] = $ir;
+            }
         }
 
         foreach ($eventsToNotify as $ev) {
             $this->afterPresentationCommit($ev['event_id'], null, $ev['outbox_id']);
+        }
+        foreach ($interruptedAudits as $ir) {
+            $this->audit->record('presentation', 'interrupted', 'warning', [
+                'presentation_id' => $ir['presentation_id'],
+                'playback_id' => $ir['playback_id'],
+                'session_id' => $ir['session_id'],
+                'source' => $ir['source'],
+                'state' => 'interrupted',
+                'duration_seconds' => $ir['duration_seconds'],
+                'reason' => $ir['reason'],
+            ], (int) $ir['event_id']);
         }
 
         return $totalChanged;
     }
 
     /**
-     * Build the sanitized public active presentation queue for /tela (works even beyond 500 media items!).
+     * Build the sanitized public queued presentation list for the paired official TV.
+     * STRICTLY returns `state = 'queued'` (non-expired) only — once a presentation enters `displaying`,
+     * no second tab, second TV, or post-reload screen can schedule it again automatically.
      *
      * @return array<int, array<string, mixed>>
      */
@@ -807,7 +993,7 @@ class PresentationService
     {
         $rows = DB::table('wall_presentations')
             ->where('event_id', $eventId)
-            ->whereIn('state', ['queued', 'displaying'])
+            ->where('state', 'queued')
             ->where('expires_at', '>', now())
             ->orderByDesc('priority')
             ->orderBy('id')
@@ -894,6 +1080,72 @@ class PresentationService
     }
 
     /**
+     * Lightweight read-only ownership map of currently displaying presentations (zero text/PII).
+     * Lets the owning official TV confirm its active presentation was not cancelled or hidden,
+     * while preventing any other tab or post-reload browser from scheduling it again.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public function buildPublicDisplayingList(int $eventId): array
+    {
+        $rows = DB::table('wall_presentations')
+            ->where('event_id', $eventId)
+            ->where('state', 'displaying')
+            ->where('expires_at', '>', now())
+            ->orderBy('id')
+            ->limit(10)
+            ->get(['public_id', 'kind', 'media_id', 'media_public_id', 'active_playback_id', 'displayed_by_session_id', 'revision']);
+
+        if ($rows->isEmpty()) {
+            return [];
+        }
+
+        $visibleMediaIds = [];
+        $mediaIds = $rows->where('kind', 'image_caption')->pluck('media_id')->filter()->map(static fn ($id) => (int) $id)->unique()->all();
+        if ($mediaIds !== []) {
+            $visibleMediaIds = MediaVisibilityScope::applyPublicVisible(
+                DB::table('media')->join('media_editorial', 'media_editorial.media_id', '=', 'media.id'),
+                $eventId
+            )
+                ->whereIn('media.id', $mediaIds)
+                ->where('media.media_type', 'image')
+                ->pluck('media.id')
+                ->map(static fn ($id) => (int) $id)
+                ->flip()
+                ->all();
+        }
+
+        $out = [];
+        foreach ($rows as $row) {
+            if ($row->kind === 'image_caption' && (!isset($row->media_id) || !isset($visibleMediaIds[(int) $row->media_id]))) {
+                continue;
+            }
+            $out[] = [
+                'id' => (string) $row->public_id,
+                'activePlaybackId' => $row->active_playback_id,
+                'sessionId' => $row->displayed_by_session_id ? (int) $row->displayed_by_session_id : null,
+                'revision' => (int) $row->revision,
+                'mediaId' => $row->media_public_id,
+            ];
+        }
+
+        return $out;
+    }
+
+    private function sanitizeInterruptReason(?string $reason, string $eventType): string
+    {
+        if (is_string($reason) && in_array($reason, self::ALLOWED_INTERRUPT_REASONS, true)) {
+            return $reason;
+        }
+
+        return match ($eventType) {
+            'skipped' => 'operator_skipped',
+            'failed' => 'playback_failed',
+            default => 'playback_interrupted',
+        };
+    }
+
+    /**
      * List presentations for authenticated Admin/Operator management UI.
      *
      * @return array{items:array<int,array<string,mixed>>,counts:array<string,int>}
@@ -914,8 +1166,8 @@ class PresentationService
         if ($stateFilter === 'active') {
             $query->whereIn('wall_presentations.state', ['waiting_media', 'queued', 'displaying']);
         } elseif ($stateFilter === 'history') {
-            $query->whereIn('wall_presentations.state', ['completed', 'expired', 'cancelled']);
-        } elseif (in_array($stateFilter, ['waiting_media', 'queued', 'displaying', 'completed', 'expired', 'cancelled'], true)) {
+            $query->whereIn('wall_presentations.state', self::TERMINAL_STATES);
+        } elseif (in_array($stateFilter, self::VALID_STATES, true)) {
             $query->where('wall_presentations.state', $stateFilter);
         }
 
@@ -949,11 +1201,12 @@ class PresentationService
             'queued' => (int) ($countsRaw['queued'] ?? 0),
             'displaying' => (int) ($countsRaw['displaying'] ?? 0),
             'completed' => (int) ($countsRaw['completed'] ?? 0),
+            'interrupted' => (int) ($countsRaw['interrupted'] ?? 0),
             'expired' => (int) ($countsRaw['expired'] ?? 0),
             'cancelled' => (int) ($countsRaw['cancelled'] ?? 0),
         ];
         $counts['active'] = $counts['waiting_media'] + $counts['queued'] + $counts['displaying'];
-        $counts['total'] = array_sum(array_slice($counts, 0, 6));
+        $counts['total'] = array_sum(array_slice($counts, 0, 7));
 
         return [
             'items' => $rows->map(fn ($r) => $this->formatAdminRow($r))->values()->all(),

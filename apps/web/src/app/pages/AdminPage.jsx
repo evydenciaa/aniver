@@ -134,6 +134,7 @@ export default function AdminPage() {
   const syncMediaIncrementalRef = useRef(null);
   const loadDiagnosticsRef = useRef(null);
   const loadPresentationsRef = useRef(null);
+  const requeueAttemptsRef = useRef(new Map());
   const toastTimerRef = useRef(null);
 
   itemsRef.current = items;
@@ -823,7 +824,7 @@ export default function AdminPage() {
         wallMode && wallMode !== 'live'
           ? 'Apresentação salva, mas o telão está fora do modo "Reproduzir".'
           : payload.display_mode === 'show_now'
-            ? 'Exibindo apresentação agora no telão.'
+            ? 'Apresentação na fila para exibição imediata pela TV oficial.'
             : 'Apresentação colocada na fila para a próxima transição.'
       );
       void loadPresentations();
@@ -849,15 +850,24 @@ export default function AdminPage() {
   };
 
   const requeuePresentation = async (item, displayMode = 'next_transition') => {
+    const target = `${item.id}:${displayMode}`;
+    const attempts = requeueAttemptsRef.current;
+    const previous = attempts.get(target);
+    if (previous?.sending) return;
+    const attempt = {key: previous?.key ?? crypto.randomUUID(), sending: true};
+    attempts.set(target, attempt);
     try {
       await apiFetch(`/api/admin/wall/presentations/${encodeURIComponent(item.id)}/requeue`, {
         method: 'POST',
-        headers: {'Idempotency-Key': crypto.randomUUID()},
+        headers: {'Idempotency-Key': attempt.key},
         body: {display_mode: displayMode},
       });
-      showToast(displayMode === 'show_now' ? 'Reexibindo apresentação agora no telão.' : 'Apresentação reenviada para a próxima transição.');
+      attempts.delete(target);
+      showToast(displayMode === 'show_now' ? 'Apresentação reenviada para exibição imediata pela TV oficial.' : 'Apresentação reenviada para a próxima transição.');
       void loadPresentations();
     } catch (e) {
+      if (e?.status >= 400 && e.status < 500) attempts.delete(target);
+      else attempt.sending = false;
       showToast(e?.status === 422 ? 'A foto desta apresentação não está mais visível/elegível.' : (e?.message || 'Erro ao reexibir apresentação.'));
     }
   };
@@ -1069,6 +1079,7 @@ export default function AdminPage() {
             <AdminPresentationsPanel
               isAdmin={user?.role === 'admin'}
               data={presentationsData}
+              branding={branding}
               stateFilter={presStateFilter}
               onStateFilterChange={setPresStateFilter}
               onRefresh={loadPresentations}
@@ -1077,6 +1088,7 @@ export default function AdminPage() {
               onRequeue={requeuePresentation}
               onSaveSettings={savePresentationSettings}
               onSyncIdentity={syncPresentationIdentity}
+              onPairWall={pairThisDeviceAsWall}
             />
             <AdminBrandingPanel
               branding={branding}

@@ -404,3 +404,224 @@ export function createSeenPresentationsLedger(storage = null, storageKey = 'aniv
   };
 }
 
+/**
+ * Persistent one-shot presentation ledger for the PAIRED official TV (`localStorage`-backed).
+ * Complementary to PostgreSQL authoritative state:
+ * - Prevents replays across page refresh, browser close/reopen, and temporary network outages.
+   * - Coordinates multiple tabs in the same TV browser via storage claims (tabId + expiry).
+ * - Recovers any presentation left `in_progress` when the TV reloads mid-slide, enqueueing an
+ *   `interrupted` confirmation to the server instead of replaying it.
+ * - Retries pending `/completed` confirmations durably until acknowledged by the server.
+ */
+export function createOfficialPresentationLedger(
+  storage = null,
+  storageKey = 'aniver_wall_official_pres_v2',
+  maxFinished = 300,
+) {
+  const empty = () => ({
+    finished: [], // string[] (bounded FIFO)
+    active: {}, // { [presentationId]: { playbackId, sessionId, startedAt, tabId, durationSeconds } }
+    claims: {}, // { [presentationId]: { tabId, expiresAt } }
+    pending: [], // Array<{ presentationId, playbackId, sessionId, exitReason, reason, visibleMs, metrics, enqueuedAt }>
+  });
+
+  const read = () => {
+    if (!storage) return empty();
+    try {
+      const raw = JSON.parse(storage.getItem(storageKey) || 'null');
+      if (!raw || typeof raw !== 'object') return empty();
+      return {
+        finished: Array.isArray(raw.finished) ? raw.finished.filter((x) => typeof x === 'string' && x) : [],
+        active: raw.active && typeof raw.active === 'object' ? raw.active : {},
+        claims: raw.claims && typeof raw.claims === 'object' ? raw.claims : {},
+        pending: Array.isArray(raw.pending) ? raw.pending.filter((x) => x && typeof x.presentationId === 'string') : [],
+      };
+    } catch {
+      return empty();
+    }
+  };
+
+  let memState = read();
+
+  const syncFromStorage = () => {
+    if (storage) memState = read();
+    return memState;
+  };
+
+  const write = (st) => {
+    while (st.finished.length > maxFinished) st.finished.shift();
+    if (st.pending.length > 100) st.pending = st.pending.slice(-100);
+    memState = st;
+    if (!storage) return;
+    try {
+      storage.setItem(storageKey, JSON.stringify(st));
+    } catch {}
+  };
+
+  return {
+    seenIds() {
+      const st = syncFromStorage();
+      const set = new Set(st.finished);
+      for (const pid of Object.keys(st.active)) set.add(pid);
+      for (const rec of st.pending) set.add(rec.presentationId);
+      return set;
+    },
+    isFinished(presentationId) {
+      const st = syncFromStorage();
+      return st.finished.includes(presentationId);
+    },
+    claimTab(presentationId, tabId, nowMs = Date.now(), ttlMs = 15000) {
+      if (!presentationId || !tabId) return false;
+      const st = syncFromStorage();
+      if (st.finished.includes(presentationId)) return false;
+      const activeRec = st.active[presentationId];
+      if (activeRec && activeRec.tabId && activeRec.tabId !== tabId) return false;
+      const existing = st.claims[presentationId];
+      if (existing && existing.tabId !== tabId && Number(existing.expiresAt) > nowMs) {
+        return false;
+      }
+      st.claims[presentationId] = {tabId, expiresAt: nowMs + ttlMs};
+      write(st);
+      // Verify claim stuck after write (best-effort fallback when Web Locks are unavailable)
+      const verify = syncFromStorage();
+      return verify.claims[presentationId]?.tabId === tabId;
+    },
+    /**
+     * Atomic cross-tab claim: serializes the read-modify-write through the Web Locks API so that when
+     * two tabs promote the same notice at the same instant EXACTLY ONE wins (never both, never neither).
+     * Falls back to best-effort claimTab() when navigator.locks is unavailable.
+     */
+    async claimTabAtomic(presentationId, tabId, nowMs = Date.now(), ttlMs = 15000) {
+      const locks = typeof navigator !== 'undefined' ? navigator.locks : null;
+      if (locks && typeof locks.request === 'function') {
+        try {
+          return await locks.request('aniver-official-pres-ledger', () => this.claimTab(presentationId, tabId, nowMs, ttlMs));
+        } catch {
+          // fall through to best-effort claim
+        }
+      }
+      return this.claimTab(presentationId, tabId, nowMs, ttlMs);
+    },
+    /** Current non-expired claim/active owner tab for a presentation (or null). */
+    claimOwner(presentationId, nowMs = Date.now()) {
+      const st = syncFromStorage();
+      const activeRec = st.active[presentationId];
+      if (activeRec && activeRec.tabId) return activeRec.tabId;
+      const claim = st.claims[presentationId];
+      if (claim && Number(claim.expiresAt) > nowMs) return claim.tabId;
+      return null;
+    },
+    releaseTab(presentationId, tabId) {
+      if (!presentationId) return;
+      const st = syncFromStorage();
+      if (st.claims[presentationId] && (!tabId || st.claims[presentationId].tabId === tabId)) {
+        delete st.claims[presentationId];
+        write(st);
+      }
+    },
+    recordStarted({presentationId, playbackId, sessionId, tabId, durationSeconds = 30, nowMs = Date.now()}) {
+      if (!presentationId || !playbackId) return;
+      const st = syncFromStorage();
+      const duration = Number(durationSeconds) || 30;
+      st.active[presentationId] = {
+        playbackId,
+        sessionId: Number(sessionId) || 0,
+        tabId: tabId || '',
+        durationSeconds: duration,
+        startedAt: nowMs,
+      };
+      if (tabId) st.claims[presentationId] = {tabId, expiresAt: nowMs + (duration + 45) * 1000};
+      write(st);
+    },
+    markFinished(presentationId, playbackId) {
+      if (!presentationId) return;
+      const st = syncFromStorage();
+      if (st.active[presentationId]?.playbackId !== playbackId) return;
+      delete st.active[presentationId];
+      delete st.claims[presentationId];
+      if (!st.finished.includes(presentationId)) {
+        st.finished.push(presentationId);
+      }
+      write(st);
+    },
+    enqueueConfirmation({
+      presentationId,
+      playbackId,
+      sessionId,
+      exitReason = 'completed',
+      reason = null,
+      visibleMs = 0,
+      metrics = null,
+      nowMs = Date.now(),
+    }) {
+      if (!presentationId || !playbackId) return;
+      const st = syncFromStorage();
+      delete st.active[presentationId];
+      delete st.claims[presentationId];
+      if (!st.finished.includes(presentationId)) {
+        st.finished.push(presentationId);
+      }
+      const already = st.pending.some((p) => p.presentationId === presentationId && p.playbackId === playbackId);
+      if (!already) {
+        st.pending.push({
+          presentationId,
+          playbackId,
+          sessionId: Number(sessionId) || 0,
+          exitReason,
+          reason,
+          visibleMs: Math.max(0, Math.round(Number(visibleMs) || 0)),
+          metrics: metrics && typeof metrics === 'object' ? metrics : null,
+          enqueuedAt: nowMs,
+        });
+      }
+      write(st);
+    },
+    pendingConfirmations() {
+      return [...syncFromStorage().pending];
+    },
+    ackConfirmation(presentationId, playbackId) {
+      const st = syncFromStorage();
+      const next = st.pending.filter((p) => !(p.presentationId === presentationId && p.playbackId === playbackId));
+      if (next.length !== st.pending.length) {
+        st.pending = next;
+        write(st);
+      }
+    },
+    /**
+     * On TV boot / page reload: any presentation left in `active` for this session was interrupted
+     * mid-playback by refresh or browser crash. Mark it finished locally and enqueue an `interrupted`
+     * server confirmation so it NEVER replays automatically.
+     */
+    recoverInterruptedOnBoot(sessionId, currentTabId = '', nowMs = Date.now()) {
+      const st = syncFromStorage();
+      const recovered = [];
+      for (const [presentationId, rec] of Object.entries(st.active)) {
+        if (!rec || (currentTabId && rec.tabId === currentTabId)) continue;
+        // If another live tab currently holds an active non-expired claim, do not interrupt its slide!
+        const claim = st.claims[presentationId];
+        if (claim && Number(claim.expiresAt) > nowMs && rec.tabId === claim.tabId) continue;
+        const elapsed = Math.max(0, Math.min((Number(rec.durationSeconds) || 30) * 1000, nowMs - Number(rec.startedAt || nowMs)));
+        delete st.active[presentationId];
+        delete st.claims[presentationId];
+        if (!st.finished.includes(presentationId)) st.finished.push(presentationId);
+        const item = {
+          presentationId,
+          playbackId: rec.playbackId,
+          sessionId: Number(rec.sessionId || sessionId) || 0,
+          exitReason: 'interrupted',
+          reason: 'tv_reloaded_mid_playback',
+          visibleMs: Math.round(elapsed),
+          metrics: null,
+          enqueuedAt: nowMs,
+        };
+        if (!st.pending.some((p) => p.presentationId === presentationId && p.playbackId === rec.playbackId)) {
+          st.pending.push(item);
+        }
+        recovered.push(item);
+      }
+      if (recovered.length > 0) write(st);
+      return recovered;
+    },
+  };
+}
+

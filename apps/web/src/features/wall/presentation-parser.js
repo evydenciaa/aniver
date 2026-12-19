@@ -142,28 +142,29 @@ export function computePresentationTypography(text, kind = 'text_notice') {
 
 /**
  * Compute proportional [minPx, maxPx] font-size bounds for the auto-fit binary search
- * in /tela so short messages look bold and monumental while long messages always stay inside margins.
+ * in /tela so short messages look bold and monumental across 1280x720, 1920x1080, and 3840x2160
+ * while long messages always stay strictly inside the 5% safe area.
  */
 export function getPresentationFontBounds(sizeTier, kind = 'text_notice', hostWidth = 1920) {
   const w = Math.max(320, Number(hostWidth) || 1920);
   if (kind === 'image_caption') {
     const map = {
-      lg: Math.min(54, w * 0.032),
-      md: Math.min(44, w * 0.026),
-      sm: Math.min(36, w * 0.021),
-      xs: Math.min(30, w * 0.018),
+      lg: Math.min(104, w * 0.028),
+      md: Math.min(84, w * 0.023),
+      sm: Math.min(68, w * 0.019),
+      xs: Math.min(56, w * 0.0155),
     };
     const maxPx = Math.max(18, Math.round(map[sizeTier] ?? map.md));
-    const minPx = Math.max(13, Math.round(w * 0.0095));
+    const minPx = Math.max(13, Math.round(w * 0.009));
     return {minPx: Math.min(minPx, maxPx), maxPx};
   }
 
   const map = {
-    xl: Math.min(156, w * 0.088),
-    lg: Math.min(118, w * 0.068),
-    md: Math.min(88, w * 0.052),
-    sm: Math.min(68, w * 0.042),
-    xs: Math.min(54, w * 0.034),
+    xl: Math.min(300, w * 0.078),
+    lg: Math.min(230, w * 0.06),
+    md: Math.min(176, w * 0.046),
+    sm: Math.min(138, w * 0.036),
+    xs: Math.min(112, w * 0.029),
   };
   const maxPx = Math.max(24, Math.round(map[sizeTier] ?? map.md));
   const minPx = Math.max(16, Math.round(w * 0.0115));
