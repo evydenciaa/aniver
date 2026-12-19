@@ -203,7 +203,7 @@ test('V19: image_caption renders photo+caption on /tela without leaking to guest
     await a.locator('.bottom-nav button', {hasText: 'Moderação e Envio'}).click();
     const mediaCard = a.locator(`[data-testid="admin-media-card"][data-media-id="${photoId}"]`);
     await expect(mediaCard).toBeVisible({timeout: 15000});
-    await mediaCard.getByTestId('card-hide').click();
+    await mediaCard.getByTestId('card-toggle-hide').click();
     await expect(wallPres).toHaveCount(0, {timeout: 12000});
 
     // 3. Non-interruption during video playback (when VIDEO_MP4 fixture is available)
@@ -248,7 +248,7 @@ test('V19: image_caption renders photo+caption on /tela without leaking to guest
             method: 'POST',
             credentials: 'same-origin',
             headers: {'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrf.csrf_token},
-            body: JSON.stringify({player_id: 'tv-main', action: 'show_now', payload: {media_id: mid}}),
+            body: JSON.stringify({command_id: crypto.randomUUID(), player_id: 'tv-main', action: 'show_now', payload: {media_id: mid}}),
           });
         }, videoId);
         await expect(w.locator(`video[data-testid="wall-current-media"][data-media-id="${videoId}"]`)).toBeVisible({timeout: 15000});
@@ -269,6 +269,6 @@ test('V19: image_caption renders photo+caption on /tela without leaking to guest
       }
     }
   } finally {
-    await Promise.all([adminCtx.close(), mobileCtx.close(), wallCtx.close()]);
+    await Promise.all([adminCtx.close().catch(() => {}), mobileCtx.close().catch(() => {}), wallCtx.close().catch(() => {})]);
   }
 });
