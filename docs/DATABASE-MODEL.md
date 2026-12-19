@@ -1,5 +1,5 @@
-# Modelagem PostgreSQL V3 — proposta, não migration aplicada
-Evento único explícito (event_id), sem tenancy comercial. UTC timestamptz, bigint interno, public_id UUID/ULID opaco. Uma mídia para os dois destinos; originais privados. F02-DB valida migrations, constraints e índices com PostgreSQL real, não SQLite.
+# Modelagem PostgreSQL (V3–V19, aplicada em produção via migrations `000001`..`000011`)
+Evento único explícito (event_id), sem tenancy comercial. UTC timestamptz, bigint interno, public_id UUID/ULID opaco. Uma mídia para os dois destinos; originais privados. Migrations executadas e validadas com PostgreSQL 16 real (`apps/api/tests/Feature/PostgreSqlIntegrationTest.php`).
 
 | Tabela | Campos e invariantes |
 | --- | --- |
@@ -9,7 +9,7 @@ Evento único explícito (event_id), sem tenancy comercial. UTC timestamptz, big
 | media_editorial | media_id PK/FK, hidden default false, featured default false, feature_sequence nullable, featured_at, hidden_at, updated_by, revision bigint default 0; CHECK(featured = (feature_sequence IS NOT NULL)) |
 | media_variants | media_id, variant_key, generation, storage_key, mime, bytes, checksum; UNIQUE(media_id,variant_key,generation), ponteiro confirmado |
 | processing_runs | media_id, stage, generation, state, attempts, lease_until, fencing_token; UNIQUE(media_id,stage,generation) |
-| event_counters | event_id PK, last_published_seq,last_change_seq,last_feature_seq |
+| event_counters | event_id PK, last_published_seq,last_change_seq,last_feature_seq,last_presentation_rev (V19) |
 | media_change_log | event_id,change_sequence,media_id,public_version,operation upsert/remove,projection_json; UNIQUE(event_id,change_sequence) |
 | outbox | id, kind, dedupe_key unique, payload, state, lease_until, attempts, available_at, sent_at |
 | editorial_audit | id, media_id, actor_id, operation_id, before/after JSON, created_at; UNIQUE(actor_id,operation_id) |
@@ -18,7 +18,9 @@ Evento único explícito (event_id), sem tenancy comercial. UTC timestamptz, big
 | wall_player_sessions | id, wall_id,player_id,session_epoch,heartbeat_seq,last_seen_at,current_media_id,status; UNIQUE(wall_id,player_id,session_epoch) |
 | wall_playbacks | playback_instance_id unique, session_id,media_id,slot_kind normal/featured,first_frame_at,completed_at,exit_reason,completion_seq; UNIQUE(session_id,completion_seq) |
 | wall_scheduler_checkpoints | session_id PK, revision, normal_since_feature, last_feature_key,last_completed_seq, cycle_cursor, updated_at |
-| reaction_intents | inbox_id,purpose,state,attempts; UNIQUE(inbox_id,purpose) |
+| reaction_intents | inbox_id,purpose,state,attempts,provider_message_id; UNIQUE(inbox_id,purpose) — V19 pré-reserva `provider_message_id` (`ANV...`) antes do envio HTTP |
+| wall_presentations | V19 (`000011`): id, public_id ULID, event_id, kind (`text_notice`/`image_caption`), source (`whatsapp`/`admin`), inbox_message_id, provider_message_id, media_id FK, raw_text, normalized_text, duration_seconds CHECK 1..120, style_variant, priority_mode, state (`awaiting_media`/`queued`/`active`/`completed`/`expired`/`cancelled`), revision, display_order, expires_at; partial UNIQUEs por `(event_id,source,provider_message_id)` e `(event_id,inbox_message_id)` |
+| wall_presentation_playbacks | V19 (`000011`): id, event_id, presentation_id FK, session_id, player_id, playback_id, started_at, completed_at, visible_ms, exit_reason; UNIQUE(event_id,playback_id) |
 
 ## Visibilidade e concorrência
 Elegível = first_published_at IS NOT NULL + processing ready + safety approved + NOT editorial.hidden + variantes válidas. Mapear enum real; fail closed. Telão acrescenta admissão de vídeo. featured_effective = eligible AND editorial.featured. Não duplicar flags gallery/wall. Ocultar suspende destaque sem perder preferência; restaurar não aprova quarentena/rejeitada. Se hide antes de primeira publicação, esperar restore elegível; se já publicada, restaurar com sequência original, sem nova reação. public_version muda somente projeção pública; editorial_revision somente ação editorial. Worker não sobrescreve override. 
