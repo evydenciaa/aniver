@@ -1,6 +1,50 @@
 import React from 'react';
 import {Calendar, MapPin} from 'lucide-react';
 
+export function normalizeHonorees(event) {
+  const raw = Array.isArray(event?.honorees) ? event.honorees : [];
+  return raw
+    .filter((h) => h && typeof h.name === 'string' && h.name.trim())
+    .slice(0, 2)
+    .map((h, i) => ({
+      name: h.name.trim(),
+      age: h.age !== null && h.age !== undefined && Number.isFinite(Number(h.age)) ? Number(h.age) : null,
+      accent: h.accent === 'wine' ? 'wine' : (h.accent === 'navy' ? 'navy' : (i === 0 ? 'navy' : 'wine')),
+    }));
+}
+
+/**
+ * Refined honoree signature (elegant serif names + age pills) shared between
+ * /admin 16:9 presentation preview and /tela Royal Duo presentation cards.
+ * Zero hardcoded names — consumes manifest.event.honorees dynamically.
+ */
+export function PresentationHonoreesSignature({event}) {
+  const honorees = normalizeHonorees(event);
+  if (honorees.length === 0) {
+    const title = typeof event?.title === 'string' ? event.title.trim() : '';
+    if (!title) return null;
+    return (
+      <div className="wall-pres-brand" data-testid="wall-presentation-brand">
+        <span className="wall-pres-event-label">{title}</span>
+      </div>
+    );
+  }
+
+  return (
+    <div className="wall-pres-brand" data-testid="wall-presentation-brand">
+      {honorees.map((h, i) => (
+        <React.Fragment key={i}>
+          {i > 0 && <span className="wall-pres-brand-amp" aria-hidden="true">&amp;</span>}
+          <span className={`wall-pres-honoree accent-${h.accent}`}>
+            <strong className="wall-pres-honoree-name">{h.name}</strong>
+            {h.age !== null && <span className="wall-pres-honoree-age">{h.age} anos</span>}
+          </span>
+        </React.Fragment>
+      ))}
+    </div>
+  );
+}
+
 export function formatEventTitle(event, suffix = 'Galeria ao Vivo') {
   const honorees = Array.isArray(event?.honorees) ? event.honorees.filter((h) => h?.name) : [];
   if (honorees.length >= 2) {

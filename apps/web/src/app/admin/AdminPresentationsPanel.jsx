@@ -1,5 +1,6 @@
 import React, {useCallback, useEffect, useState} from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   Clock,
   Image as ImageIcon,
@@ -14,13 +15,16 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import {PresentationHonoreesSignature} from '../../design-system/PartyBrand.jsx';
 import {apiFetch} from '../api/client.js';
 import {formatSaoPauloCompact} from './admin-media-store.js';
 import {
   PRESENTATION_ERROR_LABELS,
   PRESENTATION_KIND_LABELS,
+  PRESENTATION_REASON_LABELS,
   PRESENTATION_SOURCE_LABELS,
   PRESENTATION_STATE_LABELS,
+  WALL_HEALTH_LABELS,
   labelOf,
 } from './pt-br-labels.js';
 import {
@@ -31,11 +35,12 @@ import {
   parsePresentationInput,
 } from '../../features/wall/presentation-parser.js';
 
-const DURATION_PRESETS = [5, 10, 15, 30, 60, 120];
+const DURATION_PRESETS = [5, 10, 15, 30, 60];
 
 export function AdminPresentationsPanel({
   isAdmin,
   data,
+  branding,
   stateFilter,
   onStateFilterChange,
   onRefresh,
@@ -44,6 +49,7 @@ export function AdminPresentationsPanel({
   onRequeue,
   onSaveSettings,
   onSyncIdentity,
+  onPairWall,
 }) {
   const [kind, setKind] = useState('text_notice'); // text_notice | image_caption
   const [text, setText] = useState('');
@@ -66,6 +72,12 @@ export function AdminPresentationsPanel({
   const items = data?.items ?? [];
   const counts = data?.counts ?? {};
   const settings = data?.settings ?? {};
+  const officialTv = data?.official_tv ?? null;
+  const showTimerOnWall = Boolean(settings.show_timer_on_wall);
+  const showProgressOnWall = Boolean(settings.show_progress_on_wall);
+  const eventBrand = branding
+    ? {title: branding.title, honorees: branding.honorees ?? []}
+    : {title: 'Celebração', honorees: []};
 
   const loadPhotoOptions = useCallback(async (q = '') => {
     setLoadingPhotos(true);
@@ -191,8 +203,41 @@ export function AdminPresentationsPanel({
       </div>
 
       <p className="small muted" style={{margin: 0}}>
-        Envie avisos de texto ou legendas sobre fotos já publicadas diretamente para o telão Full HD — sem depender do WhatsApp.
+        Avisos informativos de exibição única para a TV oficial pareada — nunca entram no rodízio permanente nem vazam na galeria dos convidados.
       </p>
+
+      {/* Official TV status banner */}
+      <div
+        className={'adm-pres-tv-banner ' + (!officialTv?.online ? 'is-warn' : '')}
+        data-testid="pres-official-tv-status"
+      >
+        <div className="admin-row-wrap" style={{gap: 8}}>
+          {officialTv?.online ? (
+            <Tv size={15} style={{color: '#95ebb4'}} />
+          ) : (
+            <AlertTriangle size={15} style={{color: '#f5be72'}} />
+          )}
+          {officialTv ? (
+            <span>
+              <strong>TV oficial:</strong> {officialTv.player_id === 'tv-main' ? 'TV Principal' : officialTv.player_id}
+              {' · '}
+              <span className="state-pill" data-s={officialTv.online ? 'published' : 'failed'}>
+                {labelOf(WALL_HEALTH_LABELS, officialTv.health)}
+              </span>
+              {' · '}sinal #{officialTv.heartbeat_seq} (há {officialTv.age_seconds}s)
+            </span>
+          ) : (
+            <span>
+              <strong>Nenhuma TV oficial pareada:</strong> avisos únicos aguardam na fila até parear o navegador da TV oficial.
+            </span>
+          )}
+        </div>
+        {onPairWall && (
+          <button type="button" className="mini-btn gold" data-testid="pres-pair-tv-btn" onClick={onPairWall}>
+            Parear este navegador como TV oficial
+          </button>
+        )}
+      </div>
 
       {/* Kind switcher */}
       <div className="admin-row-wrap" role="tablist" aria-label="Tipo de apresentação">
@@ -358,9 +403,9 @@ export function AdminPresentationsPanel({
           </div>
         </div>
 
-        {/* Live 16:9 Full HD proportional preview (strictly textContent via React text nodes, zero innerHTML) */}
+        {/* Live 16:9 Full HD proportional preview (strictly React text nodes, zero innerHTML, synced 1:1 with /tela) */}
         <div className="adm-pres-preview-wrap">
-          <span className="small muted">Prévia Full HD (1920×1080) · {duration}s</span>
+          <span className="small muted">Prévia Full HD (1920×1080) · {duration}s · exibição única</span>
           <div className="adm-pres-preview-stage" data-testid="pres-live-preview">
             <div
               className={
@@ -368,15 +413,12 @@ export function AdminPresentationsPanel({
               }
               data-size={sizeTier}
             >
-              <div className="wall-pres-frame" aria-hidden="true">
-                <span className="wall-pres-corner tl" />
-                <span className="wall-pres-corner tr" />
-                <span className="wall-pres-corner bl" />
-                <span className="wall-pres-corner br" />
-              </div>
+              <div className="wall-pres-frame" aria-hidden="true" />
               {kind === 'image_caption' ? (
                 <>
-                  <span className="wall-pres-timer-pill is-floating" aria-hidden="true">{duration}s</span>
+                  {showTimerOnWall && (
+                    <span className="wall-pres-timer-pill is-floating" aria-hidden="true">{duration}s</span>
+                  )}
                   <div className="wall-pres-photo-stage">
                     {selectedPhoto ? (
                       <img className="wall-pres-photo" src={selectedPhoto.thumb640 || selectedPhoto.src} alt="" />
@@ -388,27 +430,37 @@ export function AdminPresentationsPanel({
                     <div className="wall-pres-caption-stage">
                       <p className="wall-pres-caption-text">{previewText}</p>
                     </div>
-                    <div className="wall-pres-progress" aria-hidden="true">
-                      <div className="wall-pres-progress-fill" style={{transform: 'scaleX(0.45)'}} />
-                    </div>
+                    <footer className="wall-pres-foot is-caption-foot" aria-hidden="true">
+                      <PresentationHonoreesSignature event={eventBrand} />
+                    </footer>
+                    {showProgressOnWall && (
+                      <div className="wall-pres-progress" aria-hidden="true">
+                        <div className="wall-pres-progress-fill" style={{transform: 'scaleX(0.45)'}} />
+                      </div>
+                    )}
                   </div>
                 </>
               ) : (
                 <>
                   <div className="wall-pres-card">
                     <header className="wall-pres-top">
-                      <div className="wall-pres-orn-top" aria-hidden="true">
-                        <span className="wall-pres-diamond" />
-                      </div>
-                      <span className="wall-pres-timer-pill" aria-hidden="true">{duration}s</span>
+                      <div className="wall-pres-orn-top" aria-hidden="true" />
+                      {showTimerOnWall && (
+                        <span className="wall-pres-timer-pill" aria-hidden="true">{duration}s</span>
+                      )}
                     </header>
                     <div className="wall-pres-body-stage">
                       <p className="wall-pres-body">{previewText}</p>
                     </div>
+                    <footer className="wall-pres-foot" aria-hidden="true">
+                      <PresentationHonoreesSignature event={eventBrand} />
+                    </footer>
                   </div>
-                  <div className="wall-pres-progress" aria-hidden="true">
-                    <div className="wall-pres-progress-fill" style={{transform: 'scaleX(0.45)'}} />
-                  </div>
+                  {showProgressOnWall && (
+                    <div className="wall-pres-progress" aria-hidden="true">
+                      <div className="wall-pres-progress-fill" style={{transform: 'scaleX(0.45)'}} />
+                    </div>
+                  )}
                 </>
               )}
             </div>
@@ -427,6 +479,7 @@ export function AdminPresentationsPanel({
             ['queued', `Na fila (${counts.queued ?? 0})`],
             ['displaying', `Em exibição (${counts.displaying ?? 0})`],
             ['completed', `Concluídas (${counts.completed ?? 0})`],
+            ['interrupted', `Interrompidas (${counts.interrupted ?? 0})`],
             ['history', 'Encerradas'],
           ].map(([val, lbl]) => (
             <button
@@ -450,9 +503,12 @@ export function AdminPresentationsPanel({
             const isActive = ['waiting_media', 'queued', 'displaying'].includes(item.state);
             const pillState = item.state === 'completed'
               ? 'published'
-              : item.state === 'cancelled' || item.state === 'expired'
+              : item.state === 'cancelled' || item.state === 'expired' || item.state === 'interrupted'
                 ? 'failed'
                 : 'processing';
+            const visibleSecStr = item.actual_visible_ms !== null && item.actual_visible_ms !== undefined
+              ? `${(Number(item.actual_visible_ms) / 1000).toFixed(1).replace('.', ',')}s visíveis`
+              : null;
             return (
               <div key={item.id} className="adm-pres-row" data-testid="pres-row" data-presentation-id={item.id} data-state={item.state}>
                 {item.thumb_url && (
@@ -464,7 +520,8 @@ export function AdminPresentationsPanel({
                       {labelOf(PRESENTATION_STATE_LABELS, item.state)}
                     </span>
                     <span className="small muted">
-                      {labelOf(PRESENTATION_KIND_LABELS, item.kind)} · {labelOf(PRESENTATION_SOURCE_LABELS, item.source)} · {item.duration_seconds}s
+                      {labelOf(PRESENTATION_KIND_LABELS, item.kind)} · {labelOf(PRESENTATION_SOURCE_LABELS, item.source)} · {item.duration_seconds}s solicitados
+                      {visibleSecStr ? ` · ${visibleSecStr}` : ''}
                       {item.display_mode === 'show_now' ? ' · Exibir agora' : ''}
                     </span>
                     {item.created_at && (
@@ -476,18 +533,18 @@ export function AdminPresentationsPanel({
                     {item.actor_username && <span>Por {item.actor_name || item.actor_username}</span>}
                     {item.tv_player_id && item.completed_at && (
                       <span>
-                        <CheckCircle2 size={12} style={{verticalAlign: '-2px'}} /> Confirmada pela TV oficial
-                        {item.actual_visible_ms ? ` (${Math.round(item.actual_visible_ms / 1000)}s visíveis)` : ''}
+                        <CheckCircle2 size={12} style={{verticalAlign: '-2px'}} /> Concluída na TV oficial
+                        {visibleSecStr ? ` (${visibleSecStr})` : ''}
                       </span>
                     )}
                     {item.tv_player_id && item.state === 'displaying' && (
                       <span><Tv size={12} style={{verticalAlign: '-2px'}} /> Em exibição confirmada na TV oficial</span>
                     )}
                     {item.state === 'queued' && !item.tv_player_id && (
-                      <span>Aguardando confirmação da TV oficial</span>
+                      <span>Aguardando TV oficial pareada</span>
                     )}
                     {item.cancelled_reason && (
-                      <span>Motivo: {item.cancelled_reason}</span>
+                      <span>Motivo: {labelOf(PRESENTATION_REASON_LABELS, item.cancelled_reason)}</span>
                     )}
                   </div>
                 </div>
@@ -562,6 +619,41 @@ export function AdminPresentationsPanel({
               >
                 <RefreshCw size={13} /> {syncingIdentity ? 'Sincronizando…' : 'Sincronizar identidade conectada'}
               </button>
+            </div>
+            <div className="adm-branding-checks">
+              <label className="small">
+                <input
+                  type="checkbox"
+                  data-testid="pres-toggle-wall-timer"
+                  checked={showTimerOnWall}
+                  disabled={savingSettings}
+                  onChange={() => void onSaveSettings({show_timer_on_wall: !showTimerOnWall})}
+                />
+                Mostrar contador regressivo no telão
+              </label>
+              <label className="small">
+                <input
+                  type="checkbox"
+                  data-testid="pres-toggle-wall-progress"
+                  checked={showProgressOnWall}
+                  disabled={savingSettings}
+                  onChange={() => void onSaveSettings({show_progress_on_wall: !showProgressOnWall})}
+                />
+                Mostrar barra de progresso no telão
+              </label>
+              <label className="small">
+                Validade na fila:&nbsp;
+                <select
+                  aria-label="Validade dos avisos na fila"
+                  value={settings.default_ttl_minutes ?? 30}
+                  disabled={savingSettings}
+                  onChange={(e) => void onSaveSettings({default_ttl_minutes: Number(e.target.value)})}
+                >
+                  {[15, 30, 60, 120].map((m) => (
+                    <option key={m} value={m}>{m} min</option>
+                  ))}
+                </select>
+              </label>
             </div>
             <form className="wa-reply-row" onSubmit={handleSavePhone}>
               <input

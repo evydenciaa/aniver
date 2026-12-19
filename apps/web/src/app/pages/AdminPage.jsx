@@ -1069,6 +1069,7 @@ export default function AdminPage() {
             <AdminPresentationsPanel
               isAdmin={user?.role === 'admin'}
               data={presentationsData}
+              branding={branding}
               stateFilter={presStateFilter}
               onStateFilterChange={setPresStateFilter}
               onRefresh={loadPresentations}
@@ -1077,6 +1078,7 @@ export default function AdminPage() {
               onRequeue={requeuePresentation}
               onSaveSettings={savePresentationSettings}
               onSyncIdentity={syncPresentationIdentity}
+              onPairWall={pairThisDeviceAsWall}
             />
             <AdminBrandingPanel
               branding={branding}
