@@ -201,11 +201,11 @@ test('V19: admin text_notice (XSS-safe), paired TV confirmation, unpaired isolat
       await a.getByTestId('pres-dur-input').fill('3');
       await a.getByTestId('pres-submit-now').click();
 
-      await expect.poll(async () => {
-        const c1 = await wPaired.locator('[data-testid="wall-presentation-text"]', {hasText: 'Aviso duas abas exclusivas'}).count();
-        const c2 = await wPairedTab2.locator('[data-testid="wall-presentation-text"]', {hasText: 'Aviso duas abas exclusivas'}).count();
-        return c1 + c2;
-      }, {timeout: 10000}).toBe(1);
+      // Count only PROMOTED (visible) presentation layers; a pending/prepared sibling DOM node must not count as "displaying"
+      const visibleCount = async (page) => page
+        .locator('[data-testid="wall-current-presentation"] [data-testid="wall-presentation-text"]', {hasText: 'Aviso duas abas exclusivas'})
+        .count();
+      await expect.poll(async () => (await visibleCount(wPaired)) + (await visibleCount(wPairedTab2)), {timeout: 12000}).toBe(1);
 
       await a.getByTestId('pres-filter-completed').click();
       await expect(a.getByTestId('pres-row').filter({hasText: 'Aviso duas abas exclusivas'}).first()).toHaveAttribute('data-state', 'completed', {timeout: 12000});

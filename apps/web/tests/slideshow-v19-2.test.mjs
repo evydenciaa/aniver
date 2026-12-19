@@ -158,6 +158,37 @@ test('V19.2 official presentation ledger: refresh mid-playback marks interrupted
   assert.equal(lAfterReopen.isFinished('p-1'), true);
 });
 
+test('V19.2 official ledger: atomic claim yields exactly one winner for simultaneous tabs and exposes claim owner', async () => {
+  const storage = createMemStorage();
+  const tabA = createOfficialPresentationLedger(storage);
+  const tabB = createOfficialPresentationLedger(storage);
+
+  // Simulate Web Locks serialization (mutual exclusion queue) shared by both tabs
+  let chain = Promise.resolve();
+  const prevNav = globalThis.navigator;
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: {locks: {request: (_name, cb) => { const run = chain.then(() => cb()); chain = run.catch(() => {}); return run; }}},
+  });
+  try {
+    const [a, b] = await Promise.all([
+      tabA.claimTabAtomic('p-race', 'tab-a', 5000),
+      tabB.claimTabAtomic('p-race', 'tab-b', 5000),
+    ]);
+    assert.equal([a, b].filter(Boolean).length, 1, 'exactly one tab wins the simultaneous claim');
+    const winner = a ? 'tab-a' : 'tab-b';
+    assert.equal(tabA.claimOwner('p-race', 5001), winner);
+    assert.equal(tabB.claimOwner('p-race', 5001), winner);
+  } finally {
+    Object.defineProperty(globalThis, 'navigator', {configurable: true, value: prevNav});
+  }
+
+  // Fallback without Web Locks still rejects a second tab once the first claim is visible
+  const l1 = createOfficialPresentationLedger(createMemStorage());
+  assert.equal(await l1.claimTabAtomic('p-x', 'tab-1', 1000), true);
+  assert.equal(await l1.claimTabAtomic('p-x', 'tab-2', 1001), false);
+});
+
 test('V19.2 slideshow monotonic timing: 5s/10s/30s immune to >500ms jank, show_now during pause, preemption, slow media & video without first frame', async () => {
   const prevDoc = globalThis.document;
   const prevSess = globalThis.sessionStorage;

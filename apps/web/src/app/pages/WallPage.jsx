@@ -182,8 +182,9 @@ export default function WallPage() {
     const ledger = officialLedgerRef.current;
 
     if (type === 'started') {
-      // Multi-tab guard in the same TV browser: only one tab may claim & display each presentation ID
-      if (!ledger.claimTab(presentation.id, TAB_ID)) {
+      // Multi-tab guard in the same TV browser: only one tab may claim & display each presentation ID.
+      // Claim is serialized via Web Locks so simultaneous promotion yields exactly ONE winner.
+      if (!(await ledger.claimTabAtomic(presentation.id, TAB_ID))) {
         playerRef.current?.cancelActivePresentation?.(presentation.id);
         return;
       }
@@ -405,6 +406,9 @@ export default function WallPage() {
           const msg = ev?.data;
           if (!msg || msg.tabId === TAB_ID || !msg.presentationId) return;
           if (msg.kind === 'pres_claim' || msg.kind === 'pres_finished') {
+            // Never let a sibling's broadcast kill the tab that actually OWNS the claim (prevents mutual cancellation)
+            const owner = officialLedgerRef.current.claimOwner(msg.presentationId);
+            if (owner && owner === TAB_ID) return;
             playerRef.current?.cancelActivePresentation?.(msg.presentationId);
           }
         };

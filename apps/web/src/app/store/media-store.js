@@ -482,9 +482,34 @@ export function createOfficialPresentationLedger(
       }
       st.claims[presentationId] = {tabId, expiresAt: nowMs + ttlMs};
       write(st);
-      // Verify claim stuck after write (detects simultaneous multi-tab race)
+      // Verify claim stuck after write (best-effort fallback when Web Locks are unavailable)
       const verify = syncFromStorage();
       return verify.claims[presentationId]?.tabId === tabId;
+    },
+    /**
+     * Atomic cross-tab claim: serializes the read-modify-write through the Web Locks API so that when
+     * two tabs promote the same notice at the same instant EXACTLY ONE wins (never both, never neither).
+     * Falls back to best-effort claimTab() when navigator.locks is unavailable.
+     */
+    async claimTabAtomic(presentationId, tabId, nowMs = Date.now(), ttlMs = 15000) {
+      const locks = typeof navigator !== 'undefined' ? navigator.locks : null;
+      if (locks && typeof locks.request === 'function') {
+        try {
+          return await locks.request('aniver-official-pres-ledger', () => this.claimTab(presentationId, tabId, nowMs, ttlMs));
+        } catch {
+          // fall through to best-effort claim
+        }
+      }
+      return this.claimTab(presentationId, tabId, nowMs, ttlMs);
+    },
+    /** Current non-expired claim/active owner tab for a presentation (or null). */
+    claimOwner(presentationId, nowMs = Date.now()) {
+      const st = syncFromStorage();
+      const activeRec = st.active[presentationId];
+      if (activeRec && activeRec.tabId) return activeRec.tabId;
+      const claim = st.claims[presentationId];
+      if (claim && Number(claim.expiresAt) > nowMs) return claim.tabId;
+      return null;
     },
     releaseTab(presentationId, tabId) {
       if (!presentationId) return;
