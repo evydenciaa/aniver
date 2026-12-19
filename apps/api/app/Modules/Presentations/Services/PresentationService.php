@@ -642,7 +642,8 @@ class PresentationService
                     'started_at' => $row->started_at ?? $now,
                     'active_playback_id' => $playbackId,
                     'displayed_by_session_id' => $sessionId,
-                    'revision' => (int) $row->revision + 1,
+                    // Keep editorial revision unchanged on runtime TV playback start so an operator
+                    // clicking Cancel immediately after sending never hits a spurious 409 Conflict.
                     'updated_at' => $now,
                 ];
             } elseif (in_array($eventType, ['completed', 'skipped'], true) && in_array($curState, ['queued', 'displaying'], true)) {

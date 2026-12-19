@@ -2433,12 +2433,15 @@ final class PostgreSqlIntegrationTest extends TestCase
         self::assertSame([], $this->getJson('/api/public/wall/presentations')->assertOk()->json('items'));
         self::assertSame(14950, (int) DB::table('wall_presentations')->where('public_id', $res1['id'])->value('actual_visible_ms'));
 
-        // Requeue completed presentation + CAS cancel (409 on stale revision, 200 on current)
+        // Requeue completed presentation -> TV starts displaying it -> operator holding initial revision=1 MUST still cancel without spurious 409!
         $requeued = $this->actingAs($this->operator)->postJson('/api/admin/wall/presentations/'.$res1['id'].'/requeue', [
             'display_mode' => 'show_now',
         ], ['Idempotency-Key' => 'v19-requeue-1'])->assertStatus(201)->json('presentation');
         self::assertNotSame($res1['id'], $requeued['id']);
         self::assertSame('show_now', $requeued['display_mode']);
+
+        $this->postJson('/api/wall/presentations/'.$requeued['id'].'/started', ['playback_id' => 'pb-tv-requeued-01'], $authHdr)
+            ->assertOk()->assertJsonPath('state', 'displaying');
 
         $this->actingAs($this->operator)->postJson('/api/admin/wall/presentations/'.$requeued['id'].'/cancel', [
             'expected_revision' => 99,

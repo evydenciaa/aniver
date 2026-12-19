@@ -109,11 +109,12 @@ test('V19: admin text_notice (XSS-safe), paired TV confirmation, unpaired isolat
     const domLayerCount = await wPaired.locator('.wall-buffer > *').count();
     expect(domLayerCount).toBeLessThanOrEqual(2);
 
-    // Clean up by cancelling the requeued notice
+    // Clean up by cancelling the requeued notice and confirming it clears from /tela before next test
     await a.getByTestId('pres-filter-active').click();
     const reqRow = a.getByTestId('pres-row').filter({hasText: 'Aviso para cancelar ao vivo'}).first();
     if (await reqRow.count() > 0) {
       await reqRow.getByTestId('pres-cancel-btn').click();
+      await expect(wPaired.locator('[data-testid="wall-presentation-text"]', {hasText: 'Aviso para cancelar ao vivo'})).toHaveCount(0, {timeout: 10000});
     }
   } finally {
     await Promise.all([adminCtx.close(), pairedCtx.close(), unpairedCtx.close()]);
