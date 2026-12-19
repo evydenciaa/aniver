@@ -106,12 +106,14 @@ export class WallAssetCache {
 
   /**
    * Non-blocking asset loader:
-   * - Cache API hit => instant ObjectURL (`source: 'blob'`, offline-resilient)
-   * - Cache API miss => immediate `{src: item.src, source: 'direct'}` + background `warm(item)`
+   * - Cache API hit => instant ObjectURL (`source: 'blob', cacheHit: true`, offline-resilient)
+   * - Cache API miss => immediate `{src: item.src, source: 'direct', cacheHit: false}`.
+   *   Callers may set `warmOnMiss: false` to defer `warm(item)` until after `<img>` load completes,
+   *   preventing competing simultaneous downloads for the same URL on slow links.
    */
-  async load(item) {
+  async load(item, {warmOnMiss = true} = {}) {
     if (!cacheAllowed(item, this.scope, location.origin)) {
-      return {src: item.src, release: () => {}, source: 'direct'};
+      return {src: item.src, release: () => {}, source: 'direct', cacheHit: false};
     }
     const key = this.key(item);
     if (!this.allowed.has(key) || this.closed) throw new Error('asset_revoked');
@@ -131,6 +133,7 @@ export class WallAssetCache {
             return {
               src,
               source: 'blob',
+              cacheHit: true,
               release: () => {
                 if (!released) {
                   released = true;
@@ -147,8 +150,10 @@ export class WallAssetCache {
 
     if (!this.allowed.has(key) || this.closed) throw new Error('asset_revoked');
     this.metrics.misses++;
-    this.warm(item);
-    return {src: item.src, release: () => {}, source: 'direct'};
+    if (warmOnMiss) {
+      this.warm(item);
+    }
+    return {src: item.src, release: () => {}, source: 'direct', cacheHit: false};
   }
 
   /**

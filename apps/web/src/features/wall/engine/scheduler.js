@@ -86,7 +86,7 @@ export function chooseNextPresentation(
 ){
  const list = (presentations ?? []).filter((p) => {
   if (!p || typeof p.id !== 'string' || !p.id) return false;
-  if (p.state !== 'queued' && p.state !== 'displaying') return false;
+  if (p.state !== 'queued') return false;
   if (seenIds && seenIds.has(p.id)) return false;
   if (p.kind === 'image_caption' && (!p.media || p.media.hidden)) return false;
   return true;

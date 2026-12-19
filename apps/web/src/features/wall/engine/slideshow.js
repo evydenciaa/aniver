@@ -5,9 +5,9 @@ import {TIMING, computeSlideFit, eligibleItems, tickPhoto, videoStalled} from '.
 import {computePresentationTypography, getPresentationFontBounds} from '../presentation-parser.js';
 
 const DEFAULT_KEY = 'aniver-wall-preview-checkpoint-v7';
-const PRESENTATION_FALLBACK_MS = 350;
-const PRESENTATION_MAX_OVERHOLD_MS = 1200;
-const clock = () => performance.now();
+const PRESENTATION_FALLBACK_MS = 100;
+const PRESENTATION_MAX_OVERHOLD_MS = 180;
+const VIDEO_FIRST_FRAME_TIMEOUT_MS = 3500;
 
 function readCheckpoint(key, allowAnyId) {
   try {
@@ -35,59 +35,243 @@ function readCheckpoint(key, allowAnyId) {
   return initialState();
 }
 
+function normalizeHonorees(eventInfo) {
+  const list = Array.isArray(eventInfo?.honorees) ? eventInfo.honorees : [];
+  return list
+    .filter((h) => h && typeof h.name === 'string' && h.name.trim())
+    .slice(0, 2)
+    .map((h, i) => ({
+      name: h.name.trim(),
+      age: h.age !== null && h.age !== undefined && Number.isFinite(Number(h.age)) ? Number(h.age) : null,
+      accent: h.accent === 'wine' ? 'wine' : (h.accent === 'navy' ? 'navy' : (i === 0 ? 'navy' : 'wine')),
+    }));
+}
+
 export class Slideshow {
   constructor(host, onStatus, options = {}) {
     this.host = host;
     this.onStatus = onStatus;
+    this.nowFn = typeof options.clock === 'function' ? options.clock : () => performance.now();
+    this.useSyncClockStart = typeof options.clock === 'function';
     this.checkpointKey = options.checkpointKey || DEFAULT_KEY;
     this.allowAnyId = Boolean(options.allowAnyId);
     this.onPresentationEvent = typeof options.onPresentationEvent === 'function' ? options.onPresentationEvent : null;
+    this.eventBrand = {honorees: [], title: ''};
     this.eventLabel = typeof options.eventLabel === 'string' ? options.eventLabel : '';
+    this.showPresentationTimer = Boolean(options.showPresentationTimer);
+    this.showPresentationProgress = Boolean(options.showPresentationProgress);
     this.photoMs = Math.max(3000, Math.min(30000, (Number(options.photoSeconds) || 6) * 1000));
-    this.cache = new WallAssetCache({scope: options.cacheScope || 'demo-v7'});
+    this.cache = options.cache || new WallAssetCache({scope: options.cacheScope || 'demo-v7'});
     this.state = readCheckpoint(this.checkpointKey, this.allowAnyId);
     this.items = [];
     this.presentations = [];
+    this.displayingPresentations = [];
     this.seenPresentationIds = new Set();
     this.completedLocalPresentationIds = new Set();
     this.interval = 10;
     this.slotOptions = {enabled: true, unit: 'media'};
     this.failures = new Map();
+    this.nextFailureExpiry = Infinity;
     this.mode = 'waiting';
     this.paused = false;
     this.active = null;
     this.pending = null;
     this.standby = null; // Preserves an already-decoded media slide when a presentation jumps ahead
+    this.pausedResumeSlide = null; // Preserves the paused media slide while a show_now presentation plays
     this.retiring = null;
     this.forcedMediaId = null;
     this.forcedPresentationId = null;
-    this.last = clock();
+    this.last = this.nowFn();
     this.due = true;
     this.dead = false;
     this.lastReport = 0;
+    this.lastStatusSig = '';
     this.skips = 0;
     this.wasRunning = false;
+    this.presentationDeadlineTimer = null;
+
+    // O(1) steady-state schedule cache (invalidated only on state/media/failure mutations)
+    this.scheduleDirty = true;
+    this.cachedEligible = [];
+    this.cachedProjected = null;
+    this.cachedTarget = null;
+    this.scheduleComputeCount = 0;
+
+    this.resizeRaf = null;
     this.ro = null;
     if (typeof ResizeObserver !== 'undefined' && this.host) {
-      this.ro = new ResizeObserver(() => this.refitAll());
+      this.ro = new ResizeObserver(() => {
+        if (this.resizeRaf !== null) return;
+        const scheduleRefit = typeof requestAnimationFrame === 'function'
+          ? requestAnimationFrame
+          : (fn) => setTimeout(fn, 16);
+        this.resizeRaf = scheduleRefit(() => {
+          this.resizeRaf = null;
+          if (!this.dead) this.refitAll();
+        });
+      });
       this.ro.observe(this.host);
     }
-    this.timer = setInterval(() => this.tick(), 50);
+    this.timer = options.disableInterval === true ? null : setInterval(() => this.tick(), 50);
   }
 
-  setEventLabel(label) {
-    this.eventLabel = typeof label === 'string' ? label.trim() : '';
+  clock() {
+    return this.nowFn();
+  }
+
+  markScheduleDirty() {
+    this.scheduleDirty = true;
+    this.cachedTarget = null;
+  }
+
+  recomputeNextFailureExpiry() {
+    let minExp = Infinity;
+    for (const exp of this.failures.values()) {
+      if (exp < minExp) minExp = exp;
+    }
+    this.nextFailureExpiry = minExp;
+  }
+
+  clearPresentationDeadlineTimer() {
+    if (this.presentationDeadlineTimer !== null) {
+      clearTimeout(this.presentationDeadlineTimer);
+      this.presentationDeadlineTimer = null;
+    }
+  }
+
+  armPresentationDeadline(s) {
+    this.clearPresentationDeadlineTimer();
+    if (this.dead || this.useSyncClockStart || !s || s.disposed || this.active !== s || s.deadlineAt === null) return;
+    const waitMs = Math.max(0, Math.ceil(s.deadlineAt - this.clock()));
+    this.presentationDeadlineTimer = setTimeout(() => {
+      this.presentationDeadlineTimer = null;
+      if (!this.dead) this.tick();
+    }, waitMs);
+  }
+
+  /**
+   * Populate honoree signature (elegant serif names + refined age pills) from manifest.event.honorees.
+   * Zero hardcoded names; exclusively textContent / DOM nodes (100% XSS-safe).
+   */
+  renderHonoreesBrand(container) {
+    if (!container) return;
+    container.textContent = '';
+    const honorees = this.eventBrand.honorees ?? [];
+    if (honorees.length > 0) {
+      honorees.forEach((h, idx) => {
+        if (idx > 0) {
+          const amp = document.createElement('span');
+          amp.className = 'wall-pres-brand-amp';
+          amp.setAttribute('aria-hidden', 'true');
+          amp.textContent = '&';
+          container.appendChild(amp);
+        }
+        const chip = document.createElement('span');
+        chip.className = `wall-pres-honoree accent-${h.accent}`;
+        const nameEl = document.createElement('strong');
+        nameEl.className = 'wall-pres-honoree-name';
+        nameEl.textContent = h.name;
+        chip.appendChild(nameEl);
+        if (h.age !== null && h.age !== undefined) {
+          const ageEl = document.createElement('span');
+          ageEl.className = 'wall-pres-honoree-age';
+          ageEl.textContent = `${h.age} anos`;
+          chip.appendChild(ageEl);
+        }
+        container.appendChild(chip);
+      });
+      container.hidden = false;
+      return;
+    }
+    const fallback = this.eventBrand.title || this.eventLabel;
+    if (fallback) {
+      const span = document.createElement('span');
+      span.className = 'wall-pres-event-label';
+      span.textContent = fallback;
+      container.appendChild(span);
+      container.hidden = false;
+    } else {
+      container.hidden = true;
+    }
+  }
+
+  setEventBrand(eventInfo) {
+    const honorees = normalizeHonorees(eventInfo);
+    const title = typeof eventInfo?.title === 'string' ? eventInfo.title.trim() : '';
+    const sig = JSON.stringify({honorees, title});
+    if (sig === this._eventBrandSig) return;
+    this._eventBrandSig = sig;
+    this.eventBrand = {honorees, title};
+    if (honorees.length >= 2) {
+      this.eventLabel = `${honorees[0].name} & ${honorees[1].name}`;
+    } else if (honorees.length === 1) {
+      this.eventLabel = honorees[0].name;
+    } else {
+      this.eventLabel = title;
+    }
     for (const s of [this.active, this.pending, this.retiring]) {
-      if (s?.isPresentation && s.eventLabelEl) {
-        s.eventLabelEl.textContent = this.eventLabel;
-        if (s.footEl) s.footEl.hidden = !this.eventLabel;
+      if (s?.isPresentation && s.brandEl) {
+        this.renderHonoreesBrand(s.brandEl);
+        if (s.footEl) s.footEl.hidden = s.brandEl.hidden;
+        s.lastFitKey = null;
+        this.fitPresentationText(s);
       }
     }
   }
 
+  setEventLabel(label) {
+    this.eventLabel = typeof label === 'string' ? label.trim() : '';
+    if (this.eventBrand.honorees.length === 0) {
+      this.eventBrand = {...this.eventBrand, title: this.eventLabel};
+      for (const s of [this.active, this.pending, this.retiring]) {
+        if (s?.isPresentation && s.brandEl) {
+          this.renderHonoreesBrand(s.brandEl);
+          if (s.footEl) s.footEl.hidden = s.brandEl.hidden;
+        }
+      }
+    }
+  }
+
+  setPresentationDisplayOptions({showTimer, showProgress} = {}) {
+    let changed = false;
+    if (typeof showTimer === 'boolean' && showTimer !== this.showPresentationTimer) {
+      this.showPresentationTimer = showTimer;
+      changed = true;
+    }
+    if (typeof showProgress === 'boolean' && showProgress !== this.showPresentationProgress) {
+      this.showPresentationProgress = showProgress;
+      changed = true;
+    }
+    if (!changed) return;
+    for (const s of [this.active, this.pending, this.retiring]) {
+      if (!s?.isPresentation) continue;
+      if (s.timerEl) s.timerEl.hidden = !this.showPresentationTimer;
+      if (s.progressTrack) s.progressTrack.hidden = !this.showPresentationProgress;
+      if (s === this.active && this.showPresentationProgress && s.progressFill && s.visibleStartAt !== null) {
+        this.syncPresentationProgressAnimation(s, this.clock());
+      }
+    }
+  }
+
+  syncPresentationProgressAnimation(s, now) {
+    if (!s?.progressFill || !s.progressTrack) return;
+    if (!this.showPresentationProgress) {
+      s.progressTrack.hidden = true;
+      s.progressFill.style.animation = 'none';
+      return;
+    }
+    s.progressTrack.hidden = false;
+    const elapsed = s.visibleStartAt !== null ? this.computePresentationVisibleMs(s, now) : 0;
+    const clampedElapsed = Math.max(0, Math.min(s.totalMs, elapsed));
+    s.progressFill.style.animation = 'none';
+    void s.progressFill.offsetWidth;
+    s.progressFill.style.animation = `wallPresProgress ${s.totalMs}ms linear -${Math.round(clampedElapsed)}ms 1 forwards`;
+    s.progressFill.style.animationPlayState = s.pausedAt !== null ? 'paused' : 'running';
+  }
+
   /**
-   * Binary-search mathematical auto-fit for presentation text (short text renders huge & centered,
-   * long text shrinks smoothly to fit 100% inside safe stage margins without ever clipping/overflowing).
+   * Binary-search auto-fit for presentation text with layout-key memoization so steady playback
+   * performs ZERO layout reads/writes and 720p/1080p/4K never clip or overflow margins.
    */
   fitPresentationText(s) {
     if (!s || s.disposed || !s.isPresentation || !s.textEl || !s.textBox || !this.host) return;
@@ -95,11 +279,13 @@ export class Slideshow {
     const hostW = this.host.clientWidth || s.textBox.clientWidth;
     const hostH = this.host.clientHeight || 0;
     const boxW = s.textBox.clientWidth;
-    // Caption bars auto-size up to ~24% of stage height; measure against that ceiling so short captions scale boldly
     const boxH = isCaption && hostH > 0
       ? Math.max(s.textBox.clientHeight, Math.round(hostH * 0.22))
       : s.textBox.clientHeight;
     if (boxW < 40 || boxH < 24) return;
+
+    const fitKey = `${s.presentation?.id || ''}:${hostW}x${hostH}:${boxW}x${boxH}:${s.sizeTier}`;
+    if (s.lastFitKey === fitKey) return;
 
     const {minPx, maxPx} = getPresentationFontBounds(s.sizeTier || 'md', s.presentation?.kind || 'text_notice', hostW);
 
@@ -107,9 +293,9 @@ export class Slideshow {
     let hi = maxPx;
     let best = minPx;
 
-    // Fast path: check max size first (typical for short messages!)
     s.textEl.style.fontSize = `${hi}px`;
     if (s.textEl.scrollHeight <= boxH - 2 && s.textEl.scrollWidth <= boxW - 2) {
+      s.lastFitKey = fitKey;
       return;
     }
 
@@ -124,6 +310,7 @@ export class Slideshow {
       }
     }
     s.textEl.style.fontSize = `${best}px`;
+    s.lastFitKey = fitKey;
   }
 
   applyFit(s) {
@@ -155,6 +342,7 @@ export class Slideshow {
 
   refitAll() {
     for (const s of [this.active, this.pending, this.retiring]) {
+      if (s?.isPresentation) s.lastFitKey = null;
       this.applyFit(s);
     }
   }
@@ -170,6 +358,7 @@ export class Slideshow {
     if (bySeq.length <= 1) return;
     this.state = {...this.state, played: bySeq.slice(0, -1).map((x) => x.id).slice(-5000)};
     this.save();
+    this.markScheduleDirty();
   }
 
   allCacheableAssets() {
@@ -181,14 +370,33 @@ export class Slideshow {
 
   isPresentationStillValid(s) {
     if (!s?.isPresentation || !s.presentation?.id) return false;
-    const latest = this.presentations.find((p) => p.id === s.presentation.id && (p.state === 'queued' || p.state === 'displaying'));
-    if (!latest) return false;
-    if (latest.kind === 'image_caption') {
-      if (!latest.media || latest.media.hidden) return false;
-      const inItems = this.items.find((m) => m.id === latest.media.id);
-      if (inItems && inItems.hidden) return false;
+    const pid = s.presentation.id;
+    const queuedMatch = this.presentations.find((p) => p.id === pid && p.state === 'queued');
+    if (queuedMatch) {
+      if (queuedMatch.kind === 'image_caption') {
+        if (!queuedMatch.media || queuedMatch.media.hidden) return false;
+        const inItems = this.items.find((m) => m.id === queuedMatch.media.id);
+        if (inItems && inItems.hidden) return false;
+      }
+      return true;
     }
-    return true;
+
+    // Active presentation on its owning official TV remains valid while server reports it in `displaying`
+    // (or while `/started` confirmation is still in flight), yet drops immediately on admin cancel or photo hide!
+    if (s === this.active) {
+      const dispMatch = this.displayingPresentations.find(
+        (d) => d && d.id === pid && (!d.activePlaybackId || d.activePlaybackId === s.playbackId),
+      );
+      if (dispMatch) {
+        if (s.presentation.kind === 'image_caption' && s.presentation.media?.id) {
+          const inItems = this.items.find((m) => m.id === s.presentation.media.id);
+          if (inItems && inItems.hidden) return false;
+        }
+        return true;
+      }
+    }
+
+    return false;
   }
 
   isMediaSlideValid(s) {
@@ -207,7 +415,6 @@ export class Slideshow {
     if (this.standby && this.standby !== s) {
       this.dispose(this.standby);
     }
-    // Keep DOM clean (<= 2 layers in .wall-buffer) while preserving decoded image/video ready in memory
     s.node.remove();
     this.standby = s;
   }
@@ -218,13 +425,96 @@ export class Slideshow {
     return merged;
   }
 
-  updatePresentations(list, {seenIds} = {}) {
+  computePresentationVisibleMs(s, now = this.clock()) {
+    if (!s?.isPresentation || s.visibleStartAt === null) return 0;
+    const extraPaused = s.pausedAt !== null ? Math.max(0, now - s.pausedAt) : 0;
+    return Math.max(0, (now - s.visibleStartAt) - s.pausedAccumMs - extraPaused);
+  }
+
+  emitPresentationExit(s, type, now, {reason = null, fallbackUsed = false} = {}) {
+    if (!s?.isPresentation || s.endedEmitted) return;
+    s.endedEmitted = true;
+    this.clearPresentationDeadlineTimer();
+    const visibleMs = Math.round(
+      s.completedVisibleMs !== null && s.completedVisibleMs !== undefined
+        ? s.completedVisibleMs
+        : this.computePresentationVisibleMs(s, now),
+    );
+    const overholdMs = s.finishedAt !== null ? Math.max(0, Math.round(now - s.finishedAt)) : 0;
+    const transitionMs = s.finishedAt !== null ? Math.max(0, Math.round(now - s.finishedAt)) : 0;
+    this.onPresentationEvent?.({
+      type,
+      reason,
+      presentation: s.presentation,
+      playbackId: s.playbackId,
+      visibleMs,
+      metrics: {
+        arrival_to_visible_ms: s.arrivalToVisibleMs ?? null,
+        overhold_ms: overholdMs,
+        transition_ms: transitionMs,
+        fallback_used: Boolean(fallbackUsed),
+        cache_hit: s.lease ? Boolean(s.lease.cacheHit) : null,
+      },
+    });
+  }
+
+  interruptActivePresentation(reason, now = this.clock()) {
+    const s = this.active;
+    if (!s?.isPresentation || s.disposed) return;
+    s.finishedAt = s.finishedAt ?? now;
+    s.completedVisibleMs = Math.round(this.computePresentationVisibleMs(s, now));
+    this.completedLocalPresentationIds.add(s.presentation.id);
+    this.emitPresentationExit(s, reason === 'operator_skipped' ? 'skipped' : 'interrupted', now, {reason});
+  }
+
+  /**
+   * Called by WallPage when backend rejects /started (e.g. 409 already_displaying or expired)
+   * or when a multi-tab claim conflict is detected. Stops playback locally without completing it.
+   */
+  cancelActivePresentation(presentationId) {
+    if (!presentationId) return;
+    this.completedLocalPresentationIds.add(presentationId);
+    if (this.forcedPresentationId === presentationId) {
+      this.forcedPresentationId = null;
+    }
+    let changed = false;
+    if (this.active?.isPresentation && this.active.presentation.id === presentationId) {
+      this.clearPresentationDeadlineTimer();
+      this.active.endedEmitted = true;
+      this.dispose(this.active);
+      this.active = null;
+      this.due = true;
+      changed = true;
+    }
+    if (this.pending?.isPresentation && this.pending.presentation.id === presentationId) {
+      this.pending.endedEmitted = true;
+      this.dispose(this.pending);
+      this.pending = null;
+      changed = true;
+    }
+    if (changed) {
+      this.markScheduleDirty();
+      this.tick();
+      this.report(this.clock(), true);
+    }
+  }
+
+  updatePresentations(list, {seenIds, displaying, displayOptions} = {}) {
     this.presentations = Array.isArray(list) ? list : [];
+    if (Array.isArray(displaying)) {
+      this.displayingPresentations = displaying;
+    }
+    if (displayOptions && typeof displayOptions === 'object') {
+      this.setPresentationDisplayOptions(displayOptions);
+    }
     if (seenIds instanceof Set) {
       this.seenPresentationIds = new Set(seenIds);
     }
-    // Prune local completion cache for IDs no longer in server queue
-    const liveIds = new Set(this.presentations.map((p) => p?.id).filter(Boolean));
+    // Prune local completion cache for IDs no longer in server queue/displaying
+    const liveIds = new Set([
+      ...this.presentations.map((p) => p?.id).filter(Boolean),
+      ...this.displayingPresentations.map((d) => d?.id).filter(Boolean),
+    ]);
     for (const id of [...this.completedLocalPresentationIds]) {
       if (!liveIds.has(id)) this.completedLocalPresentationIds.delete(id);
     }
@@ -232,6 +522,8 @@ export class Slideshow {
     void this.cache.reconcile(this.allCacheableAssets());
 
     if (this.active?.isPresentation && !this.isPresentationStillValid(this.active)) {
+      this.clearPresentationDeadlineTimer();
+      this.active.endedEmitted = true; // Already cancelled/hidden/expired on server
       this.dispose(this.active);
       this.active = null;
       this.due = true;
@@ -244,19 +536,19 @@ export class Slideshow {
       this.dispose(this.retiring);
       this.retiring = null;
     }
-    if (this.forcedPresentationId && !this.presentations.some((p) => p.id === this.forcedPresentationId && (p.state === 'queued' || p.state === 'displaying'))) {
+    if (this.forcedPresentationId && !this.presentations.some((p) => p.id === this.forcedPresentationId && p.state === 'queued')) {
       this.forcedPresentationId = null;
     }
 
-    // Immediate show_now presentation interrupts current slide (even video or paused!)
+    // Immediate show_now presentation interrupts current slide (even video, another notice, or paused!)
     const seen = this.effectiveSeenPresentations();
     const immediate = this.presentations.find(
       (p) =>
         p &&
-        (p.state === 'queued' || p.state === 'displaying') &&
+        p.state === 'queued' &&
         (p.displayMode === 'show_now' || Number(p.priority || 0) >= 10) &&
         !seen.has(p.id) &&
-        (p.kind !== 'image_caption' || (p.media && !p.media.hidden))
+        (p.kind !== 'image_caption' || (p.media && !p.media.hidden)),
     );
     if (this.mode === 'live' && immediate && this.active?.presentation?.id !== immediate.id) {
       this.forcedPresentationId = immediate.id;
@@ -270,13 +562,18 @@ export class Slideshow {
         this.pending = null;
       }
       if (this.active && !this.due) {
-        this.active.node.pause?.();
+        if (this.active.isPresentation) {
+          this.interruptActivePresentation('operator_preempted', this.clock());
+        } else {
+          this.active.node.pause?.();
+        }
         this.due = true;
       }
     }
 
+    this.markScheduleDirty();
     this.tick();
-    this.report(clock(), true);
+    this.report(this.clock(), true);
   }
 
   update(items, interval, slotOptions = {enabled: true, unit: 'media'}) {
@@ -290,6 +587,10 @@ export class Slideshow {
       return items.some((m) => !m.hidden && assetKey(m) === assetKey(s.item));
     };
     if (this.active && (!valid(this.active) || (!this.active.isPresentation && slotOptions.enabled === false && this.active.item.wallOnly && !this.active.selection.forced))) {
+      if (this.active.isPresentation) {
+        this.clearPresentationDeadlineTimer();
+        this.active.endedEmitted = true;
+      }
       this.dispose(this.active);
       this.active = null;
       this.due = true;
@@ -301,6 +602,10 @@ export class Slideshow {
     if (this.standby && !this.isMediaSlideValid(this.standby)) {
       this.dispose(this.standby);
       this.standby = null;
+    }
+    if (this.pausedResumeSlide && !this.isMediaSlideValid(this.pausedResumeSlide)) {
+      this.dispose(this.pausedResumeSlide);
+      this.pausedResumeSlide = null;
     }
     if (this.retiring && !valid(this.retiring)) {
       this.dispose(this.retiring);
@@ -321,55 +626,60 @@ export class Slideshow {
     for (const id of this.failures.keys()) {
       if (!items.some((m) => m.id === id && !m.hidden)) this.failures.delete(id);
     }
+    this.recomputeNextFailureExpiry();
+    this.markScheduleDirty();
     this.tick();
-    this.report(clock(), true);
+    this.report(this.clock(), true);
   }
 
   setMode(mode) {
     if (this.mode === mode) return;
     this.mode = mode;
     if (mode !== 'live') {
-      for (const s of [this.active, this.pending, this.standby, this.retiring]) this.dispose(s);
-      this.active = this.pending = this.standby = this.retiring = null;
+      if (this.active?.isPresentation && !this.active.endedEmitted) {
+        this.interruptActivePresentation('operator_preempted', this.clock());
+      }
+      this.clearPresentationDeadlineTimer();
+      for (const s of [this.active, this.pending, this.standby, this.pausedResumeSlide, this.retiring]) this.dispose(s);
+      this.active = this.pending = this.standby = this.pausedResumeSlide = this.retiring = null;
       this.due = true;
     }
-    this.last = clock();
+    this.last = this.clock();
+    this.markScheduleDirty();
     this.tick();
-    this.report(clock(), true);
+    this.report(this.clock(), true);
   }
 
   setPaused(v) {
-    this.paused = v;
-    this.last = clock();
+    const nextPaused = Boolean(v);
+    if (this.paused === nextPaused) return;
+    this.paused = nextPaused;
+    const now = this.clock();
+    this.last = now;
+    if (!nextPaused && this.pausedResumeSlide) {
+      this.parkInStandby(this.pausedResumeSlide);
+      this.pausedResumeSlide = null;
+    }
     for (const s of [this.active, this.pending]) {
       if (s?.node.tagName === 'VIDEO') {
-        if (v) s.node.pause();
+        if (nextPaused) s.node.pause();
         else if ((s === this.active && !this.due) || (s === this.pending && s.starting)) {
-          s.lastProgress = clock();
-          s.startedAt = clock();
+          s.lastProgress = now;
+          s.startedAt = now;
           this.play(s);
         }
       }
     }
+    this.markScheduleDirty();
     this.tick();
   }
 
   skipNow() {
     if (this.mode !== 'live') return;
+    const now = this.clock();
     if (this.active && !this.due) {
       if (this.active.isPresentation) {
-        const s = this.active;
-        s.finishedAt = clock();
-        this.completedLocalPresentationIds.add(s.presentation.id);
-        if (!s.endedEmitted) {
-          s.endedEmitted = true;
-          this.onPresentationEvent?.({
-            type: 'skipped',
-            presentation: s.presentation,
-            playbackId: s.playbackId,
-            visibleMs: Math.round(s.visibleMs || 0),
-          });
-        }
+        this.interruptActivePresentation('operator_skipped', now);
         this.due = true;
       } else {
         this.state = skip(this.state, this.active.selection);
@@ -377,14 +687,13 @@ export class Slideshow {
         this.due = true;
         this.save();
       }
+      this.markScheduleDirty();
     }
     this.tick();
   }
 
   /**
    * Operator remote override: immediately display a specific eligible visible media item on the wall.
-   * Clears any in-progress fade-out, respects hidden-media guards, works even when paused,
-   * and leaves scheduler credits & checkpoints intact.
    */
   showNow(mediaId) {
     if (this.mode !== 'live' || typeof mediaId !== 'string' || !mediaId) return false;
@@ -394,6 +703,7 @@ export class Slideshow {
     this.forcedPresentationId = null;
     this.forcedMediaId = mediaId;
     this.failures.delete(mediaId);
+    this.recomputeNextFailureExpiry();
     if (this.retiring) {
       this.dispose(this.retiring);
       this.retiring = null;
@@ -403,9 +713,14 @@ export class Slideshow {
       this.pending = null;
     }
     if (this.active && !this.due) {
-      this.active.node.pause?.();
+      if (this.active.isPresentation) {
+        this.interruptActivePresentation('operator_preempted', this.clock());
+      } else {
+        this.active.node.pause?.();
+      }
       this.due = true;
     }
+    this.markScheduleDirty();
     this.tick();
     return true;
   }
@@ -436,6 +751,9 @@ export class Slideshow {
 
   dispose(s) {
     if (!s || s.disposed) return;
+    if (s.isPresentation && s === this.active) {
+      this.clearPresentationDeadlineTimer();
+    }
     s.disposed = true;
     s.node.removeAttribute('data-testid');
     s.node.removeAttribute('data-media-id');
@@ -452,20 +770,13 @@ export class Slideshow {
 
   fail(s) {
     if (!s || s.disposed) return;
+    const now = this.clock();
     if (s.isPresentation) {
       this.completedLocalPresentationIds.add(s.presentation.id);
       if (this.forcedPresentationId === s.presentation.id) {
         this.forcedPresentationId = null;
       }
-      if (!s.endedEmitted) {
-        s.endedEmitted = true;
-        this.onPresentationEvent?.({
-          type: 'failed',
-          presentation: s.presentation,
-          playbackId: s.playbackId || this.makePlaybackId(),
-          visibleMs: Math.round(s.visibleMs || 0),
-        });
-      }
+      this.emitPresentationExit(s, 'failed', now, {reason: 'playback_failed'});
       this.skips++;
       if (s === this.active) {
         this.active = null;
@@ -475,9 +786,11 @@ export class Slideshow {
         this.pending = null;
       }
       this.dispose(s);
+      this.markScheduleDirty();
       return;
     }
-    this.failures.set(s.item.id, clock() + TIMING.cooldownMs);
+    this.failures.set(s.item.id, now + TIMING.cooldownMs);
+    this.recomputeNextFailureExpiry();
     this.skips++;
     if (s === this.active) {
       this.state = skip(this.state, s.selection);
@@ -496,6 +809,7 @@ export class Slideshow {
       this.standby = null;
     }
     this.dispose(s);
+    this.markScheduleDirty();
   }
 
   makePlaybackId() {
@@ -503,18 +817,6 @@ export class Slideshow {
       return 'pb-' + crypto.randomUUID();
     }
     return 'pb-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
-  }
-
-  makeCornerFrame() {
-    const frame = document.createElement('div');
-    frame.className = 'wall-pres-frame';
-    frame.setAttribute('aria-hidden', 'true');
-    for (const pos of ['tl', 'tr', 'bl', 'br']) {
-      const c = document.createElement('span');
-      c.className = `wall-pres-corner ${pos}`;
-      frame.appendChild(c);
-    }
-    return frame;
   }
 
   preparePresentation(selection) {
@@ -532,26 +834,35 @@ export class Slideshow {
     section.dataset.presentationStyle = style;
     section.setAttribute('aria-live', 'polite');
 
-    section.appendChild(this.makeCornerFrame());
+    const frame = document.createElement('div');
+    frame.className = 'wall-pres-frame';
+    frame.setAttribute('aria-hidden', 'true');
+    section.appendChild(frame);
 
     const timerEl = document.createElement('span');
     timerEl.className = 'wall-pres-timer-pill' + (p.kind === 'image_caption' ? ' is-floating' : '');
     timerEl.setAttribute('data-testid', 'wall-presentation-timer');
     timerEl.setAttribute('aria-hidden', 'true');
     timerEl.textContent = `${durationSec}s`;
+    timerEl.hidden = !this.showPresentationTimer;
 
     const progressTrack = document.createElement('div');
     progressTrack.className = 'wall-pres-progress';
+    progressTrack.setAttribute('data-testid', 'wall-presentation-progress');
     progressTrack.setAttribute('aria-hidden', 'true');
+    progressTrack.hidden = !this.showPresentationProgress;
     const progressFill = document.createElement('div');
     progressFill.className = 'wall-pres-progress-fill';
-    progressFill.style.transform = 'scaleX(0)';
     progressTrack.appendChild(progressFill);
+
+    const brandEl = document.createElement('div');
+    brandEl.className = 'wall-pres-brand';
+    brandEl.setAttribute('data-testid', 'wall-presentation-brand');
+    this.renderHonoreesBrand(brandEl);
 
     let imgNode = null;
     let textEl = null;
     let textBox = null;
-    let eventLabelEl = null;
     let footEl = null;
 
     if (p.kind === 'image_caption') {
@@ -576,6 +887,13 @@ export class Slideshow {
       textEl.textContent = String(p.text ?? '');
       textBox.appendChild(textEl);
       captionBar.appendChild(textBox);
+
+      footEl = document.createElement('footer');
+      footEl.className = 'wall-pres-foot is-caption-foot';
+      footEl.setAttribute('aria-hidden', 'true');
+      footEl.hidden = brandEl.hidden;
+      footEl.appendChild(brandEl);
+      captionBar.appendChild(footEl);
       captionBar.appendChild(progressTrack);
 
       section.appendChild(photoStage);
@@ -589,9 +907,6 @@ export class Slideshow {
       const ornTop = document.createElement('div');
       ornTop.className = 'wall-pres-orn-top';
       ornTop.setAttribute('aria-hidden', 'true');
-      const diamond = document.createElement('span');
-      diamond.className = 'wall-pres-diamond';
-      ornTop.appendChild(diamond);
       topBar.appendChild(ornTop);
       topBar.appendChild(timerEl);
 
@@ -607,11 +922,8 @@ export class Slideshow {
       footEl = document.createElement('footer');
       footEl.className = 'wall-pres-foot';
       footEl.setAttribute('aria-hidden', 'true');
-      footEl.hidden = !this.eventLabel;
-      eventLabelEl = document.createElement('span');
-      eventLabelEl.className = 'wall-pres-event-label';
-      eventLabelEl.textContent = this.eventLabel;
-      footEl.appendChild(eventLabelEl);
+      footEl.hidden = brandEl.hidden;
+      footEl.appendChild(brandEl);
 
       card.appendChild(topBar);
       card.appendChild(textBox);
@@ -624,6 +936,7 @@ export class Slideshow {
       ? {...p.media, src: p.media.wallSrc || p.media.src}
       : null;
 
+    const now = this.clock();
     const s = {
       isPresentation: true,
       presentation: p,
@@ -635,14 +948,24 @@ export class Slideshow {
       textEl,
       textBox,
       timerEl,
-      eventLabelEl,
+      brandEl,
       footEl,
-      lastTimerSec: durationSec,
+      progressTrack,
       progressFill,
+      lastFitKey: null,
+      lastTimerSec: durationSec,
       playbackId: this.makePlaybackId(),
       startedEmitted: false,
       endedEmitted: false,
+      runWhilePaused: Boolean(selection?.forced),
+      promotedAt: null,
+      visibleStartAt: null,
+      deadlineAt: null,
+      pausedAt: null,
+      pausedAccumMs: 0,
+      arrivalToVisibleMs: null,
       finishedAt: null,
+      completedVisibleMs: null,
       ready: p.kind === 'text_notice',
       firstFrame: p.kind === 'text_notice',
       starting: false,
@@ -650,11 +973,11 @@ export class Slideshow {
       error: false,
       disposed: false,
       lease: null,
-      created: clock(),
+      created: now,
       totalMs,
       remaining: totalMs,
       visibleMs: 0,
-      lastProgress: clock(),
+      lastProgress: now,
       lastTime: 0,
     };
 
@@ -664,7 +987,9 @@ export class Slideshow {
           if (imgNode.decode) await imgNode.decode();
           if (!s.disposed) {
             s.ready = true;
+            s.lastFitKey = null;
             this.fitPresentationText(s);
+            if (s.lease?.source === 'direct') this.cache.warm(mediaAsset);
             if (this.due || s.selection?.forced) this.tick();
           }
         } catch {
@@ -678,7 +1003,7 @@ export class Slideshow {
       this.fitPresentationText(s);
       this.pending = s;
       void this.cache
-        .load(mediaAsset)
+        .load(mediaAsset, {warmOnMiss: false})
         .then((lease) => {
           if (s.disposed || this.dead) {
             lease.release();
@@ -703,7 +1028,7 @@ export class Slideshow {
       this.preparePresentation(selection);
       return;
     }
-    // Reuse a previously decoded standby slide in 0ms when it matches the requested target!
+    const now = this.clock();
     if (
       this.standby &&
       this.isMediaSlideValid(this.standby) &&
@@ -714,8 +1039,8 @@ export class Slideshow {
       this.standby = null;
       reused.selection = selection;
       reused.remaining = this.photoMs;
-      reused.created = clock();
-      reused.lastProgress = clock();
+      reused.created = now;
+      reused.lastProgress = now;
       this.host.appendChild(reused.node);
       this.applyFit(reused);
       this.pending = reused;
@@ -736,9 +1061,9 @@ export class Slideshow {
       error: false,
       disposed: false,
       lease: null,
-      created: clock(),
+      created: now,
       remaining: this.photoMs,
-      lastProgress: clock(),
+      lastProgress: now,
       lastTime: 0,
     };
     node.className = item.wallOnly ? 'wall-buffer-layer is-exclusive' : 'wall-buffer-layer';
@@ -760,7 +1085,7 @@ export class Slideshow {
       });
       node.addEventListener('playing', () => {
         if (s.disposed) return;
-        s.lastProgress = clock();
+        s.lastProgress = this.clock();
         if (typeof node.requestVideoFrameCallback === 'function') {
           node.requestVideoFrameCallback(() => {
             if (!s.disposed) {
@@ -785,6 +1110,8 @@ export class Slideshow {
           if (!s.disposed) {
             this.applyFit(s);
             s.ready = true;
+            // Warm into Cache API after browser HTTP cache has the asset (zero duplicate bandwidth!)
+            if (s.lease?.source === 'direct') this.cache.warm(item);
             if (this.due || s.selection?.forced) this.tick();
           }
         } catch {
@@ -798,7 +1125,7 @@ export class Slideshow {
     this.host.appendChild(node);
     this.pending = s;
     void this.cache
-      .load(item)
+      .load(item, {warmOnMiss: false})
       .then((lease) => {
         if (s.disposed || this.dead) {
           lease.release();
@@ -813,42 +1140,68 @@ export class Slideshow {
       });
   }
 
-  promote(s, now) {
-    if (this.pending !== s || s.disposed) return;
+  startPresentationClock(s, paintNow) {
+    if (!s || s.disposed || this.active !== s || s.visibleStartAt !== null) return;
+    s.visibleStartAt = paintNow;
+    s.deadlineAt = paintNow + s.totalMs;
+    s.arrivalToVisibleMs = Math.max(0, Math.round(paintNow - s.created));
+    this.syncPresentationProgressAnimation(s, paintNow);
+    this.armPresentationDeadline(s);
+    if (!s.startedEmitted) {
+      s.startedEmitted = true;
+      this.onPresentationEvent?.({
+        type: 'started',
+        presentation: s.presentation,
+        playbackId: s.playbackId,
+        visibleMs: 0,
+        metrics: {
+          arrival_to_visible_ms: s.arrivalToVisibleMs,
+          cache_hit: s.lease ? Boolean(s.lease.cacheHit) : null,
+        },
+      });
+    }
+  }
+
+  promote(s, now, {fallbackUsed = false, resumingPaused = false} = {}) {
+    if (!s || s.disposed) return;
+    if (this.pending === s) this.pending = null;
     if (this.retiring) {
       this.dispose(this.retiring);
       this.retiring = null;
     }
     const old = this.active;
-    this.pending = null;
     this.active = s;
     this.due = false;
+
+    if (old?.isPresentation && !old.endedEmitted && old.finishedAt !== null) {
+      this.emitPresentationExit(old, 'completed', now, {fallbackUsed});
+    }
+
     if (s.isPresentation) {
       if (this.forcedPresentationId === s.presentation.id) {
         this.forcedPresentationId = null;
       }
+      s.promotedAt = now;
       s.lastProgress = now;
+      s.runWhilePaused = Boolean(s.selection?.forced);
       s.node.setAttribute('data-testid', 'wall-current-presentation');
       s.node.setAttribute('data-presentation-id', s.presentation.id);
       if (s.item?.id) {
         s.node.setAttribute('data-media-id', s.item.id);
       }
       void s.node.offsetWidth;
+      s.lastFitKey = null;
       this.fitPresentationText(s);
       s.node.classList.add('is-visible');
-      if (typeof requestAnimationFrame === 'function') {
+      if (!this.useSyncClockStart && typeof requestAnimationFrame === 'function') {
         requestAnimationFrame(() => {
-          if (!s.disposed) this.fitPresentationText(s);
+          if (!s.disposed && this.active === s) {
+            this.fitPresentationText(s);
+            this.startPresentationClock(s, this.clock());
+          }
         });
-      }
-      if (!s.startedEmitted) {
-        s.startedEmitted = true;
-        this.onPresentationEvent?.({
-          type: 'started',
-          presentation: s.presentation,
-          playbackId: s.playbackId,
-          visibleMs: 0,
-        });
+      } else {
+        this.startPresentationClock(s, now);
       }
     } else {
       if (s.selection?.forced && this.forcedMediaId === s.item.id) {
@@ -865,8 +1218,22 @@ export class Slideshow {
         s.node.classList.add('is-featured');
         if (s.item.wallOnly) s.node.classList.add('is-exclusive');
       }
+      if (resumingPaused && s.node.tagName === 'VIDEO') {
+        s.node.pause();
+      }
     }
-    if (old) {
+
+    // Preserve paused media slide across a show_now presentation so we return cleanly to paused state
+    if (old && !old.isPresentation && this.paused && s.isPresentation && s.runWhilePaused && !old.disposed) {
+      old.node.removeAttribute('data-testid');
+      old.node.pause?.();
+      old.node.classList.remove('is-visible', 'is-retiring');
+      old.node.remove();
+      if (this.pausedResumeSlide && this.pausedResumeSlide !== old) {
+        this.dispose(this.pausedResumeSlide);
+      }
+      this.pausedResumeSlide = old;
+    } else if (old) {
       old.node.removeAttribute('data-testid');
       old.node.pause?.();
       old.node.classList.remove('is-visible');
@@ -874,16 +1241,35 @@ export class Slideshow {
       this.retiring = old;
       this.retireAt = now + TIMING.fadeMs;
     }
+
     this.last = now;
+    this.markScheduleDirty();
     this.report(now, true);
   }
 
-  finish(s) {
+  retireExpiredPresentationToStatic(expired, now, {fallbackUsed = true} = {}) {
+    this.clearPresentationDeadlineTimer();
+    this.active = null;
+    if (!expired.endedEmitted) {
+      this.emitPresentationExit(expired, 'completed', now, {fallbackUsed});
+    }
+    expired.node.removeAttribute('data-testid');
+    expired.node.classList.remove('is-visible');
+    expired.node.classList.add('is-retiring');
+    if (this.retiring) this.dispose(this.retiring);
+    this.retiring = expired;
+    this.retireAt = now + TIMING.fadeMs;
+    this.markScheduleDirty();
+    this.report(now, true);
+  }
+
+  finish(s, now = this.clock()) {
     if (this.active !== s || this.due) return;
     if (s.isPresentation) {
+      this.clearPresentationDeadlineTimer();
       s.remaining = 0;
-      s.finishedAt = clock();
-      if (s.progressFill) s.progressFill.style.transform = 'scaleX(1)';
+      s.finishedAt = now;
+      s.completedVisibleMs = Math.round(this.computePresentationVisibleMs(s, now) || s.totalMs);
       if (s.timerEl && s.lastTimerSec !== 0) {
         s.lastTimerSec = 0;
         s.timerEl.textContent = '0s';
@@ -892,14 +1278,18 @@ export class Slideshow {
       this.save();
       this.completedLocalPresentationIds.add(s.presentation.id);
       this.due = true;
-      if (!s.endedEmitted) {
-        s.endedEmitted = true;
-        this.onPresentationEvent?.({
-          type: 'completed',
-          presentation: s.presentation,
-          playbackId: s.playbackId,
-          visibleMs: Math.round(s.visibleMs || s.totalMs || 0),
-        });
+      this.markScheduleDirty();
+
+      // If main slideshow was paused while a show_now presentation played, return immediately to paused state!
+      if (this.paused) {
+        if (this.pausedResumeSlide && this.isMediaSlideValid(this.pausedResumeSlide)) {
+          const resumed = this.pausedResumeSlide;
+          this.pausedResumeSlide = null;
+          this.host.appendChild(resumed.node);
+          this.promote(resumed, now, {fallbackUsed: false, resumingPaused: true});
+        } else {
+          this.retireExpiredPresentationToStatic(s, now, {fallbackUsed: true});
+        }
       }
       return;
     }
@@ -907,10 +1297,10 @@ export class Slideshow {
     this.save();
     s.node.pause?.();
     this.due = true;
+    this.markScheduleDirty();
   }
 
   selectNextTarget(eligible, state) {
-    // 1. Explicit media show_now
     if (this.forcedMediaId) {
       const forcedItem = this.items.find((x) => x.id === this.forcedMediaId && !x.hidden);
       if (forcedItem) {
@@ -918,14 +1308,12 @@ export class Slideshow {
       }
       this.forcedMediaId = null;
     }
-    // 2. Explicit show_now presentation or queued presentation (with anti-starvation cap)
     const seen = this.effectiveSeenPresentations();
     if (this.active?.isPresentation && !this.due) {
       seen.add(this.active.presentation.id);
     }
     const nextPres = chooseNextPresentation(this.presentations, state, eligible.length, seen);
     if (nextPres) return nextPres;
-    // 3 & 4. Periodic exclusive slot or normal rotation
     return choose(eligible, state, this.interval, this.slotOptions);
   }
 
@@ -934,27 +1322,59 @@ export class Slideshow {
     const afterNext = choose(eligible, stateAfterNext, this.interval, this.slotOptions);
     if (!afterNext) return;
     const lookItem = eligible.find((m) => m.id === afterNext.id && !m.hidden);
+    // Warm images only; NEVER pre-download videos in background
     if (lookItem && lookItem.type === 'image') {
       this.cache.warm(lookItem);
     }
   }
 
+  computeScheduleIfNeeded(now) {
+    if (!this.scheduleDirty && this.nextFailureExpiry > now) {
+      return {
+        eligible: this.cachedEligible,
+        projected: this.cachedProjected,
+        target: this.cachedTarget,
+      };
+    }
+    this.scheduleComputeCount++;
+    const eligible = eligibleItems(this.items, this.failures, now);
+    const projected = this.active && !this.due
+      ? (this.active.isPresentation
+        ? completePresentation(this.state, this.active.presentation, this.items, this.interval, this.slotOptions)
+        : complete(this.state, this.active.selection, this.items, this.interval, this.slotOptions))
+      : this.state;
+    const target = this.selectNextTarget(eligible, projected);
+    this.cachedEligible = eligible;
+    this.cachedProjected = projected;
+    this.cachedTarget = target;
+    this.scheduleDirty = false;
+    return {eligible, projected, target};
+  }
+
   tick() {
     if (this.dead) return;
-    const now = clock();
-    const delta = Math.min(500, Math.max(0, now - this.last));
+    const now = this.clock();
+    const rawDelta = Math.max(0, now - this.last);
+    const clampedDelta = Math.min(500, rawDelta);
     this.last = now;
+
     if (this.retiring && now >= this.retireAt) {
       this.dispose(this.retiring);
       this.retiring = null;
+      this.markScheduleDirty();
     }
     if (this.mode !== 'live') {
       this.report(now);
       return;
     }
+
     const tabVisible = typeof document === 'undefined' || document.visibilityState !== 'hidden';
     const running = !this.paused && tabVisible;
     const forcedActive = Boolean((this.forcedMediaId || this.forcedPresentationId) && tabVisible);
+    const activePresRunningWhilePaused = Boolean(
+      this.active?.isPresentation && !this.due && this.active.runWhilePaused && tabVisible,
+    );
+
     if (running && !this.wasRunning) {
       if (this.active) this.active.lastProgress = now;
       if (this.pending) {
@@ -963,51 +1383,83 @@ export class Slideshow {
       }
     }
     this.wasRunning = running;
-    if (!running && !forcedActive) {
-      if (this.active && !this.active.isPresentation && this.active.node.tagName === 'VIDEO') this.active.node.pause();
-      if (this.pending && !this.pending.isPresentation && this.pending.starting) this.pending.node.pause?.();
-      this.report(now);
-      return;
-    }
-    if (running && this.active && !this.due) {
+
+    // Monotonic presentation clock (handles BOTH normal playback AND show_now while main slideshow is paused!)
+    if (this.active?.isPresentation && !this.due) {
       const s = this.active;
-      if (s.error) this.fail(s);
-      else if (s.isPresentation) {
-        s.remaining = tickPhoto(s.remaining, delta, true);
-        s.visibleMs += delta;
-        if (s.progressFill && s.totalMs > 0) {
-          const ratio = Math.max(0, Math.min(1, 1 - s.remaining / s.totalMs));
-          s.progressFill.style.transform = `scaleX(${ratio.toFixed(4)})`;
+      if (s.error) {
+        this.fail(s);
+      } else {
+        // Safety fallback if rAF didn't fire (e.g. headless/throttled frame)
+        if (s.visibleStartAt === null && s.promotedAt !== null && now - s.promotedAt >= 80) {
+          this.startPresentationClock(s, now);
         }
-        if (s.timerEl) {
-          const sec = Math.max(0, Math.ceil(s.remaining / 1000));
-          if (sec !== s.lastTimerSec) {
-            s.lastTimerSec = sec;
-            s.timerEl.textContent = `${sec}s`;
+        const canTickPres = running || activePresRunningWhilePaused;
+        if (!canTickPres) {
+          if (s.visibleStartAt !== null && s.pausedAt === null) {
+            s.pausedAt = now;
+            this.clearPresentationDeadlineTimer();
+            if (s.progressFill) s.progressFill.style.animationPlayState = 'paused';
+          }
+        } else if (s.visibleStartAt !== null) {
+          if (s.pausedAt !== null) {
+            s.pausedAccumMs += Math.max(0, now - s.pausedAt);
+            s.pausedAt = null;
+            s.deadlineAt = s.visibleStartAt + s.pausedAccumMs + s.totalMs;
+            this.armPresentationDeadline(s);
+            if (s.progressFill) s.progressFill.style.animationPlayState = 'running';
+          }
+          const visibleMs = this.computePresentationVisibleMs(s, now);
+          s.visibleMs = visibleMs;
+          s.remaining = Math.max(0, s.totalMs - visibleMs);
+          if (this.showPresentationTimer && s.timerEl) {
+            const sec = Math.max(0, Math.ceil(s.remaining / 1000));
+            if (sec !== s.lastTimerSec) {
+              s.lastTimerSec = sec;
+              s.timerEl.textContent = `${sec}s`;
+            }
+          }
+          if (now >= s.deadlineAt || s.remaining === 0) {
+            this.finish(s, now);
           }
         }
-        if (s.remaining === 0) this.finish(s);
-      } else if (s.item.type === 'image') {
-        s.remaining = tickPhoto(s.remaining, delta, true);
-        if (s.remaining === 0) this.finish(s);
+      }
+    } else if (running && this.active && !this.due) {
+      // Regular photo or video playback
+      const s = this.active;
+      if (s.error) this.fail(s);
+      else if (s.item.type === 'image') {
+        s.remaining = tickPhoto(s.remaining, clampedDelta, true);
+        if (s.remaining === 0) this.finish(s, now);
       } else {
         if (s.node.paused && !s.ended) this.play(s);
         if (s.node.currentTime > s.lastTime + 0.03) {
           s.lastTime = s.node.currentTime;
           s.lastProgress = now;
         }
-        if (s.ended) this.finish(s);
+        if (s.ended) this.finish(s, now);
         else if (videoStalled(s.lastProgress, now, true)) this.fail(s);
       }
     }
 
-    const eligible = eligibleItems(this.items, this.failures, now);
-    const predicted = this.active && !this.due
-      ? (this.active.isPresentation
-        ? completePresentation(this.state, this.active.presentation, this.items, this.interval, this.slotOptions)
-        : complete(this.state, this.active.selection, this.items, this.interval, this.slotOptions))
-      : this.state;
-    const target = this.selectNextTarget(eligible, predicted);
+    if (!running && !forcedActive) {
+      if (this.active && !this.active.isPresentation && this.active.node.tagName === 'VIDEO') this.active.node.pause();
+      if (this.pending && !this.pending.isPresentation && this.pending.starting) this.pending.node.pause?.();
+      this.report(now);
+      return;
+    }
+
+    // O(1) fast path during steady playback when next slide is already prepared and schedule is clean!
+    const needsScheduleWork = this.scheduleDirty || this.due || !this.pending || this.nextFailureExpiry <= now;
+    if (!needsScheduleWork) {
+      if (this.pending && (this.pending.error || (!this.pending.ready && now - this.pending.created >= TIMING.startupMs))) {
+        this.fail(this.pending);
+      }
+      this.report(now);
+      return;
+    }
+
+    const {eligible, projected, target} = this.computeScheduleIfNeeded(now);
 
     if (this.pending && (!target || this.pending.selection.id !== target.id || this.pending.selection.kind !== target.kind)) {
       if (target?.kind === 'presentation' && !this.pending.isPresentation && this.pending.ready) {
@@ -1018,42 +1470,43 @@ export class Slideshow {
       this.pending = null;
     }
 
-    // Strict presentation duration guard: if a presentation just finished and the scheduled next asset
-    // is still downloading on a slow link, prefer an already-ready standby/cached asset or cleanly
-    // retire the expired notice after PRESENTATION_MAX_OVERHOLD_MS so it NEVER freezes past its time!
-    if (this.due && this.active?.isPresentation && this.active.finishedAt && (!this.pending || !this.pending.ready)) {
-      const overhold = now - this.active.finishedAt;
-      if (this.standby && this.isMediaSlideValid(this.standby) && this.standby.ready) {
-        if (this.pending) {
-          this.dispose(this.pending);
-          this.pending = null;
-        }
-        const reused = this.standby;
-        this.standby = null;
-        reused.remaining = this.photoMs;
-        this.host.appendChild(reused.node);
-        this.applyFit(reused);
-        this.pending = reused;
-      } else if (overhold >= PRESENTATION_FALLBACK_MS && !this.pending?.isPresentation) {
-        const warmItem = eligible.find((m) => m.type === 'image' && !m.wallOnly && this.cache.has(m) && m.id !== this.pending?.item?.id);
-        if (warmItem) {
+    // Strict presentation exit guard: NEVER hold an expired presentation while waiting for slow network
+    // downloads or a video without its first frame (target tolerance <= 250ms, hard ceiling 180ms).
+    if (this.due && this.active?.isPresentation && this.active.finishedAt !== null) {
+      const pendingCanPromoteNow = Boolean(
+        this.pending?.ready &&
+        (this.pending.isPresentation ||
+          this.pending.item.type === 'image' ||
+          ((this.pending.firstFrame || this.pending.node.currentTime > 0.03) && this.pending.node.readyState >= 2)),
+      );
+      if (!pendingCanPromoteNow) {
+        const overhold = now - this.active.finishedAt;
+        if (this.standby && this.isMediaSlideValid(this.standby) && this.standby.ready) {
           if (this.pending) {
             this.dispose(this.pending);
             this.pending = null;
           }
-          this.prepare({id: warmItem.id, kind: 'normal', seq: warmItem.seq});
+          const reused = this.standby;
+          this.standby = null;
+          reused.remaining = this.photoMs;
+          this.host.appendChild(reused.node);
+          this.applyFit(reused);
+          this.promote(reused, now, {fallbackUsed: true});
+          return;
         }
-      }
-      if ((!this.pending || !this.pending.ready) && overhold >= PRESENTATION_MAX_OVERHOLD_MS) {
-        const expired = this.active;
-        this.active = null;
-        expired.node.removeAttribute('data-testid');
-        expired.node.classList.remove('is-visible');
-        expired.node.classList.add('is-retiring');
-        if (this.retiring) this.dispose(this.retiring);
-        this.retiring = expired;
-        this.retireAt = now + TIMING.fadeMs;
-        this.report(now, true);
+        if (overhold >= PRESENTATION_FALLBACK_MS && !this.pending?.isPresentation) {
+          const warmItem = eligible.find((m) => m.type === 'image' && !m.wallOnly && this.cache.has(m) && m.id !== this.pending?.item?.id);
+          if (warmItem) {
+            if (this.pending) {
+              this.dispose(this.pending);
+              this.pending = null;
+            }
+            this.prepare({id: warmItem.id, kind: 'normal', seq: warmItem.seq});
+          }
+        }
+        if (overhold >= PRESENTATION_MAX_OVERHOLD_MS) {
+          this.retireExpiredPresentationToStatic(this.active, now, {fallbackUsed: true});
+        }
       }
     }
 
@@ -1062,15 +1515,16 @@ export class Slideshow {
       if (
         s.error ||
         (!s.ready && now - s.created >= TIMING.startupMs) ||
-        (!s.isPresentation && s.starting && !s.firstFrame && now - s.startedAt >= TIMING.startupMs)
+        (!s.isPresentation && s.starting && !s.firstFrame && now - s.startedAt >= VIDEO_FIRST_FRAME_TIMEOUT_MS)
       ) {
         if (!s.isPresentation && s.selection?.forced && this.forcedMediaId === s.item.id) {
           this.forcedMediaId = null;
         }
         this.fail(s);
       } else if (this.due && s.ready) {
-        if (s.isPresentation || s.item.type === 'image') this.promote(s, now);
-        else {
+        if (s.isPresentation || s.item.type === 'image') {
+          this.promote(s, now);
+        } else {
           if (!s.starting) {
             s.starting = true;
             s.startedAt = now;
@@ -1082,25 +1536,17 @@ export class Slideshow {
     }
 
     if (!this.pending && !this.retiring) {
-      const pool = eligibleItems(this.items, this.failures, now);
-      const projected = this.active && !this.due
-        ? (this.active.isPresentation
-          ? completePresentation(this.state, this.active.presentation, this.items, this.interval, this.slotOptions)
-          : complete(this.state, this.active.selection, this.items, this.interval, this.slotOptions))
-        : this.state;
-      const next = this.selectNextTarget(pool, projected);
+      const {eligible: pool, projected: proj, target: next} = this.computeScheduleIfNeeded(now);
       if (next) {
         this.prepare(next);
-        // text_notice (or standby-reused image) is synchronously ready; promote immediately if stage is already due!
         if (this.due && this.pending?.ready && (this.pending.isPresentation || this.pending.item?.type === 'image')) {
           this.promote(this.pending, now);
         }
-        // Background warm of the asset after `next` so subsequent transitions are instant
         if (next.kind !== 'presentation') {
-          const afterNextState = complete(projected, next, this.items, this.interval, this.slotOptions);
+          const afterNextState = complete(proj, next, this.items, this.interval, this.slotOptions);
           this.warmLookahead(pool, afterNextState);
         } else {
-          const afterPresState = completePresentation(projected, next.presentation, this.items, this.interval, this.slotOptions);
+          const afterPresState = completePresentation(proj, next.presentation, this.items, this.interval, this.slotOptions);
           this.warmLookahead(pool, afterPresState);
         }
       }
@@ -1108,16 +1554,36 @@ export class Slideshow {
     this.report(now);
   }
 
+  getMetrics() {
+    const activePres = this.active?.isPresentation ? this.active.presentation : null;
+    return {
+      current: this.active && !this.active.isPresentation ? this.active.item.id : (activePres?.media?.id ?? null),
+      presentationId: activePres?.id ?? null,
+      skips: this.skips,
+      cache: {...this.cache.metrics},
+      waiting: this.due,
+      scheduleComputes: this.scheduleComputeCount,
+    };
+  }
+
   report(now, force = false) {
     if (!force && now - this.lastReport < 500) return;
-    this.lastReport = now;
     const activePres = this.active?.isPresentation ? this.active.presentation : null;
+    const current = this.active && !this.active.isPresentation ? this.active.item.id : (activePres?.media?.id ?? null);
+    const featured = Boolean(!activePres && (this.active?.selection.kind === 'featured' || this.active?.item?.featured));
+    const next = this.pending ? (this.pending.isPresentation ? this.pending.presentation.id : this.pending.item.id) : null;
+    const ready = !!this.pending?.ready;
+    // Prevent redundant React state updates in WallPage during steady playback when UI-visible fields haven't changed
+    const sig = `${current || ''}|${activePres?.id || ''}|${featured ? 1 : 0}|${this.due ? 1 : 0}|${this.skips}|${next || ''}|${ready ? 1 : 0}`;
+    if (!force && sig === this.lastStatusSig) return;
+    this.lastStatusSig = sig;
+    this.lastReport = now;
     this.onStatus({
-      current: this.active && !this.active.isPresentation ? this.active.item.id : (activePres?.media?.id ?? null),
+      current,
       presentation: activePres,
-      featured: Boolean(!activePres && (this.active?.selection.kind === 'featured' || this.active?.item?.featured)),
-      next: this.pending ? (this.pending.isPresentation ? this.pending.presentation.id : this.pending.item.id) : null,
-      ready: !!this.pending?.ready,
+      featured,
+      next,
+      ready,
       skips: this.skips,
       cache: {...this.cache.metrics},
       waiting: this.due,
@@ -1126,10 +1592,15 @@ export class Slideshow {
 
   destroy() {
     this.dead = true;
+    this.clearPresentationDeadlineTimer();
+    if (this.resizeRaf !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.resizeRaf);
+      this.resizeRaf = null;
+    }
     this.ro?.disconnect();
-    clearInterval(this.timer);
-    for (const s of [this.active, this.pending, this.standby, this.retiring]) this.dispose(s);
-    this.active = this.pending = this.standby = this.retiring = null;
+    if (this.timer !== null) clearInterval(this.timer);
+    for (const s of [this.active, this.pending, this.standby, this.pausedResumeSlide, this.retiring]) this.dispose(s);
+    this.active = this.pending = this.standby = this.pausedResumeSlide = this.retiring = null;
     this.cache.close();
   }
 }
